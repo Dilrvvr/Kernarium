@@ -992,14 +992,9 @@ constexpr std::uint32_t no_library = 0xffffffffU;
  * measurement uses to compare against the engine alone. */
 [[nodiscard]] bool environment_enabled() noexcept
 {
-#ifdef UML_APP_STORE_RUNTIME
-	/* The App Store runtime reads no environment knob. */
-	return directory().valid;
-#else
 	const char *value = std::getenv("DARWIN_UML_AOT");
 	const bool off = value != nullptr && value[0] == '0' && value[1] == '\0';
 	return !off && directory().valid;
-#endif
 }
 
 /* Rewritten code asks for the TLB entry of a page it missed (see the refill
@@ -1280,8 +1275,9 @@ bool select(::uml::cpu::AotSelection selection,
 	/* The decision of this run, taken before any executor of it exists (the
 	 * executors read it once, when they are made, so a run's own executors
 	 * all agree). A run that restarts in the process decides again: one the
-	 * blob no longer fits is off, never entering it. A process that ran
-	 * without the component does not turn it on later: a launch under
+	 * blob no longer fits is off, never entering it. A session that ran
+	 * without the component does not turn it on later (end_session() starts
+	 * the next one afresh): a launch under
 	 * `automatic` then runs on the engine, which is always correct, and one
 	 * that insists on it does not start. */
 	auto state = g_state.load(std::memory_order_relaxed);
@@ -1304,6 +1300,21 @@ bool select(::uml::cpu::AotSelection selection,
 			    std::memory_order_relaxed))
 			return true;
 	}
+}
+
+void end_session() noexcept
+{
+	g_state.store(-1, std::memory_order_relaxed);
+}
+
+int choice() noexcept
+{
+	return g_state.load(std::memory_order_relaxed);
+}
+
+void restore_choice(int choice) noexcept
+{
+	g_state.store(choice, std::memory_order_relaxed);
 }
 
 void note_refusal(Refusal reason) noexcept

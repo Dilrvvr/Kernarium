@@ -1108,6 +1108,29 @@
         }
       }
     },
+    "120 Hz" : {
+      "comment" : "The title of the first group in Home's Performance section, above AOT and JIT, on a screen that can show more than 60 frames a second: the display Android gets is 120 Hz. The unit is kept by every language.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "120 Hz"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "120 Hz"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "120 Hz"
+          }
+        }
+      }
+    },
     "A file with that name is already there." : {
       "localizations" : {
         "ja" : {
@@ -1953,73 +1976,6 @@
         }
       }
     },
-    "Andarium’s unfinished update ends." : {
-      "comment" : "Added when restoring a snapshot ends the update that did not finish.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andariumの未完了のアップデートは中止されます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium未完成的更新将被终止。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium未完成的更新將被終止。"
-          }
-        }
-      }
-    },
-    "Andarium’s unfinished update keeps its own copy until it ends. Restoring a snapshot ends it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andariumの未完了のアップデートは、終了するまで独自のコピーを保持します。スナップショットを復元すると、アップデートは中止されます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium未完成的更新会保留其自己的副本，直到更新结束。恢复快照会终止该更新。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium未完成的更新會保留自己的拷貝，直到更新結束。回復快照會終止該更新。"
-          }
-        }
-      }
-    },
-    "Andarium’s update didn’t finish" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andariumのアップデートが完了していません"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium的更新未完成"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium的更新未完成"
-          }
-        }
-      }
-    },
     "Android" : {
       "localizations" : {
         "ja" : {
@@ -2216,6 +2172,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android無法關機"
+          }
+        }
+      }
+    },
+    "Android did not finish starting with root, so it starts without root until you choose. Try root again, or turn it off." : {
+      "comment" : "Text of Home's card after a start with root ended before Android finished starting.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootでのAndroidの起動が完了しなかったため、選択するまでrootなしで起動します。もう一度rootを試すか、オフにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Root启动Android未能完成，因此在你做出选择之前将不使用Root启动。你可以再次尝试Root，或将其关闭。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Root啟動Android未能完成，因此在你做出選擇之前將不使用Root啟動。你可以再次嘗試Root，或將其關閉。"
+          }
+        }
+      }
+    },
+    "Android did not finish starting with root, so root was turned off. You can turn it on again under Root." : {
+      "comment" : "Text of Home's card after a start with root failed and root was turned off with it.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootでのAndroidの起動が完了しなかったため、rootをオフにしました。「root」の項目からもう一度オンにできます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Root启动Android未能完成，因此已关闭Root。你可以在“Root”中重新开启。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Root啟動Android未能完成，因此已關閉Root。你可以在「Root」中重新開啟。"
           }
         }
       }
@@ -3055,6 +3057,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "應用程式"
+          }
+        }
+      }
+    },
+    "Apps you allow in Magisk can read and change everything in the virtual machine, including other apps’ data. Some apps don’t run on a rooted device. The official Magisk app is installed at the next start. You can turn root off whenever the virtual machine is stopped." : {
+      "comment" : "Body of the alert that asks before root access is turned on.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magiskで許可したアプリは、ほかのアプリのデータを含め、仮想マシン内のすべてを読み取り、変更できます。root化された端末では動作しないアプリもあります。次回の起動時に公式のMagiskアプリがインストールされます。rootは仮想マシンの停止中にいつでもオフにできます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你在Magisk中允许的应用可以读取和更改虚拟机中的所有内容，包括其他应用的数据。有些应用无法在已Root的设备上运行。下次启动时会安装官方Magisk应用。虚拟机停止时，你可以随时关闭Root。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你在Magisk中允許的應用程式可以讀取和更改虛擬機器中的所有內容，包括其他應用程式的資料。有些應用程式無法在已Root的裝置上執行。下次啟動時會安裝官方Magisk應用程式。虛擬機器停止時，你可以隨時關閉Root。"
+          }
+        }
+      }
+    },
+    "Apps you allow in Magisk can run as root. Takes effect at the next start." : {
+      "comment" : "Note under the Root section.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magiskで許可したアプリがrootで動作できます。次回の起動から有効です。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你在Magisk中允许的应用可以以Root身份运行。下次启动时生效。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你在Magisk中允許的應用程式可以以Root身分執行。下次啟動時生效。"
           }
         }
       }
@@ -5992,6 +6040,29 @@
         }
       }
     },
+    "Installs the official Magisk app" : {
+      "comment" : "Detail of the boot step that installs the official Magisk app.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "公式のMagiskアプリをインストールしています"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在安装官方Magisk应用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在安裝官方Magisk應用程式"
+          }
+        }
+      }
+    },
     "Internal storage" : {
       "comment" : "Android's internal storage.",
       "localizations" : {
@@ -6678,6 +6749,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在尋找舊版應用程式…"
+          }
+        }
+      }
+    },
+    "Magisk app" : {
+      "comment" : "Boot step: the application puts the official Magisk app into the virtual machine. Magisk is the name of the app.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magiskアプリ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magisk应用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magisk應用程式"
+          }
+        }
+      }
+    },
+    "Magisk app not installed" : {
+      "comment" : "Title of the alert after the official Magisk app could not be put into the virtual machine.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magiskアプリは未インストールです"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magisk应用未安装"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magisk應用程式未安裝"
           }
         }
       }
@@ -7616,24 +7733,24 @@
         }
       }
     },
-    "Not while Andarium’s update is unfinished. Update and start tries it again, or use Restore on Home." : {
+    "Not while the system image update is unfinished. Update and start tries it again, or use Restore on Home." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Andariumのアップデートが未完了の間は使用できません。“アップデートして起動”で再試行するか、“ホーム”で“復元”を使用してください。"
+            "value" : "システムイメージのアップデートが未完了の間は使用できません。“アップデートして起動”で再試行するか、“ホーム”で“復元”を使用してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Andarium的更新未完成时不可用。使用“更新并启动”可重试，也可以在“主页”中使用“恢复”。"
+            "value" : "系统镜像更新未完成时不可用。使用“更新并启动”可重试，也可以在“主页”中使用“恢复”。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Andarium的更新未完成時無法使用。使用「更新並啟動」可重試，也可以在「首頁」中使用「回復」。"
+            "value" : "系統映像檔更新未完成時無法使用。使用「更新並啟動」可重試，也可以在「首頁」中使用「回復」。"
           }
         }
       }
@@ -8128,6 +8245,29 @@
         }
       }
     },
+    "Paused after a failed start" : {
+      "comment" : "Line under the Root access switch while a start with root that failed has paused root until the person chooses.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動に失敗したため一時停止中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动失败后已暂停"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟動失敗後已暫停"
+          }
+        }
+      }
+    },
     "Pausing %@" : {
       "localizations" : {
         "ja" : {
@@ -8173,7 +8313,7 @@
       }
     },
     "Performance" : {
-      "comment" : "The header of the section of a running session's Settings after Stats. It holds one row, When hot, which decides whether Android is told that the device is hot and so limits the frame rate.",
+      "comment" : "The header of two sections. In Home it is one heading over a group for each setting, 120 Hz, AOT and JIT, each with its note beneath its panel. In a running session's Settings, after Stats, it holds one row, When hot, which decides whether Android is told that the device is hot and so limits the frame rate.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -8928,6 +9068,98 @@
         }
       }
     },
+    "Root" : {
+      "comment" : "Home section title: the virtual machine's root access (Magisk).",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root"
+          }
+        }
+      }
+    },
+    "Root access" : {
+      "comment" : "Row title under Root: the switch that starts Android with Magisk, so apps the person allows in Magisk can run as root.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootアクセス"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root权限"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root權限"
+          }
+        }
+      }
+    },
+    "Root is paused" : {
+      "comment" : "Title of Home's card after a start with root ended before Android finished starting.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootは一時停止中です"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root已暂停"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root已暫停"
+          }
+        }
+      }
+    },
+    "Root turned off" : {
+      "comment" : "Title of Home's card after a start with root failed and root was turned off with it.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootをオフにしました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root已关闭"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root已關閉"
+          }
+        }
+      }
+    },
     "Save" : {
       "localizations" : {
         "ja" : {
@@ -9574,6 +9806,29 @@
         }
       }
     },
+    "Smoother motion, more battery use." : {
+      "comment" : "The note beneath the 120 Hz group in Home's Performance section: what it does and what it costs, in one short line. Home shows only while Android is stopped, so the note says nothing of a restart.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "より滑らかな表示。バッテリー消費は増えます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画面更流畅，更耗电。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "畫面更流暢，更耗電。"
+          }
+        }
+      }
+    },
     "Snapshot restore not finished" : {
       "localizations" : {
         "ja" : {
@@ -9889,6 +10144,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請先啟動一次虛擬機器。在此之前沒有可保留的資料。"
+          }
+        }
+      }
+    },
+    "Start was stopped" : {
+      "comment" : "Title of Home's card after the person stopped a start with root before Android finished starting.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動を停止しました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动已停止"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟動已停止"
+          }
+        }
+      }
+    },
+    "Start without root" : {
+      "comment" : "Button on Home's card: starts the virtual machine once without root.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootなしで起動"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不使用Root启动"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不使用Root啟動"
           }
         }
       }
@@ -10345,6 +10646,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "系統映像檔"
+          }
+        }
+      }
+    },
+    "System image update didn’t finish" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "システムイメージのアップデートが完了していません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系统镜像更新未完成"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系統映像檔更新未完成"
           }
         }
       }
@@ -10877,6 +11200,29 @@
         }
       }
     },
+    "The Magisk app couldn’t be installed. Root is on, but no app can be given root until it is. Andarium tries again at the next start." : {
+      "comment" : "Text of the alert after the official Magisk app could not be put into the virtual machine.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magiskアプリをインストールできませんでした。rootはオンですが、インストールされるまでアプリにrootを許可できません。次回の起動時に再試行します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法安装Magisk应用。Root已开启，但在安装之前无法为任何应用授予Root。下次启动时会重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法安裝Magisk應用程式。Root已開啟，但安裝完成前無法為任何應用程式授予Root。下次啟動時會重試。"
+          }
+        }
+      }
+    },
     "The message has a character that can’t be sent." : {
       "localizations" : {
         "ja" : {
@@ -11054,6 +11400,51 @@
         }
       }
     },
+    "The unfinished system image update ends." : {
+      "comment" : "Added when restoring a snapshot ends the update that did not finish.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未完了のシステムイメージのアップデートは中止されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未完成的系统镜像更新将被终止。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未完成的系統映像檔更新將被終止。"
+          }
+        }
+      }
+    },
+    "The unfinished system image update keeps its own copy until it ends. Restoring a snapshot ends it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未完了のシステムイメージのアップデートは、終了するまで独自のコピーを保持します。スナップショットを復元すると、アップデートは中止されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未完成的系统镜像更新会保留其自己的副本，直到更新结束。恢复快照会终止该更新。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未完成的系統映像檔更新會保留自己的拷貝，直到更新結束。回復快照會終止該更新。"
+          }
+        }
+      }
+    },
     "The update to %@ did not finish, and nothing from before it is left to put back. Erase the virtual machine to start over." : {
       "localizations" : {
         "ja" : {
@@ -11226,6 +11617,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法回復虛擬機器"
+          }
+        }
+      }
+    },
+    "The virtual machine could not start" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンを起動できませんでした"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虚拟机无法启动"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虛擬機器無法啟動"
           }
         }
       }
@@ -12468,6 +12881,28 @@
         }
       }
     },
+    "This device could not give it %@ of memory. Close Andarium in the App Switcher and open it again, then lower the memory with Edit under Virtual machine." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスは仮想マシンに%@のメモリを割り当てられませんでした。AppスイッチャーでAndariumを終了してからもう一度開き、“仮想マシン”の“編集”でメモリを下げてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备无法为虚拟机提供%@内存。请在App切换器中关闭Andarium后重新打开，然后使用“虚拟机”下的“编辑”降低内存。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此裝置無法為虛擬機器提供%@記憶體。請在App切換器中關閉Andarium後重新打開，然後使用「虛擬機器」下的「編輯」降低記憶體。"
+          }
+        }
+      }
+    },
     "This device gets hotter and the battery drains faster. iOS may dim the screen, slow everything down or close Andarium." : {
       "comment" : "The warning of what turning the frame rate limit off costs, in the footnote of the Performance section while the choice is Full frame rate. The alert from the notice says it too, followed by the way back (its own string).",
       "localizations" : {
@@ -13119,6 +13554,29 @@
         }
       }
     },
+    "Translated system libraries run faster. Turn off only to troubleshoot." : {
+      "comment" : "The note beneath the AOT group on Home, in the footer style. AOT is a name and stays as it is. Says that the translated system libraries (Android's own libraries, run from machine code translated ahead of time) make Android faster, and that the switch is only for trouble-shooting.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "変換済みのシステムライブラリで高速化します。問題の調査時のみオフにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "转译后的系统库运行更快。仅在排查问题时关闭。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "轉譯後的系統程式庫執行更快。僅在排解問題時關閉。"
+          }
+        }
+      }
+    },
     "Try Again" : {
       "localizations" : {
         "ja" : {
@@ -13160,6 +13618,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "再試一次"
+          }
+        }
+      }
+    },
+    "Try with root again" : {
+      "comment" : "Button on Home's card: starts with root again after a failed start.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "もう一度rootで試す"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再次尝试使用Root"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再次嘗試使用Root"
           }
         }
       }
@@ -13256,6 +13737,29 @@
         }
       }
     },
+    "Turn off root" : {
+      "comment" : "Button on Home's card: turns root access off.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootをオフにする"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭Root"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉Root"
+          }
+        }
+      }
+    },
     "Turn off the frame rate limit?" : {
       "comment" : "The title of the alert that the heat notice's words open. Its message is the warning and the way back; its buttons are Turn Off and Cancel.",
       "localizations" : {
@@ -13343,6 +13847,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "要為「%@」開啟舊版應用程式相容性嗎？"
+          }
+        }
+      }
+    },
+    "Turn on root access?" : {
+      "comment" : "Title of the alert that asks before root access is turned on.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootアクセスをオンにしますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要开启Root权限吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要開啟Root權限嗎？"
           }
         }
       }
@@ -13944,6 +14471,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "處理中"
+          }
+        }
+      }
+    },
+    "You stopped a start with root before Android finished starting. If root is the problem, start once without it." : {
+      "comment" : "Text of Home's card after the person stopped a start with root before Android finished starting.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidの起動が完了する前に、rootでの起動を停止しました。rootが原因の場合は、一度rootなしで起動してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在Android启动完成之前，你停止了使用Root的启动。如果问题出在Root，可以不使用Root启动一次。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在Android啟動完成之前，你停止了使用Root的啟動。如果問題出在Root，可以不使用Root啟動一次。"
           }
         }
       }

@@ -33,13 +33,23 @@ namespace uml::cpu {
 /* A launch's word on ahead-of-time code (cpu/arm64/aot) and the release it
  * boots (null when the guest is not an Android release): false when it cannot
  * be kept, which is `on` for a build or a framework without the component,
- * for a release the framework was not made from (or none), or in a process
+ * for a release the framework was not made from (or none), or in a session
  * that already runs without it. Before each run's first executor;
  * `automatic` is on for the release the framework was made from unless the
  * environment says DARWIN_UML_AOT=0, and off for any other. A later run of
  * the process that the framework no longer fits is off, never a failure. */
 [[nodiscard]] bool select_aot(AotSelection selection,
 	const AotRelease *release) noexcept;
+
+/* The end of a session of the process: its guest was released after Android's
+ * clean power-off, so the next run chooses afresh, as the first run of a
+ * process does. A restart inside a session is no end. */
+void end_aot_session() noexcept;
+
+/* The session's choice as it stands, and putting it back: a start that took
+ * the choice and failed before its guest ran leaves it as it was. */
+[[nodiscard]] int aot_choice() noexcept;
+void restore_aot_choice(int choice) noexcept;
 
 /* Serializes JIT-capable emulator runs before any guest vCPU can allocate an
  * executor slot. Other engine kinds do not take this process-wide session.
@@ -51,14 +61,12 @@ void release_translation_cache_run_session() noexcept;
 [[nodiscard]] std::size_t parse_translation_cache_quantity(
 	const char *text) noexcept;
 
-#ifndef UML_APP_STORE_RUNTIME
 /* Prepares the executable memory the JIT needs on an iOS device, where a
  * debugger the user attached makes it once per process, for the whole-process
  * budget and executor count a JIT run will set, and publishes that budget
  * (set_translation_cache_budget). A product without the route answers
  * unsupported. Blocks for the seconds the debugger takes: call it from a
- * worker thread, before the run. The App Store runtime has no JIT engine and
- * declares none of this. */
+ * worker thread, before the run. */
 [[nodiscard]] JitMemoryStatus prepare_jit_memory(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept;
 
@@ -70,7 +78,6 @@ void release_jit_debugger() noexcept;
 /* The bytes of executable memory that preparation left wired in this process,
  * zero before one did. */
 [[nodiscard]] std::size_t prepared_jit_region_bytes() noexcept;
-#endif
 
 /* Materialize any lazily resident architectural state before runtime exports
  * a guest task frame. Runtime must not know which concrete engine held it. */
