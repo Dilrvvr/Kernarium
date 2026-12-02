@@ -14,7 +14,7 @@ import SwiftUI
 struct NoGoogleBootNote: View {
     static let title = String(localized: "No Google apps")
     static let text = String(
-        localized: "Google licenses its apps and Google Play services only to makers of certified devices. Install apps from files you have; many work without them.")
+        localized: "Google licenses them only to makers of certified devices. Install apps from files; many work without them.")
 
     var body: some View {
         Label {

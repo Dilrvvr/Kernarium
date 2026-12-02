@@ -1,31 +1,123 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "Not used while JIT is on." : {
-      "comment" : "Under the AOT switch on Home while JIT is on and ready for the next start. AOT and JIT are names and stay as they are.",
+    "Close Andarium, then open it from StikDebug with the universal script." : {
+      "comment" : "Under JIT is off on Home: a debugger was attached but JIT could not be prepared. StikDebug is another project's name, and \"universal script\" is the name StikDebug gives its script: keep both in English in every language.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "JITがオンの間は使用されません。"
+            "value" : "Andariumを閉じてから、universal scriptを使ってStikDebugから開いてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "JIT开启期间不使用。"
+            "value" : "请关闭Andarium，再使用universal script从StikDebug打开。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "JIT開啟期間不使用。"
+            "value" : "請關閉Andarium，再使用universal script從StikDebug打開。"
+          }
+        }
+      }
+    },
+    "JIT is experimental: faster at heavy work, but apps may start more slowly. 32-bit apps run much slower with JIT." : {
+      "comment" : "The note beneath the JIT status on Home, in the footer style, shown in every state of the status: JIT is experimental; it is faster at heavy work, but apps may start more slowly with it, and 32-bit apps run much slower with it. JIT is a name and stays as it is.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JITは実験的な機能です。負荷の高い処理は速くなりますが、アプリの起動が遅くなることがあります。32ビットアプリはJITを使うと大幅に遅くなります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT为实验性功能：繁重任务运行更快，但应用启动可能更慢。32位应用在使用JIT时会慢得多。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT為實驗性功能：繁重工作執行更快，但應用程式啟動可能較慢。32位元應用程式在使用JIT時會慢得多。"
+          }
+        }
+      }
+    },
+    "JIT is off" : {
+      "comment" : "Home's JIT status: the next start runs without JIT. JIT is a name and stays as it is.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JITはオフです"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT未打开"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT未開啟"
+          }
+        }
+      }
+    },
+    "JIT is on" : {
+      "comment" : "Home's JIT status: the next start runs on JIT. JIT is a name and stays as it is.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JITはオンです"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT已打开"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT已開啟"
+          }
+        }
+      }
+    },
+    "Opens the JIT notes on GitHub." : {
+      "comment" : "VoiceOver hint of Home's JIT status while JIT is off: the row opens the project's wiki page about JIT. JIT and GitHub are names.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHubでJITの説明を開きます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在GitHub上打开JIT说明。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在GitHub上打開JIT說明。"
           }
         }
       }
     },
     "Preparing JIT" : {
-      "comment" : "The detail of the system step on the boot screen while StikDebug prepares JIT. JIT is a name and stays as it is.",
+      "comment" : "Home's JIT status, and the detail of the system step on the boot screen, while StikDebug prepares JIT. JIT is a name and stays as it is.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -47,146 +139,54 @@
         }
       }
     },
-    "Ready. Applies to the next start." : {
-      "comment" : "Under the JIT switch on Home: JIT is prepared and the next start uses it. JIT is a name and stays as it is.",
+    "StikDebug did not respond. Try again." : {
+      "comment" : "Under JIT is off on Home, after Turn on JIT got no answer from StikDebug in time or StikDebug could not be opened. StikDebug is another project's name and stays as it is.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "準備完了。次回の起動時に適用されます。"
+            "value" : "StikDebugが応答しませんでした。もう一度お試しください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已就绪。将在下次启动时生效。"
+            "value" : "StikDebug没有响应。请重试。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已就緒。將於下次啟動時生效。"
+            "value" : "StikDebug沒有回應。請再試一次。"
           }
         }
       }
     },
-    "Started without JIT: StikDebug could not prepare it." : {
-      "comment" : "Shown after a start that asked for JIT and ran without it. JIT and StikDebug are names and stay as they are.",
+    "The CPU or memory changed. Close Andarium, then open it from StikDebug." : {
+      "comment" : "Under JIT is off on Home: the virtual machine's CPU or memory changed after JIT was prepared, and only a new Andarium process can prepare it again. JIT and StikDebug are names and stay as they are.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "JITなしで起動しました。StikDebugがJITを準備できませんでした。"
+            "value" : "CPUまたはメモリが変更されました。Andariumを閉じてから、StikDebugから開いてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未使用JIT启动：StikDebug无法完成准备。"
+            "value" : "CPU或内存已更改。请关闭Andarium，再从StikDebug打开。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未使用JIT啟動：StikDebug無法完成準備。"
-          }
-        }
-      }
-    },
-    "Started without JIT: StikDebug is not connected." : {
-      "comment" : "Shown after a start that asked for JIT and ran without it. JIT and StikDebug are names and stay as they are.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "JITなしで起動しました。StikDebugが接続されていません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未使用JIT启动：StikDebug未连接。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未使用JIT啟動：StikDebug尚未連線。"
-          }
-        }
-      }
-    },
-    "Started without JIT: the CPU or memory changed after StikDebug prepared it. Open Andarium from StikDebug again." : {
-      "comment" : "Shown after a start that asked for JIT and ran without it because the virtual machine's CPU or memory was changed after StikDebug prepared the memory. JIT and StikDebug are names and stay as they are.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "JITなしで起動しました。StikDebugが準備したあとにCPUまたはメモリが変更されました。もう一度StikDebugからAndariumを開いてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未使用JIT启动：StikDebug完成准备后，CPU或内存已更改。请再次从StikDebug打开Andarium。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未使用JIT啟動：StikDebug完成準備後，CPU或記憶體已更改。請再次從StikDebug打開Andarium。"
-          }
-        }
-      }
-    },
-    "Started without JIT: this copy of Andarium cannot use it." : {
-      "comment" : "Shown after a start that asked for JIT and ran without it. JIT is a name and stays as it is.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "JITなしで起動しました。このAndariumではJITを使用できません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未使用JIT启动：此版本的Andarium无法使用JIT。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未使用JIT啟動：此版本的Andarium無法使用JIT。"
-          }
-        }
-      }
-    },
-    "The CPU or memory changed after JIT was prepared. Open Andarium from StikDebug again to use it." : {
-      "comment" : "Under the JIT switch on Home: the virtual machine's CPU or memory no longer matches what StikDebug prepared. JIT and StikDebug are names and stay as they are.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "JITの準備後にCPUまたはメモリが変更されました。JITを使用するには、もう一度StikDebugからAndariumを開いてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "JIT准备完成后，CPU或内存已更改。要使用JIT，请再次从StikDebug打开Andarium。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "JIT準備完成後，CPU或記憶體已更改。要使用JIT，請再次從StikDebug打開Andarium。"
+            "value" : "CPU或記憶體已更改。請關閉Andarium，再從StikDebug打開。"
           }
         }
       }
     },
     "To use JIT, open Andarium from StikDebug." : {
-      "comment" : "Under the JIT switch on Home: no debugger is attached. JIT and StikDebug are names and stay as they are.",
+      "comment" : "Under JIT is off on Home: no debugger is attached. Opening Andarium from StikDebug works whether or not Andarium is already open. JIT and StikDebug are names and stay as they are.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -204,6 +204,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "要使用JIT，請從StikDebug打開Andarium。"
+          }
+        }
+      }
+    },
+    "Turn on JIT" : {
+      "comment" : "The button under JIT is off on Home that opens StikDebug, which then turns JIT on for Andarium. JIT and StikDebug are names and stay as they are.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JITをオンにする"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开JIT"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟JIT"
+          }
+        }
+      }
+    },
+    "Waiting for StikDebug" : {
+      "comment" : "Home's JIT status after the person tapped Turn on JIT, while StikDebug is opened and attaches. StikDebug is another project's name and stays as it is.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebugを待機中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待StikDebug"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待StikDebug"
           }
         }
       }

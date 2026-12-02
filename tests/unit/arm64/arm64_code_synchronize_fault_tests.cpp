@@ -242,7 +242,7 @@ void note_for_the_entry_loop(unsigned long &next)
 		require(darwin_uml_static_vm_execution_context_begin(context, 0) == 0);
 		namespace cpu = uml::cpu::arm64;
 		std::uint64_t address = 0;
-		uml::cpu::arm64::discard_unmapped_code_synchronization();
+		uml::cpu::arm64::unmapped_code_note().clear();
 		expect(!cpu::has_unmapped_code_synchronization(), "helper",
 			"a note was waiting before any instruction");
 		/* An address nothing maps: the note is there to see, as often as
@@ -251,7 +251,7 @@ void note_for_the_entry_loop(unsigned long &next)
 		expect(cpu::has_unmapped_code_synchronization() &&
 			cpu::has_unmapped_code_synchronization(), "helper",
 			"an IC IVAU at an unmapped address left no note");
-		expect(cpu::take_unmapped_code_synchronization(address) &&
+		expect(cpu::unmapped_code_note().take(address) &&
 			address == alias_base + 0x40, "helper",
 			"the note does not name the address");
 		expect(!cpu::has_unmapped_code_synchronization(), "helper",

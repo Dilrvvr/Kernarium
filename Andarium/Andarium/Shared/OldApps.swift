@@ -351,9 +351,9 @@ nonisolated enum OldAppsWords {
 
     /// The page's footer: what the switch is for, then when to use it.
     static var footer: String {
-        String(localized: "Some apps this old crash because they rely on how Android used to work. Old app compatibility makes Android run an app more like older versions did.")
+        String(localized: "For old apps that crash: Android runs the app more like older versions did.")
             + "\n\n"
-            + String(localized: "Turn it on only for an app that crashes: it can make an app that works today behave differently. Turning it on or off closes the app if it\u{2019}s open. Only apps it can apply to are listed.")
+            + String(localized: "Turn it on only for an app that crashes, since it can change how an app behaves. Changing it closes the app if it\u{2019}s open.")
     }
 
     /// What VoiceOver reads for an app's switch.
@@ -375,7 +375,7 @@ nonisolated enum OldAppsWords {
         switch prompt {
         case let .turnOn(app, open):
             let message = String(
-                localized: "Android will run this app more like older versions did. This may help an app that crashes, but it can also make the app behave differently. You can turn it off again here.")
+                localized: "It may help an app that crashes, but can change how it behaves. You can turn it off here.")
             return open ? Sentences.join(message, closesNow(app.label)) : message
         case let .turnOff(app):
             return Sentences.join(closesNow(app.label), String(localized: "It will open without Old app compatibility next time."))
@@ -391,5 +391,5 @@ nonisolated enum OldAppsWords {
     /// The two sentences after Install anyway installed an old app: what it
     /// was built for, and where the switch is.
     static let installHint = String(
-        localized: "It was built for an Android version before 4.0. If it crashes, open Settings from the side keys and choose Old app compatibility.")
+        localized: "If it crashes, try Old app compatibility in Settings.")
 }

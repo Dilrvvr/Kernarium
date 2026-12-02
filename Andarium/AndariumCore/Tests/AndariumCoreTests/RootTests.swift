@@ -276,6 +276,93 @@ struct RootStateTests {
         #expect(erased.root.attention == nil && erased.root.appVersionCode == nil && !erased.root.appEverHandled)
         #expect(erased.root.appInstall == nil, "the last install's note outlived the data it was about")
     }
+
+    @Test func aSafeStartIsNeverSavedAndEndsWithAFailedStart() throws {
+        var guest = Guest.fresh(on: host)
+        guest.root.setOn(true)
+        guest.root.startRooted = true
+        guest.root.startSafe = true
+        let text = String(decoding: try JSONEncoder().encode(guest), as: UTF8.self)
+        #expect(!text.contains("startSafe"), "the request of one start is nobody's record")
+        let back = try JSONDecoder().decode(Guest.self, from: JSONEncoder().encode(guest))
+        #expect(!back.root.startSafe)
+        // A start that ended before Android booted asks for nothing again.
+        var root = guest.root
+        #expect(RootFallbackRule.failed(&root))
+        #expect(!root.startRooted && !root.startSafe)
+    }
+
+    @Test func theAppAbsentFlagAndTheClosedNoticeAreKeptWithTheGuest() throws {
+        var guest = Guest.fresh(on: host)
+        guest.root.setOn(true)
+        guest.root.appAbsentKept = true
+        guest.root.updateNoticeClosed = "lineage24-20261121-r29"
+        let back = try JSONDecoder().decode(Guest.self, from: JSONEncoder().encode(guest))
+        #expect(back.root == guest.root)
+        #expect(back.root.appAbsentKept && back.root.updateNoticeClosed == "lineage24-20261121-r29")
+        // A guest stored before the two says no to both.
+        let earlier = """
+            {"cores":6,"memoryMiB":4096,"capacityGiB":8,"microphone":false,"includeInBackups":false,
+             "root":{"on":true,"appVersionCode":31100}}
+            """
+        let old = try JSONDecoder().decode(Guest.self, from: Data(earlier.utf8))
+        #expect(old.root.on && !old.root.appAbsentKept && old.root.updateNoticeClosed == nil)
+        // A value of another type is no value.
+        let odd = """
+            {"cores":6,"memoryMiB":4096,"capacityGiB":8,"microphone":false,"includeInBackups":false,
+             "root":{"on":true,"appAbsentKept":"yes","updateNoticeClosed":7}}
+            """
+        let read = try JSONDecoder().decode(Guest.self, from: Data(odd.utf8))
+        #expect(read.root.on && !read.root.appAbsentKept && read.root.updateNoticeClosed == nil)
+    }
+
+    @Test func theAppAbsentFlagGoesWithTheSwitchTheDiskTheFailureAndTheReinstall() {
+        func flagged() -> RootState {
+            var root = RootState()
+            root.setOn(true)
+            root.appVersionCode = 31_100
+            root.appInstall = .init(reason: .absent, installed: true)
+            root.appAbsentKept = true
+            return root
+        }
+        var off = flagged()
+        off.setOn(false)
+        #expect(!off.appAbsentKept)
+        var again = flagged()
+        again.setOn(true)
+        #expect(!again.appAbsentKept, "a new period has not found anything")
+        var replaced = flagged()
+        replaced.dataDiskReplaced()
+        #expect(!replaced.appAbsentKept)
+        var turnedOff = flagged()
+        #expect(RootFallbackRule.failed(&turnedOff, behaviour: .turnOff))
+        #expect(!turnedOff.appAbsentKept)
+        var paused = flagged()
+        #expect(RootFallbackRule.failed(&paused))
+        #expect(paused.appAbsentKept, "a pause is not the end of the period")
+        var forgotten = flagged()
+        forgotten.appEverHandled = true
+        forgotten.forgetApp()
+        #expect(forgotten.on && forgotten.appVersionCode == nil && forgotten.appInstall == nil && !forgotten.appAbsentKept)
+        #expect(forgotten.appEverHandled, "the guest has had the app")
+        // What the rule records after an install clears it too.
+        #expect(!RootInstallRule.recorded(flagged(), versionCode: 31_100).appAbsentKept)
+    }
+
+    @Test func aStepThatRanEarlierNeverBringsTheAbsentFlagBack() {
+        var learned = flagged(on: true)
+        learned.appAbsentKept = true
+        var now = flagged(on: true)
+        now.appAbsentKept = false
+        now.adoptApp(from: learned)
+        #expect(!now.appAbsentKept, "the finding is the model's to apply, with its boot and period")
+    }
+
+    private func flagged(on: Bool) -> RootState {
+        var root = RootState()
+        root.on = on
+        return root
+    }
 }
 
 struct MagiskAppTests {
@@ -564,6 +651,19 @@ actor RootCounter {
         let older = #"{"on":true,"appInstall":{"reason":"absent","installed":true}}"#
         let read = try? JSONDecoder().decode(RootState.self, from: Data(older.utf8))
         #expect(read?.appInstall == .init(reason: .absent, installed: true, opened: nil))
+    }
+
+    @Test func aSafeStartIsOneLineOfTheReportAndOnlyWhenItWas() {
+        var state = RootState()
+        state.on = true
+        let ordinary = RootReport.text(state: state, release: release, lastBoot: .root)
+        #expect(!ordinary.contains("safe mode"))
+        let safe = RootReport.text(state: state, release: release, lastBoot: .root, safeStart: true)
+        #expect(safe.contains("last start: safe mode\n"))
+        #expect(safe.split(separator: "\n").count == ordinary.split(separator: "\n").count + 1)
+        #expect(!safe.contains("/"))
+        let entry = RootReport.entry(state: state, release: release, lastBoot: .root, safeStart: true)
+        #expect(String(decoding: entry.data, as: UTF8.self) == safe)
     }
 
     @Test func aPausedGuestSaysWhy() {

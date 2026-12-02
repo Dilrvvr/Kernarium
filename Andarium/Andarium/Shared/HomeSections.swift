@@ -16,13 +16,6 @@ struct HomeSection<Content: View, Footer: View>: View {
         self.footer = footer()
     }
 
-    /// A title that is not translated: a section only the development builds have.
-    init(verbatim title: String, @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
-        self.title = Text(verbatim: title)
-        self.content = content()
-        self.footer = footer()
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             title.homeSectionHeading()
@@ -99,21 +92,32 @@ struct SectionNote: View {
 
 /// One row of a section: the icon tile, the title (and a line under it) and
 /// the control on the right. VoiceOver reads the row as its control, which
-/// carries the title as its label, followed by the line under it.
+/// carries the title as its label, preceded by the line under it: "note, title".
 struct OptionRow<Control: View>: View {
     let title: String
-    let symbol: String
+    /// The tile's glyph: an SF Symbol, unless `asset` names an image.
+    var symbol: String?
     var detail: String?
     /// What the line under the title does when it is touched; the line then
     /// reads as a button. None leaves it plain text.
     var detailAction: (() -> Void)?
     /// The capability is off and unreachable: the tile and the words dim.
     var dimmed = false
+    /// A template image of the asset catalog drawn in place of a symbol, at
+    /// `assetHeight` points (`IconTile(asset:glyphSize:)`).
+    var asset: String?
+    var assetHeight: CGFloat = 16
     @ViewBuilder var control: Control
+
+    private var tile: IconTile {
+        let color: Color = dimmed ? .gray : .accentColor
+        if let asset { return IconTile(asset: asset, glyphSize: assetHeight, color: color) }
+        return IconTile(symbol: symbol ?? "", color: color)
+    }
 
     var body: some View {
         HStack(spacing: 12) {
-            IconTile(symbol: symbol, color: dimmed ? .gray : .accentColor)
+            tile
                 .opacity(dimmed ? 0.55 : 1)
             VStack(alignment: .leading, spacing: 1) {
                 // A long title (a translation) wraps rather than being cut.
@@ -136,10 +140,11 @@ struct OptionRow<Control: View>: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("option-detail-button")
                     } else {
+                        // The note is shown whole, however many lines a
+                        // translation or a narrow window gives it.
                         Text(detail)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                            .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -151,6 +156,33 @@ struct OptionRow<Control: View>: View {
         .padding(.vertical, detail == nil ? 0 : 6)
         .frame(minHeight: 54)
         .accessibilityElement(children: .combine)
+        .modifier(SpokenTitleAfterNote(title: title, note: detailAction == nil ? detail : nil))
+    }
+}
+
+/// iOS 27 reads a row that has a note as "note, title", the title being the
+/// control's own label. iOS 26 reads it as the note alone and keeps the title
+/// only as a custom action, so there the label says what iOS 27 says: the note,
+/// the joint SwiftUI puts between two labels (an ideographic comma in Japanese
+/// and Chinese) and the title. A note that is a button takes the row's node on
+/// both versions and stays as it is, as does a row without a note, which iOS 26
+/// reads as its title.
+private struct SpokenTitleAfterNote: ViewModifier {
+    let title: String
+    let note: String?
+    @Environment(\.locale) private var locale
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 27, *) {
+            content
+        } else if let note {
+            let joint = ["ja", "zh"].contains(locale.language.languageCode?.identifier) ? "\u{3001}" : ", "
+            // A String, so that no catalog key is extracted from it.
+            let spoken: String = "\(note)\(joint)\(title)"
+            content.accessibilityLabel(spoken)
+        } else {
+            content
+        }
     }
 }
 
@@ -166,7 +198,10 @@ struct RowDivider: View {
 /// them; Resolution states the guest's display, with Change opening its
 /// choices (`ResolutionRow`); Storage states what the guest holds of its
 /// capacity under a bar, with Resize; Snapshots states how many there are and
-/// the space they use, with Manage opening them.
+/// the space they use, with Manage opening them. Where the device offers it
+/// (`AppModel.offersScreenArea`), the row that says how much of the screen the
+/// guest takes follows Resolution, which it changes the pixels of
+/// (`ScreenAreaRow`).
 struct SystemSection: View {
     @Environment(AppModel.self) private var model
 
@@ -183,6 +218,10 @@ struct SystemSection: View {
                 )
                 RowDivider()
                 ResolutionRow()
+                if model.offersScreenArea {
+                    RowDivider()
+                    ScreenAreaRow()
+                }
                 RowDivider()
                 StorageRow(guest: guest, stops: model.capacityStopsGiB, resize: { model.sheet = .resize })
                 RowDivider()
@@ -203,6 +242,8 @@ struct SystemRowButton {
     let identifier: String
     /// What VoiceOver says when the title alone is not enough.
     var accessibilityName: String?
+    /// What VoiceOver says the button does, when its name does not.
+    var accessibilityHint: String?
     var isEnabled = true
     let action: () -> Void
 
@@ -292,6 +333,7 @@ struct SystemRow<Below: View>: View {
         .disabled(!button.isEnabled)
         .accessibilityIdentifier(button.identifier)
         .accessibilityLabel(button.accessibilityName ?? button.title)
+        .accessibilityHint(button.accessibilityHint ?? "")
     }
 }
 
@@ -381,34 +423,44 @@ struct HighRefreshNote: View {
 
 // MARK: Capabilities
 
-/// What the guest may use of this device: the location, the microphone and the
-/// camera, which iOS asks about when they are turned on, and the haptics on a
-/// device that has them. The motion sensors are always the guest's where the device
-/// has them, so there is no row for them.
+/// What the guest may use of this device: the location, the microphone, the
+/// camera and, in a build that has it and for a release that names it,
+/// Bluetooth, which iOS asks about when they are turned on, and the haptics on
+/// a device that has them. The motion sensors are always the guest's where the
+/// device has them, so there is no row for them.
 struct CapabilitiesSection: View {
     @Environment(AppModel.self) private var model
 
     /// The rows, top to bottom; VoiceOver reads them in this order.
     enum Row: CaseIterable {
-        case location, microphone, camera, haptics
+        case location, microphone, camera, bluetooth, haptics
     }
 
     /// The rows a device shows: Haptics only where there is a Taptic Engine
-    /// to switch. An iPad, a Mac and the Simulator have none, and a switch
-    /// that could do nothing is not shown.
-    static func rows(hapticsAvailable: Bool) -> [Row] {
-        Row.allCases.filter { $0 != .haptics || hapticsAvailable }
+    /// to switch (an iPad, a Mac and the Simulator have none, and a switch
+    /// that could do nothing is not shown), and Bluetooth only where it is
+    /// offered (`AppModel.bluetoothOffered`).
+    static func rows(hapticsAvailable: Bool, bluetoothOffered: Bool) -> [Row] {
+        Row.allCases.filter { row in
+            switch row {
+            case .haptics: hapticsAvailable
+            case .bluetooth: bluetoothOffered
+            case .location, .microphone, .camera: true
+            }
+        }
     }
 
     var body: some View {
         if model.guest != nil {
             HomeSection(title: "Capabilities") {
-                ForEach(Array(Self.rows(hapticsAvailable: model.hapticsAvailable).enumerated()), id: \.element) { index, row in
+                let rows = Self.rows(hapticsAvailable: model.hapticsAvailable, bluetoothOffered: model.bluetoothOffered)
+                ForEach(Array(rows.enumerated()), id: \.element) { index, row in
                     if index > 0 { RowDivider() }
                     switch row {
                     case .location: LocationRow()
                     case .microphone: MicrophoneRow()
                     case .camera: CameraRow()
+                    case .bluetooth: BluetoothRow()
                     case .haptics: HapticsRow()
                     }
                 }
@@ -465,6 +517,40 @@ struct CameraRow: View {
             .accessibilityIdentifier("home-camera-switch")
         }
         .accessibilityHint(CameraWords.hint(for: access))
+    }
+}
+
+/// What the guest's Bluetooth Low Energy apps see: this device's radio, from
+/// the next start, for devices that need no pairing. The switch is read when
+/// the guest starts and never during a run, so it is on Home, which shows only
+/// while no guest runs. The Simulator has no radio: the switch is disabled with
+/// a note.
+struct BluetoothRow: View {
+    @Environment(AppModel.self) private var model
+
+    /// The Bluetooth mark, drawn from its geometry as a template image of the
+    /// asset catalog (`BluetoothMark.imageset`): SF Symbols has no public
+    /// glyph for it. It is 18 points tall in the tile, which is the size and
+    /// weight of the neighbouring symbols.
+    static let iconAsset = "BluetoothMark"
+    static let iconHeight: CGFloat = 18
+
+    var body: some View {
+        let access = model.bluetoothAccess
+        OptionRow(
+            title: BluetoothWords.title,
+            detail: BluetoothWords.detail(for: access), dimmed: access.refuses,
+            asset: Self.iconAsset, assetHeight: Self.iconHeight
+        ) {
+            Toggle(BluetoothWords.title, isOn: Binding(
+                get: { model.bluetoothShownOn },
+                set: { model.setBluetooth($0) }
+            ))
+            .labelsHidden()
+            .disabled(!access.offered)
+            .accessibilityIdentifier("home-bluetooth-switch")
+        }
+        .accessibilityHint(BluetoothWords.hint(for: access))
     }
 }
 
@@ -530,7 +616,7 @@ struct MicrophoneAccessAlert: ViewModifier {
             Button("Open Settings") { model.openMicrophoneSettings() }
             Button("Not now", role: .cancel) {}
         } message: {
-            Text(String(localized: "iOS is not allowing Andarium to use the microphone. Turn on Microphone for Andarium in Settings, then come back to use it.").keepingTogether)
+            Text(String(localized: "Turn on Microphone for Andarium in Settings.").keepingTogether)
         }
     }
 }
@@ -601,39 +687,69 @@ extension View {
     func cameraAccessAlert() -> some View { modifier(CameraAccessAlert()) }
 }
 
+/// When iOS refuses Bluetooth, or the device's settings restrict it, there is
+/// nothing to ask: say why, and offer Andarium's page in Settings where it has
+/// the way out.
+struct BluetoothAccessAlert: ViewModifier {
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        @Bindable var model = model
+        let words = BluetoothWords.alert(for: model.bluetoothAccess)
+        content.alert(
+            words?.title ?? "", isPresented: Binding(
+                get: { model.permissionPrompt == .bluetooth && words != nil },
+                set: { if !$0, model.permissionPrompt == .bluetooth { model.permissionPrompt = nil } }
+            )
+        ) {
+            if words?.offersSettings == true {
+                Button("Open Settings") { model.openBluetoothSettings() }
+                Button("Not now", role: .cancel) {}
+            } else {
+                Button("OK", role: .cancel) {}
+            }
+        } message: {
+            Text((words?.message ?? "").keepingTogether)
+        }
+    }
+}
+
+extension View {
+    func bluetoothAccessAlert() -> some View { modifier(BluetoothAccessAlert()) }
+}
+
 // MARK: Performance
 
 /// Performance: what the guest runs with, in one section under one heading,
-/// as groups top to bottom, each a panel of one switch with its note beneath:
-/// "120 Hz" where the screen can show it (`AppModel.highRefreshOffered`), then
-/// AOT (`TranslatedLibrariesRow`) in a build that carries the translated-code
-/// framework (`AppModel.translatedLibrariesAvailable`), then JIT where a build
-/// can have it (`AppModel.jitAvailable`). The heading is drawn once, above the
-/// first group that is drawn, and a group that is not offered leaves out its
-/// note with it; none offered draws nothing. The groups are closer together
-/// than two sections are. The note of JIT is its status
-/// (`AppModel.jitNote`): the ready sentence is there only while the row is on,
-/// so a group with the row off and nothing else to say ends at its panel.
+/// as groups top to bottom, each a panel with its note beneath: "120 Hz" where
+/// the screen can show it (`AppModel.highRefreshOffered`), then JIT's status
+/// where a build can have it (`AppModel.jitAvailable`). The heading is drawn
+/// once, above the first group that is drawn, and a group that is not offered
+/// leaves out its note with it; none offered draws nothing. The groups are
+/// closer together than two sections are. JIT is a status, not a switch: it
+/// turns on by itself when a debugger the person attached prepares it
+/// (`JitStatusGroup`), and where StikDebug can be opened its panel has the
+/// control that asks StikDebug to attach (`AppModel.jitTurnOnOffered`); its note
+/// says that JIT is experimental, in every state. AOT has no group: the
+/// translated libraries are always on.
 struct HomePerformanceSection: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if model.guest != nil,
-            model.highRefreshOffered || model.translatedLibrariesAvailable || model.jitAvailable
-        {
+        if model.guest != nil, model.highRefreshOffered || model.jitAvailable {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Performance").homeSectionHeading()
                 VStack(alignment: .leading, spacing: Self.groupSpacing) {
                     if model.highRefreshOffered {
                         HomeGroup { HighRefreshRow() } footer: { HighRefreshNote() }
                     }
-                    if model.translatedLibrariesAvailable {
-                        HomeGroup { TranslatedLibrariesRow() } footer: { TranslatedLibrariesNote() }
-                    }
                     if model.jitAvailable {
-                        HomeGroup { JitRow() } footer: {
-                            if let note = model.jitNote { SectionNote(note) }
-                        }
+                        JitStatusGroup(
+                            look: model.jitStatus.state.look,
+                            turnOn: model.jitTurnOnOffered ? { model.turnOnJit() } : nil)
+                            // A debugger attached while Home was away, or from the
+                            // computer, is served when Home shows.
+                            .task { model.prepareJitIfAttached() }
                     }
                 }
             }
@@ -644,24 +760,6 @@ struct HomePerformanceSection: View {
     /// The space between two groups of the section: half what Home leaves
     /// between two sections, so that the groups read as one section.
     static let groupSpacing: CGFloat = 14
-}
-
-/// Whether the guest runs on the JIT engine, which a debugger the person
-/// attached (StikDebug) makes possible, and what the next start can do about
-/// it. It applies when the guest next starts.
-struct JitRow: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        OptionRow(title: "JIT", symbol: "bolt.fill") {
-            Toggle(isOn: Binding(
-                get: { model.jitOn },
-                set: { model.setJit($0) }
-            )) { Text(verbatim: "JIT") }
-            .labelsHidden()
-        }
-        .task { model.refreshJit() }
-    }
 }
 
 // MARK: Backup
@@ -680,11 +778,10 @@ struct BackupOption: View {
 /// What the Include in backups row does to iCloud and computer backups.
 /// Snapshots are never in a backup, which the note says once there are some.
 struct BackupNote: View {
-    let host: HostDevice
     var hasSnapshots = false
 
     var body: some View {
-        SectionNote(SnapshotWords.backupNote(device: host.name, hasSnapshots: hasSnapshots))
+        SectionNote(SnapshotWords.backupNote(hasSnapshots: hasSnapshots))
     }
 }
 
@@ -699,7 +796,7 @@ struct BackupSection: View {
                     set: { model.guest?.includeInBackups = $0 }
                 ))
             } footer: {
-                BackupNote(host: model.host, hasSnapshots: model.snapshots.count > 0)
+                BackupNote(hasSnapshots: model.snapshots.count > 0)
             }
             .id("backup")
         }

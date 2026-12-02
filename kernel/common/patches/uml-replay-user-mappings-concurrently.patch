@@ -76,8 +76,8 @@ one thread and 325 -> 995 on eight; multi-core File Compression 584 ->
  arch/um/kernel/skas/mmu_darwin.c   |  28 ----
  arch/um/kernel/skas/process.c      |  62 ++++---
  arch/um/kernel/tlb.c               | 260 +++++++++++++++++++++++------
- arch/um/os-Darwin/skas/process.c   |  14 +-
- 7 files changed, 285 insertions(+), 114 deletions(-)
+ arch/um/os-Darwin/skas/process.c   |  33 +++-
+ 7 files changed, 301 insertions(+), 117 deletions(-)
 
 diff --git a/arch/um/include/asm/pgtable.h b/arch/um/include/asm/pgtable.h
 index 54b72472a4e34fb4c88ff7aaf61e343a6e707c2a..29228c4941558ab2d4a5153991642c4659552891 100644
@@ -675,10 +675,28 @@ index bcb7a240bb0e14ab55dc6ca27902cc2c23c3bcfb..aeef0bd64b989e85535fce0cdf67cea1
  #endif
  
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index d0b15a1c077737bfc9c88b7bbadd8fe7132f07b1..7734bb4843add9f185d0d909944e3b91fd6f09c1 100644
+index 87b9a1dbcf77871bd0f31ce4533c7958bbe3fdb0..75df1185bfbda57cbd4cb02c2728371b4e13bd25 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
-@@ -444,12 +444,16 @@ void userspace(struct uml_pt_regs *registers)
+@@ -328,6 +328,17 @@ activate_generation(struct uml_pt_regs *registers, struct mm_id *mm_id)
+ 		fatal_userspace(registers, "VM activation", result);
+ }
+ 
++/* The retry reads the active generation, and what runs before it in the fault
++ * path may have slept: Linux resolving the fault, or replaying its PTEs.
++ */
++static int retry_guest_fault(struct uml_pt_regs *registers,
++			     struct mm_id *mm_id, unsigned long address,
++			     int execute, int write)
++{
++	activate_generation(registers, mm_id);
++	return darwin_uml_vm_retry_fault(address, execute, write);
++}
++
+ static int floating_point_signal_code(unsigned int syndrome)
+ {
+ 	if (!(syndrome & DARWIN_UML_FLOATING_POINT_TFV))
+@@ -461,14 +472,18 @@ void userspace(struct uml_pt_regs *registers)
  			unsigned long fault = FAULT_ADDRESS(registers->faultinfo);
  			int retry;
  
@@ -698,5 +716,28 @@ index d0b15a1c077737bfc9c88b7bbadd8fe7132f07b1..7734bb4843add9f185d0d909944e3b91
 +			    current_mm_access_granted(fault,
 +					FAULT_WRITE(registers->faultinfo))) {
  				current_mm_force_sync(fault);
- 				retry = darwin_uml_vm_retry_fault(fault,
+-				retry = darwin_uml_vm_retry_fault(fault,
++				retry = retry_guest_fault(registers, mm_id, fault,
  					FAULT_EXECUTE(registers->faultinfo),
+ 					FAULT_WRITE(registers->faultinfo));
+ 				if (retry < 0)
+@@ -484,7 +499,8 @@ void userspace(struct uml_pt_regs *registers)
+ 					if (current_mm_prefault_host_slot(fault, 1) < 0)
+ 						fatal_userspace(registers,
+ 							"mixed-slot COW prefault", -1);
+-					retry = darwin_uml_vm_retry_fault(fault, 0, 1);
++					retry = retry_guest_fault(registers, mm_id,
++								  fault, 0, 1);
+ 					if (retry < 0)
+ 						fatal_userspace(registers,
+ 							"mixed-slot write retry", retry);
+@@ -514,7 +530,8 @@ void userspace(struct uml_pt_regs *registers)
+ 				 * hardware post-store breakpoint path.
+ 				 */
+ 				if (write) {
+-					retry = darwin_uml_vm_retry_fault(fault, 0, 1);
++					retry = retry_guest_fault(registers, mm_id,
++								  fault, 0, 1);
+ 					if (retry < 0)
+ 						fatal_userspace(registers,
+ 							"resolved write retry", retry);

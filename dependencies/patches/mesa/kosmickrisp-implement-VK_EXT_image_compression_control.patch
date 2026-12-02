@@ -132,7 +132,7 @@ index 2710b0b940ccdd3d2c59cb43ff11edaeb6e0350f..f2c96dbea7462a7fa3f73354c844b483
        .legacyVertexAttributes = true,
  
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index a18fcceaae9fe62d75c5fc33527889e9d8e326e0..7bae9449c315318649d43677e8e051fd3dd85bc0 100644
+index 940d1dd7e0db9ead6ef3ce27a703095a41247ac4..e58523cefcfbb15b01b7ed5b25e9d632d45a223e 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -517,6 +517,26 @@ if with_tests

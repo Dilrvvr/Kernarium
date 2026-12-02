@@ -28,11 +28,10 @@ struct ScreenReaderCard: View {
             }
             .padding(20)
             .frame(maxWidth: sizeClass == .regular ? 520 : 380)
-            // Glass alone shows whatever Android draws behind it: over a light
-            // screen the body measured 4.05:1 in dark mode. The opaque backing
-            // the app's other cards use keeps the words readable over any screen.
-            .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 26))
-            .glassEffect(.regular, in: .rect(cornerRadius: 26))
+            // Glass shows whatever Android draws behind it: over a light screen
+            // the body measured 4.05:1 in dark mode. The notices' opaque card
+            // keeps the words readable over any screen.
+            .noticeBacking(.rect(cornerRadius: 26))
             .padding(24)
             .onCardHalf()
         }
@@ -120,7 +119,7 @@ struct ScreenReaderCard: View {
         if reader.changing == true {
             button.buttonStyle(.bordered).tint(.primary).accessibilityIdentifier("screen-reader-card-turn-on")
         } else {
-            button.buttonStyle(.borderedProminent).accessibilityIdentifier("screen-reader-card-turn-on")
+            button.noticePrimaryButton().accessibilityIdentifier("screen-reader-card-turn-on")
         }
     }
 
@@ -131,7 +130,7 @@ struct ScreenReaderCard: View {
         HStack {
             Spacer()
             Button(ScreenReaderWords.ok) { model.dismissScreenReaderCard() }
-                .buttonStyle(.borderedProminent)
+                .noticePrimaryButton()
                 .accessibilityIdentifier("screen-reader-card-ok")
         }
     }

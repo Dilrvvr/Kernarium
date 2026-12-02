@@ -87,12 +87,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/vertex_compute_draws_shaders/tile.vert.h
 
 diff --git a/docs/drivers/kosmickrisp/workarounds.rst b/docs/drivers/kosmickrisp/workarounds.rst
-index cc4f5776954bdce7c1d5b94127a1ac07047bb41a..2dd93d101e312418bce8209c82d9805428e67155 100644
+index 8757ad59c8de95a8094cea64182f2e9319bca5dc..994922847fb59249e4d9f97f067319cad87addea 100644
 --- a/docs/drivers/kosmickrisp/workarounds.rst
 +++ b/docs/drivers/kosmickrisp/workarounds.rst
-@@ -105,6 +105,61 @@ workaround.
- | 2026-11-12: Workaround implemented, with the figures of the shipped kernel
-   and the condition for removing it
+@@ -127,6 +127,61 @@ failure keeps the workaround.
+ | 2026-11-27: Workaround moved into ``poly_u32_checked_mul``, which every
+   setup kernel shares, after a later change brought the divisions back
  
 +KK_WORKAROUND_21
 +----------------
@@ -378,7 +378,7 @@ index 0fe1e8a99b062c08deddf8dff0b84e0ffbcb51ed..4817cc67bcc102a09ada72ff4f43402d
  
  bool kk_nir_lower_custom_border(nir_shader *nir);
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index f89a18924cf57552bc2e490cf68363c3251ee207..90bdafc435572cdd6530b2a3e555f0b6276e3da0 100644
+index c8e8cbbed8be57cd3feb530766f7237e0ee1be1c..1a896b3a4f656aa358d26243087fa7294af2b563 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -303,6 +303,14 @@ if with_tests

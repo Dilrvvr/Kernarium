@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 24 Nov 2026 00:22:30 +0000
+Subject: [PATCH] Idmap2Service: sync the files of a fabricated overlay
+
+idmap2d writes the file of a fabricated overlay (.frro) and the idmap
+that is made from it without syncing either. The overlay manager syncs
+overlays.xml, which names the overlay and records it as enabled, right
+after. A stop of the machine in the next seconds, before the kernel
+writes the data back, leaves the record intact and the files empty:
+the overlay manager skips an overlay file that has no magic without a
+word, keeps the overlay enabled, and the overlay does nothing from
+then on.
+
+createFabricatedOverlay now closes its file, syncs it and the
+directory, and answers only then. createIdmap does the same for the
+idmap of a fabricated overlay. The idmap of an overlay that is an
+application package is made again at every boot and is left as it
+was, so a boot that makes many of them is no slower. A file that cannot
+be synced is removed and the call answers with an error, as it does
+for a file that cannot be written.
+---
+ cmds/idmap2/idmap2d/Idmap2Service.cpp | 55 +++++++++++++++++++++++++++
+ 1 file changed, 55 insertions(+)
+
+diff --git a/cmds/idmap2/idmap2d/Idmap2Service.cpp b/cmds/idmap2/idmap2d/Idmap2Service.cpp
+index ee2656edf542c4c2ccee524b4b110ef5e6b5f796..c083a766cd5e9aa21554517c7b7ddc82f56de105 100644
+--- a/cmds/idmap2/idmap2d/Idmap2Service.cpp
++++ b/cmds/idmap2/idmap2d/Idmap2Service.cpp
+@@ -18,6 +18,7 @@
+ 
+ #include <sys/stat.h>   // umask
+ #include <sys/types.h>  // umask
++#include <unistd.h>     // fsync
+ 
+ #include <cerrno>
+ #include <cstring>
+@@ -68,6 +69,41 @@ Status ok() {
+   return Status::ok();
+ }
+ 
++// Writes the data of the file at `path` to the disk, then the directory entry that names it. A file
++// that was written but not synced can be an empty file after a stop of the machine, while the
++// overlay manager's own record of it (overlays.xml, which it syncs) names it: a fabricated
++// overlay's file that reads back empty is skipped at the next boot, and the overlay stays enabled
++// without any effect. errno is the failure's when this returns false.
++bool SyncFileAndDirectory(const std::string& path) {
++  const auto sync_path = [](const std::string& target, int flags) {
++    int fd;
++    do {
++      fd = open(target.c_str(), O_RDONLY | O_CLOEXEC | flags);
++    } while (fd < 0 && errno == EINTR);
++    if (fd < 0) {
++      return false;
++    }
++    int result;
++    do {
++      result = fsync(fd);
++    } while (result != 0 && errno == EINTR);
++    const int saved_errno = errno;
++    close(fd);
++    errno = saved_errno;
++    return result == 0;
++  };
++  return sync_path(path, 0) &&
++         sync_path(std::filesystem::path(path).parent_path().string(), O_DIRECTORY);
++}
++
++// Whether the path is that of a fabricated overlay's file, which the overlay manager creates
++// again from nothing when it is lost but cannot recreate when it is empty.
++bool IsFabricatedOverlayPath(const std::string& path) {
++  constexpr std::string_view kSuffix = ".frro";
++  return path.size() >= kSuffix.size() &&
++         path.compare(path.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0;
++}
++
+ Status error(const std::string& msg) {
+   LOG(ERROR) << msg;
+   return Status::fromExceptionCode(Status::EX_NONE, msg.c_str());
+@@ -235,6 +271,13 @@ Status Idmap2Service::createIdmap(const std::string& target_path, const std::str
+     unlink(idmap_path.c_str());
+     return error("failed to write to idmap path " + idmap_path);
+   }
++  // The idmap of a fabricated overlay is synced with its file, before the overlay manager records
++  // the overlay as enabled.
++  if (IsFabricatedOverlayPath(overlay_path) && !SyncFileAndDirectory(idmap_path)) {
++    const std::string reason = strerror(errno);
++    unlink(idmap_path.c_str());
++    return error("failed to sync idmap path " + idmap_path + ": " + reason);
++  }
+ 
+   *_aidl_return = idmap_path;
+   return ok();
+@@ -397,6 +440,18 @@ Status Idmap2Service::createFabricatedOverlay(
+     unlink(path.c_str());
+     return error("failed to write to frro path " + path);
+   }
++  // The file is on the disk before the overlay manager records the overlay: the record is synced
++  // when it is written, and a stop of the machine must not leave it naming an empty file.
++  fout.close();
++  if (fout.fail()) {
++    unlink(path.c_str());
++    return error("failed to write to frro path " + path);
++  }
++  if (!SyncFileAndDirectory(path)) {
++    const std::string reason = strerror(errno);
++    unlink(path.c_str());
++    return error("failed to sync frro path " + path + ": " + reason);
++  }
+ 
+   os::FabricatedOverlayInfo out_info;
+   out_info.packageName = overlay.packageName;

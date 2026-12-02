@@ -44,11 +44,15 @@ struct Stats final {
 	std::uint64_t refill_failures{};
 	std::uint64_t cross_hits{};
 	std::uint64_t cross_misses{};
-	std::array<std::uint64_t, 5> refusals{};
+	std::array<std::uint64_t, 6> refusals{};
 	/* Instructions the largest single entry ran (measured by counting each
 	 * one, not estimated from the budget) and nanoseconds spent verifying
 	 * instances. */
 	std::uint64_t max_retired{};
+	/* The most entries one dispatch's series took, and the most budget a
+	 * series used up (instructions in a counting build, steps included). */
+	std::uint64_t max_series_entries{};
+	std::uint64_t max_series_instructions{};
 	std::uint64_t verify_nanos{};
 	/* Instructions the engine ran for rewritten code, and the nanoseconds
 	 * that took in all (the engine's side of a step, entry to return). */
@@ -64,6 +68,24 @@ struct Stats final {
 	std::uint64_t mops_slow{};
 	std::uint64_t mops_fault{};
 	std::uint64_t mops_illegal{};
+	/* Page-crossing accesses performed in the refill thunk's frames. */
+	std::uint64_t cross_done{};
+	std::uint64_t svc_exits{};
+	/* Runs of accesses off one base, those that would cross a page and their
+	 * members, in a layout that counts them (rewrite.py --count-runs); in
+	 * one that counts tags (--count-tags) the same three fields hold the
+	 * accesses, the tagged ones and the changes between tagged and
+	 * untagged. */
+	std::uint64_t run_leaders{};
+	std::uint64_t run_crossings{};
+	std::uint64_t run_members{};
+	/* One entry in sixteen is timed by the thread's CPU time: how many were,
+	 * the longest in nanoseconds, and how many took over 50 and 500
+	 * microseconds. */
+	std::uint64_t entry_timed{};
+	std::uint64_t entry_nanos_max{};
+	std::uint64_t entry_over_50us{};
+	std::uint64_t entry_over_500us{};
 	/* What binder lookups answered: hit, uncovered, not_ready, poisoned,
 	 * unverified, no_entry, stale, mutable_page. */
 	std::array<std::uint64_t, 8> finds{};
@@ -116,7 +138,7 @@ struct Stats final {
 };
 
 /* Why the engine, not rewritten code, ran the block of a dispatch: an
- * instruction the dispatcher would enter was not entered. The first five are
+ * instruction the dispatcher would enter was not entered. The first six are
  * the refusals and the retry rule of the executor, the next seven what the
  * binder's lookup answered (FindResult), then an entry that retired nothing. */
 enum class EngineReason : unsigned {
@@ -126,6 +148,7 @@ enum class EngineReason : unsigned {
 	sp_misaligned,
 	fp_environment,
 	short_entry,
+	store_tracking,
 	not_ready,
 	uncovered,
 	poisoned,
@@ -145,8 +168,11 @@ enum class EngineReason : unsigned {
 void note_engine_dispatch(const Binder &binder, unsigned long generation,
 	std::uint64_t pc, EngineReason reason) noexcept;
 void note_engine_run(std::uint64_t instructions) noexcept;
-/* A dispatch ended: how many lookups it made and how many entries it took. */
-void note_dispatch(unsigned finds, unsigned enters) noexcept;
+/* A dispatch ended: how many lookups it made, how many entries it took and
+ * the budget those entries and the engine's steps in it used up (instructions
+ * in a counting build). */
+void note_dispatch(unsigned finds, unsigned enters,
+	std::uint64_t instructions) noexcept;
 /* The reason the last lookup of this thread that found no entry gave. */
 [[nodiscard]] EngineReason find_reason() noexcept;
 

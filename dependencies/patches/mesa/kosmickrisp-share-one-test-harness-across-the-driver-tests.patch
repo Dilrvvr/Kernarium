@@ -158,7 +158,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  .../tests/test_unused_attachment_gaps.cpp     |  751 ++++----
  .../texel_buffer_bounds_shaders/generate.sh   |    5 -
  .../unused_attachment_shaders/generate.sh     |    7 -
- 101 files changed, 8440 insertions(+), 16543 deletions(-)
+ 101 files changed, 8436 insertions(+), 16547 deletions(-)
  delete mode 100755 src/kosmickrisp/vulkan/tests/alpha_to_coverage_shaders/generate.sh
  delete mode 100755 src/kosmickrisp/vulkan/tests/command_buffer_shaders/generate.sh
  delete mode 100755 src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/generate.sh
@@ -196,7 +196,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  delete mode 100755 src/kosmickrisp/vulkan/tests/unused_attachment_shaders/generate.sh
 
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 621cdc02cf11e720a6297a6178624838487791c4..cc5ace87ece355b9fb0f2ffc4cb559d084f70cfe 100644
+index c1fc06ab5e4213a902749d2267af52584882d5d6..a2aaffb99a9e2d3000d64ae305a5cb7920808530 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -227,598 +227,250 @@ if with_tests
@@ -1060,15 +1060,10 @@ index 621cdc02cf11e720a6297a6178624838487791c4..cc5ace87ece355b9fb0f2ffc4cb559d0
            timeout : 30,
          )
        endforeach
-@@ -882,477 +534,137 @@ if with_tests
-       link_with : libvulkan_kosmickrisp,
-       override_options : ['cpp_std=c++20'],
-     )
--    foreach pending_mode : ['deadlock', 'throughput']
--      test(
--        'kosmickrisp_timeline_pending_wait_' + pending_mode,
--        timeline_pending_wait_test,
--        args : [pending_mode],
+@@ -887,481 +539,133 @@ if with_tests
+         'kosmickrisp_timeline_pending_wait_' + pending_mode,
+         timeline_pending_wait_test,
+         args : [pending_mode],
 -        suite : ['kosmickrisp'],
 -        env : ['MESA_SHADER_CACHE_DISABLE=true'],
 -        timeout : 60,
@@ -1322,11 +1317,6 @@ index 621cdc02cf11e720a6297a6178624838487791c4..cc5ace87ece355b9fb0f2ffc4cb559d0
 -      env : ['MESA_SHADER_CACHE_DISABLE=true'],
 -      timeout : 60,
 -    )
-+    foreach pending_mode : ['deadlock', 'throughput']
-+      test(
-+        'kosmickrisp_timeline_pending_wait_' + pending_mode,
-+        timeline_pending_wait_test,
-+        args : [pending_mode],
 +        suite : ['kosmickrisp'],
 +        env : kk_test_env,
 +        timeout : 60,
@@ -1394,6 +1384,7 @@ index 621cdc02cf11e720a6297a6178624838487791c4..cc5ace87ece355b9fb0f2ffc4cb559d0
 +    'line_raster',
 +    'raster_variant',
 +    'gpl_state',
++    'poly_checked_mul',
 +  ]
      test(
 -      'kosmickrisp_command_buffer_consolidation',
@@ -1589,6 +1580,15 @@ index 621cdc02cf11e720a6297a6178624838487791c4..cc5ace87ece355b9fb0f2ffc4cb559d0
 -    ),
 -    suite : ['kosmickrisp'],
 -  )
+-  test(
+-    'kosmickrisp_poly_checked_mul',
+-    executable(
+-      'test_kosmickrisp_poly_checked_mul',
+-      files('tests/test_poly_checked_mul.c'),
+-      include_directories : [inc_include, inc_src],
+-    ),
+-    suite : ['kosmickrisp'],
+-  )
 -
 -  test(
 -    'kosmickrisp_raster_variant',
@@ -1615,7 +1615,7 @@ index 621cdc02cf11e720a6297a6178624838487791c4..cc5ace87ece355b9fb0f2ffc4cb559d0
  
    test(
      'kosmickrisp_logic_op',
-@@ -1385,50 +697,6 @@ if with_tests
+@@ -1394,50 +698,6 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  
@@ -1666,7 +1666,7 @@ index 621cdc02cf11e720a6297a6178624838487791c4..cc5ace87ece355b9fb0f2ffc4cb559d0
    test(
      'kosmickrisp_fragment_output_swizzle',
      executable(
-@@ -1449,137 +717,28 @@ if with_tests
+@@ -1458,137 +718,28 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  
@@ -16160,11 +16160,11 @@ index e082731d11c24f439b3e6a91d97656b06dbb21a8..9356c17673757f6f20f6dbd5bbb22385
  struct lowering_stats {
     /* Samples rewritten onto the 2D array alias of the cube faces. */
 diff --git a/src/kosmickrisp/vulkan/tests/test_offline_device_library.c b/src/kosmickrisp/vulkan/tests/test_offline_device_library.c
-index c38c625e376b5df167b1763f5fa340c7fd2dc41f..18cd93bd9a1e97e496554b90d5ae8832bf0d4c0a 100644
+index 8745b7e5aef7bc2ad9958c5287c852ee3a182880..f917f9eb0c1fe92085e0a2bcbee7ccf074c6faf6 100644
 --- a/src/kosmickrisp/vulkan/tests/test_offline_device_library.c
 +++ b/src/kosmickrisp/vulkan/tests/test_offline_device_library.c
-@@ -15,15 +15,7 @@
- #include <stdlib.h>
+@@ -24,15 +24,7 @@
+ #include <string.h>
  #include <time.h>
  
 -extern PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char *);
@@ -16180,7 +16180,7 @@ index c38c625e376b5df167b1763f5fa340c7fd2dc41f..18cd93bd9a1e97e496554b90d5ae8832
  
  static double
  now_ms(void)
-@@ -43,58 +35,19 @@ main(void)
+@@ -108,58 +100,19 @@ main(void)
     CHECK(libkk_metallib_programs == LIBKK_NUM_PROGRAMS);
     CHECK(libkk_metallib_size > 0);
  

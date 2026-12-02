@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -21,6 +22,19 @@ namespace uml::gpu {
 struct ContextOwner {
     std::uint32_t pid {};
     std::string comm;
+};
+
+/* The room a guest process's command name has when it is handed on as bytes:
+ * what a Linux command name holds (15 characters) and the terminator. */
+inline constexpr std::size_t processCommandBytes = 16;
+
+/* A guest process as it is handed on (`ContextMemoryLedger::processOf`'s pid
+ * and the command name the guest kernel gave): a command name cut to
+ * `processCommandBytes` - 1 characters and terminated, so a name the guest
+ * chose is bounded wherever it goes. */
+struct ProcessIdentity {
+    std::uint32_t pid {};
+    std::array<char, processCommandBytes> command {};
 };
 
 /* The debug name a guest kernel that names the creating process gives its
@@ -165,6 +179,11 @@ public:
     /* The guest process of a context: 0 for one the ledger does not know or
      * whose name carries none. */
     [[nodiscard]] std::uint32_t processOf(
+        std::uint32_t contextId) const noexcept;
+    /* The guest process of a context, with its command name, as processOf()
+     * knows it: nothing for a context the ledger does not know or whose name
+     * carries no process. Any thread; allocates nothing. */
+    [[nodiscard]] std::optional<ProcessIdentity> processIdentityOf(
         std::uint32_t contextId) const noexcept;
     /* Whether a guest process has any context. */
     [[nodiscard]] bool hasProcess(std::uint32_t pid) const noexcept;

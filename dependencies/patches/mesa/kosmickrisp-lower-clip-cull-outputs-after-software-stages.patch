@@ -56,7 +56,7 @@ index eef5df8c536f110b24844c369551666188d11d14..0377cb8f26162bdd3841689fa367b5ed
  
     msl_optimize_nir(nir);
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index a1624c1f33577d927e0a5acab8b399722994e27a..f7192afb69cdfa026e439e51567fd1fbabd039e2 100644
+index 5dc713322c33ed9f694eec2d1870c8933866df72..f5a6f93284d94ea73b15c153db1310103cbcda28 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -368,6 +368,20 @@ if with_tests

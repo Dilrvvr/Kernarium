@@ -731,7 +731,7 @@ index ec5b69b396ba441e0df0228e1ee7ea8462041ded..8a32ee5240bb943452af8f73313900cf
      * payload from, once the submit worker reaches it; see
      * kk_sync_binary_move(). Null everywhere else. */
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 28aa9f23a9ab108a2b155f7ce1eb9330cd5282e4..23bd1417e40406460a12a52372448509233224fb 100644
+index 478e19e0518d324294022801cf03a08c944f6c95..28f231c3163b3a5ff0dcb8c8b9cac7a81783f8db 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -871,6 +871,43 @@ if with_tests

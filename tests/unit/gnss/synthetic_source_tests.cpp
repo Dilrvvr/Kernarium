@@ -62,6 +62,14 @@ void fixedTakesAnAltitudeAndAnAccuracy()
     require(fix->verticalAccuracy == 10.0);
 }
 
+void aProductSourceRefusesTheTestLaunchersForms()
+{
+    // `silent:` is the test launcher's alone (test_source.hpp).
+    std::string error;
+    require(uml::gnss::makeSyntheticSource("silent:35.5,139.5,10,6", error) == nullptr);
+    require(error == "expected fixed:, approximate: or route:");
+}
+
 void approximateIsMarkedAndCoarse()
 {
     auto source = make("approximate:48.85,2.35");
@@ -77,7 +85,8 @@ void refusesWhatItDoesNotUnderstand()
              "", "fixed", "fixed:", "fixed:1", "fixed:1,2,3,4,5", "fixed:91,0",
              "fixed:-91,0", "fixed:0,181", "fixed:0,-181", "fixed:1,2,3,0",
              "fixed:1,2,3,-4", "fixed:abc,1", "fixed:1,nan", "fixed:1,inf",
-             "fixed:1,2x", "approximate:1", "approximate:1,2,3", "nowhere:1,2",
+             "fixed:1,2x", "silent", "silent:", "silent:1", "silent:91,0", "silent:1,2,3,0",
+             "approximate:1", "approximate:1,2,3", "nowhere:1,2",
              "route:", "route:/nonexistent/route.csv"})
         require(refused(bad));
 }
@@ -175,6 +184,7 @@ int main()
     static constexpr uml::testing::NamedTest tests[] = {
         {"fixed-dates-its-fix-with-the-query-time", fixedDatesItsFixWithTheQueryTime},
         {"fixed-takes-an-altitude-and-an-accuracy", fixedTakesAnAltitudeAndAnAccuracy},
+        {"a-product-source-refuses-the-test-launchers-forms", aProductSourceRefusesTheTestLaunchersForms},
         {"approximate-is-marked-and-coarse", approximateIsMarkedAndCoarse},
         {"refuses-what-it-does-not-understand", refusesWhatItDoesNotUnderstand},
         {"parses-a-route", parsesARoute},

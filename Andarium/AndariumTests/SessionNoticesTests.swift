@@ -28,8 +28,8 @@ private let retiredMemoryWords = ["Memory is critically low", "iOS may close And
 
 /// iOS's memory pressure has no notice in the session, at any level: the
 /// runtime answers it itself and the application hears nothing of it, so the
-/// notices that remain are the network, graphics, thermal and camera ones, in
-/// that order. The notices are drawn in a window as the session draws them.
+/// notices that remain are the network, graphics, thermal, camera and location
+/// ones, in that order. The notices are drawn in a window as the session draws them.
 /// SwiftUI publishes its accessibility elements only while application
 /// accessibility is on (the Simulator preference `ApplicationAccessibilityEnabled`,
 /// as `Kernarium/scripts/run-ios-simulator-tests.sh` sets it); a run without it
@@ -129,7 +129,8 @@ struct SessionNoticesTests {
     }
 
     /// A session with every notice but one of memory up: network, graphics,
-    /// thermal and camera.
+    /// thermal, camera and location (Android has asked for it while the
+    /// switch is off).
     private func modelWithEveryNotice() -> AppModel {
         let model = makeModel()
         model.cameraAccess = .notDetermined
@@ -137,6 +138,7 @@ struct SessionNoticesTests {
         model.previewNetworkNotice(.wifi)
         model.previewGraphicsNotice()
         model.previewThermalNotice()
+        model.locationReceiverChanged(true)
         return model
     }
 
@@ -177,25 +179,33 @@ struct SessionNoticesTests {
         guard let camera = try await element(labelled: CameraWords.offTitle, in: controller),
             let network = try await element(labelled: NetworkWords.title(for: .wifi), in: controller),
             let graphics = try await element(labelled: GraphicsNotice.title, in: controller),
-            let thermal = try await element(labelled: ThermalNotice.text, in: controller)
+            let thermal = try await element(labelled: ThermalNotice.text, in: controller),
+            let location = try await element(labelled: LocationNoticeWords.offTitle, in: controller)
         else {
             Issue.record("A notice was not found: is application accessibility on in this Simulator?")
             return
         }
         // The notices keep their order, each below the one before.
-        let order = [network, graphics, thermal, camera].map { $0.accessibilityFrame.minY }
-        #expect(order == order.sorted(), "network, graphics, thermal, then camera: \(order)")
+        let order = [network, graphics, thermal, camera, location].map { $0.accessibilityFrame.minY }
+        #expect(order == order.sorted(), "network, graphics, thermal, camera, then location: \(order)")
         #expect(Set(order).count == order.count, "each notice has a place of its own")
-        // One button for each of the four; none for a fifth.
+        // One Dismiss for each of the four that have one, a Not now for the location notice; none for a sixth.
         #expect(dismissButtons(in: controller).count == 4)
+        #expect(all(in: controller.view) {
+            $0.accessibilityLabel == LocationNoticeWords.notNow && $0.accessibilityTraits.contains(.button)
+        }.count >= 1)
         for words in retiredMemoryWords {
             #expect(find(in: controller.view) { $0.accessibilityLabel == words } == nil, "\(words) is on the screen")
         }
         #expect(find(in: controller.view) { identifier(of: $0) == "memory-notice" } == nil)
         // The notices go as they did: a dismissal puts away its own notice and no other.
         #expect(model.cameraNoticeShowing && model.graphicsNotice.isShowing && model.thermalNotice.isShowing)
+        #expect(model.locationBanner == .off)
         model.dismissCameraNotice()
         #expect(!model.cameraNoticeShowing && model.graphicsNotice.isShowing && model.thermalNotice.isShowing)
+        #expect(model.locationBanner == .off, "the camera's Dismiss leaves the location notice")
+        model.dismissLocationNotice()
+        #expect(model.locationBanner == nil && model.graphicsNotice.isShowing && model.thermalNotice.isShowing)
     }
 
     /// A session with nothing to say draws no notice, and no room for one.
@@ -387,6 +397,44 @@ struct SessionNoticesTests {
         for button in dismiss {
             #expect(screen.contains(button.accessibilityFrame), "a button is in the window: \(button.accessibilityFrame)")
         }
+    }
+
+    /// A location notice on its own is a notice like any other: it hangs below
+    /// the statistics capsule and clear of the side keys, and not at the top
+    /// of the screen under them.
+    @Test(arguments: [true, false])
+    func aLoneLocationNoticeStacksClearOfTheCapsuleAndTheKeys(statsShowing: Bool) async throws {
+        let model = makeModel()
+        model.locationReceiverChanged(true)
+        model.session.showStats = statsShowing
+        #expect(model.locationBanner == .off)
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let width: CGFloat = 390
+        let controller = sessionHosted(model, width: width, in: lease)
+        guard let title = try await element(labelled: LocationNoticeWords.offTitle, in: controller),
+            let detail = try await element(labelled: LocationNoticeWords.offDetail, in: controller)
+        else {
+            Issue.record("The location notice was not found: is application accessibility on in this Simulator?")
+            return
+        }
+        let frame = title.accessibilityFrame.union(detail.accessibilityFrame)
+        if statsShowing {
+            let spoken = model.session.readout.spoken(memoryMiB: 2048, recovery: false)
+            guard let capsule = find(in: controller.view, { $0.accessibilityLabel == spoken }) else {
+                Issue.record("The statistics capsule was not found")
+                return
+            }
+            #expect(frame.minY >= capsule.accessibilityFrame.maxY, "the notice hangs below the capsule")
+        }
+        guard let keys = find(in: controller.view, { $0.accessibilityLabel == "Side keys" }) else {
+            Issue.record("The side keys were not found")
+            return
+        }
+        #expect(frame.maxX <= keys.accessibilityFrame.maxX - 12 + 0.5, "short of the keys' capsules: \(frame)")
+        let column = controller.view.convert(controller.view.bounds, to: nil)
+            .insetBy(dx: (controller.view.bounds.width - width) / 2, dy: 0)
+        #expect(frame.minX >= column.minX - 0.5 && frame.maxX <= column.maxX + 0.5, "inside the column: \(frame)")
     }
 
     /// The column scrolls when the room is shorter than its notices, and not

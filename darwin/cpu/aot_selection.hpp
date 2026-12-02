@@ -20,11 +20,16 @@ enum class AotSelection : unsigned {
 /* The release a launch boots, as the release's own files state it: its ID,
  * the SHA-256 of its manifest and the SHA-256 of its system partition. The
  * component's blob names the release it was made from the same way, and
- * runs only with that one. */
+ * runs only with that one. A staged unsigned proof (Andarium's staging
+ * completes the proof's manifest) may also state the SHA-256 of the manifest
+ * it was staged from, which the blob of the proof as built names: a blob
+ * that names either digest is made from the release. */
 struct AotRelease final {
 	std::string_view id;
 	std::array<std::uint8_t, 32> manifest_sha256{};
 	std::array<std::uint8_t, 32> system_sha256{};
+	bool has_as_built{};
+	std::array<std::uint8_t, 32> as_built_manifest_sha256{};
 };
 
 } // namespace uml::cpu

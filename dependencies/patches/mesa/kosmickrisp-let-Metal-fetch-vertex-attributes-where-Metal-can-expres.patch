@@ -960,7 +960,7 @@ index 059399497ea496c802d9ee873b7ad9249bbd9e2a..0b96684ea2019494694cae6be04092fc
            * accepted the pipeline's colour blend state and the fragment shader
            * therefore kept its stores instead of carrying a lowered blend. */
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 6afef36d1bd67a9408ce2f188119edb543875db5..5bda031ed06c824e570e8cc18ddb94d6d0ea7b80 100644
+index b7d4790a83930e562f3b70a1a0337c3e83849670..ca9fa7e504f9905a734872cefdeeef4ac1adc52b 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -661,6 +661,20 @@ if with_tests

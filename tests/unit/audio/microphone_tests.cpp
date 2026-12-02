@@ -812,6 +812,7 @@ void deviceDeliversMicrophoneAudioOnItsOwnClock()
     auto* input = owned.get();
     uml::audio::VirtioSoundDevice device(
         uml::audio::makeNullPlaybackSink(),
+        [] { return uml::audio::makeNullPlaybackSink(); },
         uml::audio::makeMicrophoneCaptureSource(
             microphone, std::move(owned), clock),
         clock);

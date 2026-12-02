@@ -25,7 +25,11 @@ and, for `fine`, `onFirstFix`: the framework replays neither to a listener that
 registers later, and no session begins for the probe if another client already
 holds the gps provider.
 The tests never read a real location: the sources are the launcher's synthetic
-ones.
+ones. The `android-gnss-listener` row (`run_android_gnss_listener.py`) boots the
+test-only launcher `uml-darwin-android17-gnss-test`, whose `interrupted:` source
+withdraws an approximate fix between the two buffers of one epoch, and judges
+this probe's `approximate` result: no `nmea_altitude` or `nmea_speed`, and more
+fixes and sentences than the epochs before the cut could give.
 
 Build this directory as an explicit Soong module in the Android workspace
 (`m AndariumLocationProbe`), with a temporary source copy at

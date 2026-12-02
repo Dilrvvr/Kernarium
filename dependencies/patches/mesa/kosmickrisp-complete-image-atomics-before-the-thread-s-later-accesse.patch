@@ -57,12 +57,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/test_msl_image_atomic_order.c
 
 diff --git a/docs/drivers/kosmickrisp/workarounds.rst b/docs/drivers/kosmickrisp/workarounds.rst
-index 8c666a683e79b2ee19053b5bb1dc3256d955064e..cc4f5776954bdce7c1d5b94127a1ac07047bb41a 100644
+index 4274805a938b137d374590eca901be2d26097313..8757ad59c8de95a8094cea64182f2e9319bca5dc 100644
 --- a/docs/drivers/kosmickrisp/workarounds.rst
 +++ b/docs/drivers/kosmickrisp/workarounds.rst
-@@ -105,6 +105,52 @@ workaround.
- | 2026-11-12: Workaround implemented, with the figures of the shipped kernel
-   and the condition for removing it
+@@ -127,6 +127,52 @@ failure keeps the workaround.
+ | 2026-11-27: Workaround moved into ``poly_u32_checked_mul``, which every
+   setup kernel shares, after a later change brought the divisions back
  
 +KK_WORKAROUND_20
 +----------------
@@ -281,7 +281,7 @@ index 91ed11fad6f28cc5309d3153403f26cb8807bc16..8fa23b4077e5553c0071de0ca4466036
     ctx.indentlevel--;
     P(&ctx, "}\n");
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 5875f020e09451dad4a2cd33f259c33329c8f1f8..f89a18924cf57552bc2e490cf68363c3251ee207 100644
+index 44165532c6713722fc25e3783c4e837fb3b64a78..c8e8cbbed8be57cd3feb530766f7237e0ee1be1c 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -403,6 +403,7 @@ if with_tests
@@ -292,7 +292,7 @@ index 5875f020e09451dad4a2cd33f259c33329c8f1f8..f89a18924cf57552bc2e490cf68363c3
        ['address_binding_planes', []],
        ['drm_plane_offset', []],
        ['undescribed_format', []],
-@@ -748,6 +749,7 @@ if with_tests
+@@ -749,6 +750,7 @@ if with_tests
      'msl_temporaries',
      'msl_coherent_access',
      'msl_compare_exchange',

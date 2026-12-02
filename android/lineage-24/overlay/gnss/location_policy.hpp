@@ -182,12 +182,37 @@ inline std::optional<Location> make_location(const nmea::Position& position, int
     return location;
 }
 
+// Whether an epoch's sentences carry a position: a GGA that names one or an RMC
+// that calls it valid.
+inline bool carries_position(const nmea::Epoch& epoch) {
+    for (const std::string& sentence : epoch.sentences) {
+        const auto body = nmea::sentence_body(sentence);
+        if (!body) continue;
+        const auto fields = nmea::detail::split(*body);
+        if (fields.empty() || fields[0].size() != 5) continue;
+        const std::string_view type = fields[0].substr(2);
+        if (type == "GGA") {
+            const std::string_view quality = nmea::detail::field(fields, 6);
+            if (!nmea::detail::field(fields, 2).empty() || (!quality.empty() && quality != "0")) {
+                return true;
+            }
+        } else if (type == "RMC" && nmea::detail::field(fields, 2) == "A") {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The sentences an NMEA listener may see for `epoch`. A precise epoch and a
 // no-fix epoch pass as written. For an approximate one each sentence is
 // rewritten to what make_location would report (no altitude, speed or course,
 // accuracies at the floor, fix type 2), and a sentence this code does not know
-// is left out, because it cannot be vouched for.
+// is left out, because it cannot be vouched for. A no-fix epoch whose
+// sentences already carry a position is one the host ended with a no-fix
+// sentence after the position had been taken: none of it was vetted as an
+// approximate fix is, so a listener gets nothing of it.
 inline std::vector<std::string> listener_sentences(const nmea::Epoch& epoch) {
+    if (epoch.position.fix_class == nmea::FixClass::none && carries_position(epoch)) return {};
     if (epoch.position.fix_class != nmea::FixClass::approximate) return epoch.sentences;
     std::vector<std::string> out;
     for (const std::string& sentence : epoch.sentences) {

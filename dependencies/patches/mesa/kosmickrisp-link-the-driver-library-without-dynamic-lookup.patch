@@ -1,0 +1,249 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 22:05:30 +0900
+Subject: [PATCH] kosmickrisp: link the driver library without dynamic lookup
+
+libvulkan_kosmickrisp was linked with -undefined dynamic_lookup, so
+every symbol that no linked library defines was bound by dynamic lookup,
+the flat namespace: dyld searches the export table of every loaded image
+for each one when the library loads. The library had 3038 such imports,
+and loading it took a share of a second at every start of an
+application that embeds it.
+
+Two kinds of symbol were behind it. Twenty-two are system symbols (the
+Foundation classes and constants the Metal bridge uses, and the
+CoreGraphics colour spaces the window system uses) of frameworks the
+library never named; they are linked by name now. The rest are optional
+entrypoints: the generated tables of kk_, wsi_, vk_common_,
+vk_cmd_enqueue_ and vk_cmd_enqueue_unless_primary_ name every entrypoint
+of the API weakly, so one the driver does not implement stays undefined
+and reads as NULL.
+
+On Darwin the library is now linked twice. A probe link, which still
+allows dynamic lookup and is not installed, shows which weak symbols
+nothing defines; kk_null_entrypoints_gen.py writes a file that defines
+each as the absolute address 0, private to the library, which is what
+the undefined weak symbol read as; and the library proper links with
+that file and with the default treatment of an undefined symbol, so any
+other symbol no library defines fails the link. A symbol the driver
+defines is never in the probe's list, so the definitions cannot collide
+with it. The exported symbols and the entrypoint tables are unchanged.
+
+kosmickrisp_two_level_imports fails when the library binds an import by
+dynamic lookup.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../util/kk_null_entrypoints_gen.py           | 71 +++++++++++++++++
+ src/kosmickrisp/vulkan/meson.build            | 78 ++++++++++++++++---
+ .../vulkan/tests/check_two_level_imports.py   | 27 +++++++
+ 3 files changed, 167 insertions(+), 9 deletions(-)
+ create mode 100644 src/kosmickrisp/util/kk_null_entrypoints_gen.py
+ create mode 100644 src/kosmickrisp/vulkan/tests/check_two_level_imports.py
+
+diff --git a/src/kosmickrisp/util/kk_null_entrypoints_gen.py b/src/kosmickrisp/util/kk_null_entrypoints_gen.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..64f661dfb8e0cae55fc1cd7233df007fb4d1633d
+--- /dev/null
++++ b/src/kosmickrisp/util/kk_null_entrypoints_gen.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: MIT
++"""Give the optional entrypoints a Mach-O driver does not implement the value
++NULL at link time.
++
++The generated entrypoint tables name every entrypoint of the Vulkan API, and
++vk_entrypoints_gen.py declares each name weak so that one the driver does not
++define reads as NULL.  Mach-O's linker resolves an undefined symbol only by
++dynamic lookup, which makes dyld search every loaded image for it when the
++library loads.  This script reads a probe link of the library, made with
++dynamic lookup allowed, and writes the C file that defines each such symbol as
++the absolute address 0, so the real link needs no dynamic lookup.  A symbol
++that is defined somewhere is never in the probe's list, which keeps the
++definitions from colliding with the driver's own.
++"""
++
++import argparse
++import re
++import subprocess
++import sys
++
++# `nm -m -u` prints a weak reference found in no linked library as
++#   (undefined) weak external _name (dynamically looked up)
++UNDEFINED_WEAK = re.compile(
++    r'^\s*\(undefined\) weak external (_[A-Za-z0-9_]+) \(dynamically looked up\)$')
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--nm', required=True, help='the nm tool')
++    parser.add_argument('--out', required=True, help='the C file to write')
++    parser.add_argument('--prefix', action='append', default=[],
++                        help='an entrypoint table prefix (without the leading '
++                             'underscore) whose entries may be undefined')
++    parser.add_argument('probe', help='the probe link of the library')
++    args = parser.parse_args()
++
++    listing = subprocess.run([args.nm, '-m', '-u', args.probe], check=True,
++                             stdout=subprocess.PIPE, text=True).stdout
++    table = re.compile(
++        '^_(?:' + '|'.join(re.escape(p) for p in args.prefix) + ')_[A-Za-z0-9]+$')
++    names = set()
++    unexpected = []
++    for line in listing.splitlines():
++        match = UNDEFINED_WEAK.match(line)
++        if not match:
++            continue
++        name = match.group(1)
++        if args.prefix and table.match(name):
++            names.add(name)
++        else:
++            unexpected.append(name)
++    if unexpected:
++        sys.exit('%s: weak symbols outside the entrypoint tables are '
++                 'undefined: %s' % (sys.argv[0], ' '.join(sorted(unexpected))))
++
++    with open(args.out, 'w') as out:
++        out.write('/* Generated by kk_null_entrypoints_gen.py; do not edit.\n'
++                  ' *\n'
++                  ' * Each optional entrypoint the driver does not implement is\n'
++                  ' * the absolute address 0, which is what an undefined weak\n'
++                  ' * symbol reads as, so the library binds no import by\n'
++                  ' * dynamic lookup.\n'
++                  ' */\n')
++        for name in sorted(names):
++            out.write('__asm__(".globl %s\\n.private_extern %s\\n.set %s, 0");\n'
++                      % (name, name, name))
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
+index 354a5e5aae67a2d6877d9b4f5e0d94cd371280da..ebd192e42faefd3ab295325c389e2091dbb74c76 100644
+--- a/src/kosmickrisp/vulkan/meson.build
++++ b/src/kosmickrisp/vulkan/meson.build
+@@ -189,15 +189,63 @@ libkk = static_library(
+   gnu_symbol_visibility : 'hidden',
+ )
+ 
+-# Happens with macOS ld linker:
+-# "-Wl,-undefined,dynamic_lookup" required, otherwise, linker will complain about undefined symbols
+-libvulkan_kosmickrisp = shared_library(
+-  'vulkan_kosmickrisp',
+-  link_whole: [libkk],
+-  link_args: [ld_args_build_id, '-Wl,-undefined,dynamic_lookup'],
+-  gnu_symbol_visibility : 'hidden',
+-  install : true,
+-)
++if host_machine.system() == 'darwin'
++  # Every import of the library is bound to the library that exports it.
++  # A symbol the linker finds nowhere can only be bound by dynamic lookup,
++  # which makes dyld search the export tables of every loaded image for it
++  # when the library loads, a cost of hundreds of milliseconds for the
++  # thousands of optional entrypoints.  So the system frameworks the
++  # Objective-C bridge and the window system use are linked by name, and the
++  # optional entrypoints the driver does not implement are defined as NULL by a
++  # file generated from a probe link (see kk_null_entrypoints_gen.py).
++  kk_dylib_frameworks = dependency(
++    'appleframeworks',
++    modules : ['CoreGraphics', 'Foundation', 'Metal', 'QuartzCore'],
++  )
++
++  libvulkan_kosmickrisp_probe = shared_library(
++    'vulkan_kosmickrisp_probe',
++    link_whole : [libkk],
++    dependencies : [kk_dylib_frameworks],
++    link_args : ['-Wl,-undefined,dynamic_lookup'],
++    gnu_symbol_visibility : 'hidden',
++    build_by_default : false,
++    install : false,
++  )
++
++  kk_null_entrypoints = custom_target(
++    'kk_null_entrypoints',
++    input : libvulkan_kosmickrisp_probe,
++    output : 'kk_null_entrypoints.c',
++    command : [
++      prog_python, files('../util/kk_null_entrypoints_gen.py'),
++      '--nm', find_program('nm'), '--out', '@OUTPUT@',
++      '--prefix', 'kk', '--prefix', 'wsi', '--prefix', 'vk_common',
++      '--prefix', 'vk_cmd_enqueue', '--prefix', 'vk_cmd_enqueue_unless_primary',
++      '@INPUT@',
++    ],
++  )
++
++  libvulkan_kosmickrisp = shared_library(
++    'vulkan_kosmickrisp',
++    kk_null_entrypoints,
++    link_whole : [libkk],
++    dependencies : [kk_dylib_frameworks],
++    link_args : [ld_args_build_id],
++    gnu_symbol_visibility : 'hidden',
++    install : true,
++  )
++else
++  # Happens with the macOS ld linker: "-Wl,-undefined,dynamic_lookup" is
++  # required, otherwise the linker complains about undefined symbols.
++  libvulkan_kosmickrisp = shared_library(
++    'vulkan_kosmickrisp',
++    link_whole: [libkk],
++    link_args: [ld_args_build_id, '-Wl,-undefined,dynamic_lookup'],
++    gnu_symbol_visibility : 'hidden',
++    install : true,
++  )
++endif
+ 
+ icd_file_name = libname_prefix + 'vulkan_kosmickrisp.' + libname_suffix
+ 
+@@ -265,6 +313,18 @@ if with_tests
+     ]
+     kk_metal_frameworks = dependency('appleframeworks', modules : ['Foundation', 'Metal'])
+ 
++    # The driver library binds every import to the library that exports it.
++    test(
++      'kosmickrisp_two_level_imports',
++      prog_python,
++      args : [
++        files('tests/check_two_level_imports.py'),
++        find_program('nm'), libvulkan_kosmickrisp,
++      ],
++      suite : ['kosmickrisp'],
++      timeout : 60,
++    )
++
+     # Vulkan-level tests: each tests/test_<name>.cpp drives the driver through
+     # its entry points.
+     foreach kk_vulkan_test : [
+diff --git a/src/kosmickrisp/vulkan/tests/check_two_level_imports.py b/src/kosmickrisp/vulkan/tests/check_two_level_imports.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0c29d4f1cb5d3bdf43ed3dc393349c73a4f64c24
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/check_two_level_imports.py
+@@ -0,0 +1,27 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: MIT
++"""Fail when a library binds an import by dynamic lookup.
++
++A dynamically looked up import makes dyld search every loaded image for the
++symbol each time the library loads (see kk_null_entrypoints_gen.py).
++"""
++
++import subprocess
++import sys
++
++
++def main():
++    if len(sys.argv) != 3:
++        sys.exit('usage: check_two_level_imports.py NM LIBRARY')
++    nm, library = sys.argv[1:]
++    listing = subprocess.run([nm, '-m', '-u', library], check=True,
++                             stdout=subprocess.PIPE, text=True).stdout
++    flat = [line.strip() for line in listing.splitlines()
++            if '(dynamically looked up)' in line]
++    if flat:
++        sys.exit('%s binds %d imports by dynamic lookup, first: %s'
++                 % (library, len(flat), flat[0]))
++    print('%s binds every import to its library' % library)
++
++
++main()

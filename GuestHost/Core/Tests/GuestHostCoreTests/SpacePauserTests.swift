@@ -107,6 +107,43 @@ struct SpacePauserTests {
         #expect(effects.calls == ["suspend(low space)"])
     }
 
+    @Test func theRetryOfAPauseThatEndedAndBeganAgainDoesNotTouchTheNextOne() async {
+        let effects = FakeEffects()
+        effects.readings = runs
+        let pauser = SpacePauser(effects: effects, wait: { _ in })
+        pauser.begin()
+        // The pause ends, and another begins, while the retry wakes the guest.
+        let result = await pauser.settle(wake: {
+            pauser.end()
+            pauser.begin()
+            return true
+        })
+        #expect(result == nil)
+        #expect(pauser.isPaused, "the retry of the first pause ended the second")
+        #expect(effects.calls.filter { $0 != "read" } == ["suspend(low space)"])
+    }
+
+    @Test func theOwnersWakeReplacesTheEffectsOwnAndIsPartOfTheRetry() async {
+        let effects = FakeEffects()
+        effects.readings = runs
+        let pauser = SpacePauser(effects: effects, wait: { _ in })
+        pauser.begin()
+        var woken = 0
+        #expect(await pauser.settle(wake: { woken += 1; return true }) == .running)
+        #expect(woken == 1)
+        #expect(effects.calls.filter { $0 != "read" } == ["suspend(low space)", "suspend(low space)"])
+    }
+
+    @Test func aRetryWhoseWakeIsRefusedLeavesTheGuestAsItIs() async {
+        let effects = FakeEffects()
+        effects.readings = runs
+        let pauser = SpacePauser(effects: effects, wait: { _ in })
+        pauser.begin()
+        #expect(await pauser.settle(wake: { false }) == .running)
+        #expect(!pauser.isPaused)
+        #expect(effects.calls.filter { $0 != "read" } == ["suspend(low space)"])
+    }
+
     @Test func settlingWithoutAPauseDoesNothing() async {
         let effects = FakeEffects()
         let pauser = SpacePauser(effects: effects, wait: { _ in })

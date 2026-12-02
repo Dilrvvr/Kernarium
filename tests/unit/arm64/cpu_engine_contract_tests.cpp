@@ -661,19 +661,43 @@ void test_production_translated_exception_contract()
 		(static_cast<std::uint32_t>(branch_delta >> 2U) & 0x03ff'ffffU);
 	unsigned long generation = 0x7800;
 
-	for (const auto kind : {uml::cpu::EngineKind::gadgets,
-		uml::cpu::EngineKind::jit}) {
+	/* The JIT compiles in its executor's arena, so a fresh translation that
+	 * fits it allocates nothing for the injected failure to take
+	 * (arm64-jit-compile-arena proves it). It is tested twice: a two
+	 * instruction target that fits, where the failure stays pending and the
+	 * run goes on to the system call, and a target of 64 instructions with
+	 * memory accesses, whose translation outgrows the arena and meets the
+	 * failure like a gadget translation does. */
+	struct Case {
+		uml::cpu::EngineKind kind;
+		bool long_target;
+	};
+	for (const auto test_case : {Case{uml::cpu::EngineKind::gadgets, false},
+		Case{uml::cpu::EngineKind::jit, false},
+		Case{uml::cpu::EngineKind::jit, true}}) {
+		const auto kind = test_case.kind;
+		const auto long_target = test_case.long_target;
 		if (!uml::cpu::cpu_engine_available(kind))
 			continue;
-		auto engine = uml::cpu::make_cpu_engine(kind);
+		/* The subject is the legacy backend's compile arena and its heap
+		 * fallback; the default backend builds its units elsewhere. */
+		auto engine = uml::cpu::make_cpu_engine(
+			kind, uml::emulator::tests::legacy_jit_backend());
 		JitBacking first{1};
 		JitBacking second{1};
 		first.put32(0, 0x1e22'2820U); // fadd s0, s1, s2
 		first.put32(4, branch);        // b target
 		// The second block needs a fresh translation, so the injected
 		// allocation failure reaches it.
-		second.put32(0, 0xd503'3fdfU); // isb
-		second.put32(4, 0xd400'0001U); // svc #0
+		const unsigned target_instructions = long_target ? 64U : 2U;
+		if (long_target) {
+			for (unsigned index = 0; index < 63U; ++index)
+				second.put32(index * 4U, 0xf840'0020U); // ldur x0, [x1]
+			second.put32(63U * 4U, 0xd400'0001U); // svc #0
+		} else {
+			second.put32(0, 0xd503'3fdfU); // isb
+			second.put32(4, 0xd400'0001U); // svc #0
+		}
 		StaticGeneration state{generation};
 		state.map(base, first, PROT_READ | PROT_EXEC);
 		state.map(target, second, PROT_READ | PROT_EXEC);
@@ -681,6 +705,7 @@ void test_production_translated_exception_contract()
 		memory.set_generation(generation);
 		uml::cpu::arm64::CpuState cpu;
 		cpu.pc = base;
+		cpu.registers[1] = target; // the loads read the target's own page
 		const std::uint32_t one = 0x3f80'0000U;
 		std::memcpy(cpu.vectors[1].bytes.data(), &one, sizeof(one));
 		std::memcpy(cpu.vectors[2].bytes.data(), &one, sizeof(one));
@@ -696,6 +721,19 @@ void test_production_translated_exception_contract()
 			.boundary = fail_next_block_allocation,
 			.boundary_context = &boundary,
 		};
+		if (kind == uml::cpu::EngineKind::jit && !long_target) {
+			const auto completed = engine->run(request);
+			require(completed.reason == uml::cpu::ExitReason::system_call &&
+				completed.retired_instructions == 4 &&
+				cpu.pc == target + 8 && boundary.blocks == 2,
+				"a fresh JIT translation did not run to the system call");
+			require(uml::testing::cancel_pending_allocation_failure(),
+				"a fresh JIT translation allocated from the heap");
+			require(!cpu.gadget_fp_active && native_fpcr() == caller_fpcr,
+				"the JIT run leaked the guest host environment");
+			++generation;
+			continue;
+		}
 		const auto failed = engine->run(request);
 		require(failed.reason == uml::cpu::ExitReason::fatal &&
 			failed.retired_instructions == 2 && cpu.pc == target,
@@ -710,7 +748,8 @@ void test_production_translated_exception_contract()
 		request.boundary_context = nullptr;
 		const auto retry = engine->run(request);
 		require(retry.reason == uml::cpu::ExitReason::system_call &&
-			retry.retired_instructions == 2 && cpu.pc == target + 8,
+			retry.retired_instructions == target_instructions &&
+			cpu.pc == target + 4U * target_instructions,
 			"translated engine was not reusable after exception cleanup");
 		require(!cpu.gadget_fp_active && native_fpcr() == caller_fpcr,
 			"successful retry did not retain balanced host state");

@@ -6,6 +6,7 @@
 #include "cpu/jit_memory_status.hpp"
 
 #include <cstddef>
+#include <string_view>
 
 namespace uml::cpu {
 
@@ -30,16 +31,32 @@ namespace uml::cpu {
 [[nodiscard]] bool set_translation_cache_budget(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept;
 
+/* Whether this build carries the ahead-of-time component at all. A build
+ * that does not has no tables for a budget to fund, so it never answers
+ * `translation_cache_funds_aot`, and a launch that insists on the component
+ * is refused for that and not for the JIT's cache budget. */
+[[nodiscard]] bool aot_in_build() noexcept;
+
+/* Whether a JIT run's cache budget (the pair set_translation_cache_budget
+ * takes) funds the tables of ahead-of-time code as well as the JIT's caches:
+ * the one decision the geometry, the memory a device prepares and the launch's
+ * choice of the component share. False in a build without the component, and
+ * where what the tables take would leave the JIT too little; the geometry is
+ * then the JIT's alone and the component is not selected for the run. */
+[[nodiscard]] bool translation_cache_funds_aot(std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept;
+
 /* A launch's word on ahead-of-time code (cpu/arm64/aot) and the release it
  * boots (null when the guest is not an Android release): false when it cannot
  * be kept, which is `on` for a build or a framework without the component,
  * for a release the framework was not made from (or none), or in a session
- * that already runs without it. Before each run's first executor;
+ * that already runs without it. Each refusal says why on stderr, a build
+ * without the component included. Before each run's first executor;
  * `automatic` is on for the release the framework was made from unless the
  * environment says DARWIN_UML_AOT=0, and off for any other. A later run of
  * the process that the framework no longer fits is off, never a failure. */
 [[nodiscard]] bool select_aot(AotSelection selection,
-	const AotRelease *release) noexcept;
+	const AotRelease *release, std::string_view forced_off = {}) noexcept;
 
 /* The end of a session of the process: its guest was released after Android's
  * clean power-off, so the next run chooses afresh, as the first run of a
@@ -68,6 +85,13 @@ void release_translation_cache_run_session() noexcept;
  * unsupported. Blocks for the seconds the debugger takes: call it from a
  * worker thread, before the run. */
 [[nodiscard]] JitMemoryStatus prepare_jit_memory(std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept;
+
+/* Whether prepare_jit_memory with the same arguments would answer ready
+ * without asking a debugger: the region that preparation left holds what the
+ * budget needs, and the budget is the one published or none is. It reads and
+ * changes nothing. */
+[[nodiscard]] bool jit_memory_prepared_for(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept;
 
 /* Whether a debugger is attached to this process, and tells it to detach so a

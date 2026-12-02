@@ -126,6 +126,39 @@ struct GraphicsFigures final {
     return result;
 }
 
+/* The guest processes the GPU service says wait on the held gate, as one
+ * reading of them: the pid and a command name cut to the room it has, which
+ * leaves it a terminating null, whatever the guest chose for it. The entries
+ * past the table's room are dropped, and a process with no pid is not one the
+ * host can name. */
+struct GpuWaiterFigures final {
+    std::uint32_t pid {};
+    std::string_view command;
+};
+
+[[nodiscard]] inline kernarium_runtime_gpu_waiters gpuWaitersReading(
+    bool held, std::span<const GpuWaiterFigures> waiters) noexcept
+{
+    kernarium_runtime_gpu_waiters result {};
+    result.struct_size = sizeof(result);
+    result.held = held ? 1U : 0U;
+    std::uint32_t count = 0;
+    for (const auto& source : waiters) {
+        if (count == KERNARIUM_RUNTIME_GPU_WAITERS)
+            break;
+        if (source.pid == 0)
+            continue;
+        auto& waiter = result.waiters[count++];
+        waiter.pid = source.pid;
+        const auto length = std::min<std::size_t>(
+            source.command.size(),
+            KERNARIUM_RUNTIME_GPU_WAITER_COMMAND_BYTES - 1U);
+        std::copy_n(source.command.data(), length, waiter.command);
+    }
+    result.count = count;
+    return result;
+}
+
 /* The runtime's answer for an emulator statistics call: a handle that does
  * not run has no guest. */
 [[nodiscard]] constexpr int statisticsResult(int emulator) noexcept

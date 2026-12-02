@@ -39,8 +39,8 @@ A few things to know:
 
 - iOS 26 or later is required.
 - A free Apple ID works, but the app expires after 7 days and must be refreshed in AltStore or SideStore.
-- With a free Apple ID, Android gets less memory. AltStore 2.2 or later keeps the increased memory limit, SideStore doesn't by default. Extended virtual addressing needs a paid developer account.
-- JIT is optional. To use it, assign the universal script to Andarium in StikDebug once, then open Andarium from StikDebug.
+- With a free Apple ID, Android gets less memory unless your tool keeps the increased memory limit: AltStore 2.2 or later does, SideStore doesn't by default.
+- JIT is optional and turns on by itself. To use it, assign the universal script to Andarium in StikDebug once, then open Andarium from StikDebug.
 - To update by hand, install the new IPA with the same Apple ID and the same tool. It replaces the old version and keeps your virtual machine.
 
 ### Kernarium

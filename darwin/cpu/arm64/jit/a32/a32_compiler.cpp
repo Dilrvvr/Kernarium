@@ -5,7 +5,6 @@
 #include "a32_encoders.hpp"
 #include "a32_operations.hpp"
 
-#include "cpu/arm64/jit/jit_shared_translations.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -43,10 +42,17 @@ constexpr std::size_t t32_block_target = maximum_block_instructions - 4U;
 
 A32Compiler::A32Compiler(void *link_context, LinkResolver link_resolver,
                          bool track_direct_stores,
-                         IndirectLinkResolver indirect_link_resolver) noexcept
-    : emitter_{std::size_t{1} << 18U},
+                         IndirectLinkResolver indirect_link_resolver,
+                         CompileArena *arena) noexcept
+    : arena_{arena},
+      emitter_{std::size_t{1} << 18U, arena},
+      block_{ArenaAllocator<Decoded>{arena}},
+      cold_{ArenaAllocator<ColdPath>{arena}},
+      translation_cold_{ArenaAllocator<TranslationColdPath>{arena}},
+      crossing_cold_{ArenaAllocator<CrossingColdPath>{arena}},
+      float_cold_{ArenaAllocator<FloatColdPath>{arena}},
       track_direct_stores_{track_direct_stores},
-      profile_{decode_profile()} {
+      profile_{decode_profile(host_capabilities())} {
   attach_family_emitter(&emitter_, &native_fp_, !track_direct_stores_);
   /* The guest has fifteen core registers, and the host has the registers
    * for all of them. */
@@ -75,6 +81,10 @@ std::uint64_t A32Compiler::key_at(std::uint32_t pc) const noexcept {
 
 void A32Compiler::decode_block(const Request &request) {
   block_.clear();
+  /* An instruction is 360 bytes, so the doublings from one are what an
+   * arena would waste; the usual block is a handful. */
+  if (arena_ != nullptr && block_.capacity() == 0)
+    block_.reserve(16);
   const auto bytes = request.bytes;
   ItState it = request.itstate;
   std::size_t offset = 0;
@@ -130,13 +140,20 @@ Result A32Compiler::compile(const Request &request) {
     return result;
   looping_ = false;
   if (!probing_ && loop_candidate(request)) {
-    A32Compiler probe{nullptr, nullptr, false, nullptr};
-    probe.probing_ = true;
-    (void)probe.compile(request);
-    if (probe.plan_.valid) {
-      plan_ = probe.plan_;
-      looping_ = true;
+    /* The probe's containers are gone with it, and so is what it took from
+     * the arena. */
+    const auto arena_mark = arena_ != nullptr ? arena_->mark() : 0U;
+    {
+      A32Compiler probe{nullptr, nullptr, false, nullptr, arena_};
+      probe.probing_ = true;
+      (void)probe.compile(request);
+      if (probe.plan_.valid) {
+        plan_ = probe.plan_;
+        looping_ = true;
+      }
     }
+    if (arena_ != nullptr)
+      arena_->rewind(arena_mark);
   }
   emitter_.prologue();
   if (kept_gprs_)
@@ -151,9 +168,6 @@ Result A32Compiler::compile(const Request &request) {
   translation.words = words;
   translation.executable_words = emitter_.executable_words();
   translation.relocations = emitter_.relocations();
-  translation.relocatable = emitter_.relocatable() &&
-                            emitter_.relocations().size() <=
-                                maximum_shared_translation_relocations;
   translation.direct_link_refusals = direct_link_refusals();
   translation.indirect_link_refusals = indirect_link_refusals();
   translation.guest_instructions = instructions;
@@ -235,7 +249,7 @@ void A32Compiler::apply_loop_plan() {
       continue;
     gpr_slots_[index] = {.guest = guest, .stack_pointer = false,
                          .loaded = true, .dirty = true};
-    emitter_.load_x(resident_gpr_hosts[index], 15, register_offset(guest, false));
+    emitter_.load_x(gpr_host(index), 15, register_offset(guest, false));
   }
   for (std::size_t index = 0; index < vector_slots_.size(); ++index) {
     const unsigned guest = plan_.vector[index];
@@ -497,7 +511,7 @@ void A32Compiler::close_conditional_body(const ResidencyMark &mark) {
     if (mark.gpr[index].guest != unbound_guest || slot.guest == unbound_guest)
       continue;
     if (slot.dirty)
-      emitter_.store_x(resident_gpr_hosts[index], 15,
+      emitter_.store_x(gpr_host(index), 15,
                        register_offset(slot.guest, false));
     slot = {};
   }
@@ -568,7 +582,7 @@ void A32Compiler::exit_indirect(unsigned key_register) {
     return;
   }
   emit_indirect_linked_exit(key_register, false, key_of(cur()), count_ + 1U,
-                            true);
+                            IndirectTargetTable::aarch32);
 }
 
 void A32Compiler::emit_code_change_check() {

@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 25 Nov 2026 07:21:01 +0000
+Subject: [PATCH] SystemConfig: read Bluetooth only when the host has a
+ controller
+
+The product declares android.hardware.bluetooth and
+android.hardware.bluetooth_le, and with them starts the Bluetooth
+service, only when the host that boots the guest says it shares a
+Bluetooth LE controller (androidboot.kernarium.bluetooth=1,
+ro.boot.kernarium.bluetooth in the guest). A guest booted without it
+declares neither feature and starts no Bluetooth. As for the compass,
+read one more permission directory of the vendor partition,
+kernarium_bluetooth, when that property is exactly 1, as the init
+actions that start the HAL and set the stack up read it. That
+directory declares the two features and carries the component
+override that enables the Settings pages needing Bluetooth; nothing
+else does either.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../core/java/com/android/server/SystemConfig.java    | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/services/core/java/com/android/server/SystemConfig.java b/services/core/java/com/android/server/SystemConfig.java
+index 6a95bf51daf3745c3e16bcf160e5c897b13fc61d..5a2306ce0cfc824c54f29e54c534bba974610b1b 100644
+--- a/services/core/java/com/android/server/SystemConfig.java
++++ b/services/core/java/com/android/server/SystemConfig.java
+@@ -757,6 +757,17 @@ public class SystemConfig {
+                     vendorPermissionFlag);
+         }
+ 
++        // The host that boots the guest says, with androidboot.kernarium.bluetooth=1, that it
++        // shares a Bluetooth LE controller. Only then does the product have Bluetooth, so a
++        // directory of its own, which nothing else reads, declares its two features and
++        // overrides the enabled state of the Settings pages that need it, and the system
++        // server starts the Bluetooth service for the feature declaration alone.
++        if ("1".equals(SystemProperties.get("ro.boot.kernarium.bluetooth"))) {
++            readPermissions(parser, Environment.buildPath(
++                    Environment.getVendorDirectory(), "etc", "permissions", "kernarium_bluetooth"),
++                    vendorPermissionFlag);
++        }
++
+         String vendorSkuProperty = SystemProperties.get(VENDOR_SKU_PROPERTY, "");
+         if (!vendorSkuProperty.isEmpty()) {
+             String vendorSkuDir = "sku_" + vendorSkuProperty;

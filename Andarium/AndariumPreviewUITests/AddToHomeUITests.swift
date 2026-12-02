@@ -118,8 +118,16 @@ final class AddToHomeUITests: XCTestCase {
     func testSearchNarrowsTheListAndSaysSoWhenNothingMatches() throws {
         try requireShortcutTiles()
         let app = launch("add-home-page")
+        XCTAssertTrue(app.buttons[cometLabel].waitForExistence(timeout: 20), "the chooser has no list")
+        // On a phone the search bar can start out of sight, above the list, and a person pulls the
+        // list down to it; where it is already in view nothing is pulled.
         let search = app.searchFields["Search Android apps"]
-        XCTAssertTrue(search.waitForExistence(timeout: 20), "the chooser has no search field")
+        var pulls = 0
+        while !search.waitForExistence(timeout: 3), pulls < 3 {
+            app.swipeDown()
+            pulls += 1
+        }
+        XCTAssertTrue(search.exists, "the chooser has no search field")
         search.tap()
         search.typeText("Moon")
         XCTAssertTrue(app.buttons["Add \u{201C}Moonclock\u{201D} to Home Screen"].waitForExistence(timeout: 5))
@@ -134,15 +142,18 @@ final class AddToHomeUITests: XCTestCase {
         try requireShortcutTiles()
         let app = launch("add-home-page")
         let toggle = element(app, "android-apps-search-switch")
+        let note = app.staticTexts["When it’s off, Android apps stay available in Shortcuts and Siri."]
+        // The note is the foot of the list, under the switch: a display shorter than the list shows the
+        // switch first, and the list draws the note once it is scrolled to.
         var swipes = 0
-        while !(toggle.waitForExistence(timeout: 1) && toggle.isHittable), swipes < 8 {
+        while !(toggle.waitForExistence(timeout: 1) && toggle.isHittable && note.exists), swipes < 8 {
             app.swipeUp()
             swipes += 1
         }
         XCTAssertTrue(toggle.exists, "the chooser has no Search switch")
         XCTAssertEqual(toggle.label, "Show in Search")
         XCTAssertEqual(toggle.value as? String, "1", "Search is on by default")
-        XCTAssertTrue(app.staticTexts["Android apps appear in Search while this is on. They stay available in Shortcuts and Siri when it’s off."].exists)
+        XCTAssertTrue(note.exists, "the chooser has no note under the Search switch")
     }
 
     @MainActor
@@ -152,7 +163,7 @@ final class AddToHomeUITests: XCTestCase {
         let toggle = element(app, "android-apps-search-switch")
         XCTAssertTrue(toggle.waitForExistence(timeout: 20))
         XCTAssertTrue(toggle.isHittable, "the switch for Search is in view without scrolling")
-        XCTAssertTrue(app.staticTexts["Android apps appear in Search while this is on. They stay available in Shortcuts and Siri when it’s off."].exists)
+        XCTAssertTrue(app.staticTexts["When it’s off, Android apps stay available in Shortcuts and Siri."].exists)
     }
 
     @MainActor
@@ -308,7 +319,7 @@ final class AddToHomeUITests: XCTestCase {
         // An Android without the tool: the short title, the approved text, no Try again.
         app = launch("add-home-banner-tool")
         XCTAssertTrue(app.staticTexts["Can\u{2019}t open \u{201C}Comet Hop\u{201D}"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["This version of Android is too old to open apps directly. Update Andarium, then open the app again."].exists)
+        XCTAssertTrue(app.staticTexts["This Android is too old to open apps directly. Update Andarium and try again."].exists)
         XCTAssertFalse(app.buttons["Try again"].exists, "an Android without the tool has no Try again")
     }
 
@@ -318,7 +329,7 @@ final class AddToHomeUITests: XCTestCase {
         let alert = app.alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 20))
         XCTAssertTrue(alert.staticTexts["\u{201C}Comet Hop\u{201D} isn\u{2019}t in Android"].exists)
-        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'There is no virtual machine'")).firstMatch.exists)
+        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'There\u{2019}s no virtual machine'")).firstMatch.exists)
     }
 
     // MARK: Accessibility

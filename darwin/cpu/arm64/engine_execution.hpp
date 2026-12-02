@@ -75,6 +75,21 @@ struct A64Entry : EntryDefaults {
 	}
 };
 
+/* A64 blocks with the ahead-of-time step (cpu/arm64/aot) in front of each, for
+ * an executor with run_aot_block: the engine picks this entry or A64Entry once
+ * per run, from the executor's aot_selected(). */
+struct AotEntry : A64Entry {
+	template<typename Executor>
+	[[nodiscard]] static EngineEvent run_block(
+		Executor &executor, CpuState &cpu,
+		::uml::memory::StaticGuestMemory &memory,
+		unsigned long generation, std::size_t &instructions)
+	{
+		return executor.run_aot_block(
+			cpu, memory, generation, instructions);
+	}
+};
+
 /* The AArch32 entry of an engine whose executor runs blocks of A32 and T32
  * code (the gadget engine's run_a32_block).  The only alignment fault left
  * is an A32 target with bit 1 set, whose address is the PC the key names. */
@@ -115,14 +130,19 @@ struct GadgetA32Entry : EntryDefaults {
 };
 
 /* Whether the executor asks for its run to end at this return from
- * translated code (the gadget executor's renewal_pending()): an address space
- * it holds was shed or closed, and it lets go of that at the start of its next
- * run, which begins as soon as this one has ended. An executor without the
+ * translated code, as a spent budget does, so that the next run begins as
+ * soon as this one has ended. The gadget executor asks when an address space
+ * it holds was shed or closed (it lets go of that at the start of its next
+ * run); the JIT, with a fresh slice for the retry of a sequence its
+ * reservation bound cut (jit_reservation_life.hpp). An executor without the
  * notion never asks. */
 template<typename Executor>
-[[nodiscard]] inline bool renewal_pending(const Executor &executor) noexcept
+[[nodiscard]] inline bool renewal_pending(const Executor &executor,
+					  const CpuState &cpu) noexcept
 {
-	if constexpr (requires { executor.renewal_pending(); })
+	if constexpr (requires { executor.renewal_pending(cpu); })
+		return executor.renewal_pending(cpu);
+	else if constexpr (requires { executor.renewal_pending(); })
 		return executor.renewal_pending();
 	else
 		return false;
@@ -189,11 +209,16 @@ template<typename Entry, bool PollCallback, typename Executor>
 	 * let go of by the next run and not held, and grown, until this one is
 	 * over. A run that retires one instruction at a time ends on its own. */
 	const auto renewal_ends_run = [&]() noexcept {
-		return !request.single_step && renewal_pending(executor);
+		return !request.single_step &&
+			renewal_pending(executor, request.cpu);
 	};
 
 	std::size_t retired = 0;
-	discard_unmapped_code_synchronization();
+	/* The note is this thread's, and the loop does not change thread: it runs
+	 * on the one that called it, from here to its return, so the reference
+	 * taken here stays the right one for every block. */
+	auto &unmapped_note = unmapped_code_note();
+	unmapped_note.clear();
 	try {
 		for (;;) {
 			if (interrupt_pending())
@@ -230,12 +255,11 @@ template<typename Entry, bool PollCallback, typename Executor>
 			 * the frame it names. The block ended at the instruction, with
 			 * the PC after it: report the fault at the instruction, which
 			 * has not retired. */
-			if (std::uint64_t unmapped = 0;
-			    take_unmapped_code_synchronization(unmapped)) [[unlikely]] {
+			if (std::uint64_t named; unmapped_note.take(named)) [[unlikely]] {
 				request.cpu.pc -= sizeof(std::uint32_t);
 				if (retired != 0)
 					--retired;
-				return finish(ExitReason::memory_fault, retired, unmapped,
+				return finish(ExitReason::memory_fault, retired, named,
 					::uml::memory::MemoryAccess::read);
 			}
 			if (executor.preempted())

@@ -17,8 +17,8 @@ without upstream's <umid>/ level, because Darwin's sun_path holds 104 bytes.
  arch/um/os-Darwin/Makefile       |  15 +
  arch/um/os-Darwin/bridge.h       |   8 +
  arch/um/os-Darwin/compat.c       | 125 ++++++
- arch/um/os-Darwin/file.c         | 532 ++++++++++++++++++++++++++
- arch/um/os-Darwin/helper.c       |  43 +++
+ arch/um/os-Darwin/file.c         | 532 +++++++++++++++++++++++++
+ arch/um/os-Darwin/helper.c       |  43 ++
  arch/um/os-Darwin/internal.h     |  74 ++++
  arch/um/os-Darwin/irq.c          | 351 +++++++++++++++++
  arch/um/os-Darwin/irq.h          |  10 +
@@ -26,17 +26,17 @@ without upstream's <umid>/ level, because Darwin's sun_path holds 104 bytes.
  arch/um/os-Darwin/mem.c          |  41 ++
  arch/um/os-Darwin/process.c      | 102 +++++
  arch/um/os-Darwin/sigio.c        |  34 ++
- arch/um/os-Darwin/signal.c       | 318 ++++++++++++++++
+ arch/um/os-Darwin/signal.c       | 318 +++++++++++++++
  arch/um/os-Darwin/skas/Makefile  |   7 +
  arch/um/os-Darwin/skas/mem.c     |  33 ++
- arch/um/os-Darwin/skas/process.c | 631 +++++++++++++++++++++++++++++++
- arch/um/os-Darwin/smp.c          | 612 ++++++++++++++++++++++++++++++
+ arch/um/os-Darwin/skas/process.c | 648 +++++++++++++++++++++++++++++++
+ arch/um/os-Darwin/smp.c          | 612 +++++++++++++++++++++++++++++
  arch/um/os-Darwin/start_up.c     |  72 ++++
  arch/um/os-Darwin/time.c         | 335 ++++++++++++++++
  arch/um/os-Darwin/tty.c          |  22 ++
  arch/um/os-Darwin/umid.c         |  93 +++++
  arch/um/os-Darwin/util.c         | 135 +++++++
- 23 files changed, 3659 insertions(+), 2 deletions(-)
+ 23 files changed, 3676 insertions(+), 2 deletions(-)
  create mode 100644 arch/um/os-Darwin/Makefile
  create mode 100644 arch/um/os-Darwin/bridge.h
  create mode 100644 arch/um/os-Darwin/compat.c
@@ -1929,10 +1929,10 @@ index 0000000000000000000000000000000000000000..66322482ae2fc166561d4fd0bc3f3651
 +}
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..2ea6a61ce805cf312d28fa380522bf3ac98ce724
+index 0000000000000000000000000000000000000000..869cf1d8f605d103bab6128f3064625be23637a2
 --- /dev/null
 +++ b/arch/um/os-Darwin/skas/process.c
-@@ -0,0 +1,631 @@
+@@ -0,0 +1,648 @@
 +// SPDX-License-Identifier: GPL-2.0
 +
 +#include <errno.h>
@@ -2239,6 +2239,27 @@ index 0000000000000000000000000000000000000000..2ea6a61ce805cf312d28fa380522bf3a
 +	fatal_sigsegv();
 +}
 +
++/*
++ * Make the task's address space the one this carrier thread has active.  The
++ * host keeps the active generation per thread, and a call that names no
++ * generation resolves its addresses in it: darwin_uml_vm_retry_fault() does,
++ * and so may what the entered guest does without naming one.  A call that
++ * can sleep or migrate the task lets another task run on the thread, which
++ * activates its own address space, or resumes this one on another thread.
++ * Activate after the last such call and directly before the one that depends
++ * on it, never once at the top of the loop.  Inline, as the activation at the
++ * top of the loop was: it runs once for every system call.
++ */
++static inline __attribute__((always_inline)) void
++activate_generation(struct uml_pt_regs *registers, struct mm_id *mm_id)
++{
++	int result = darwin_uml_vm_activate(mm_id == NULL ? 0 :
++					    mm_id->darwin_generation);
++
++	if (result < 0)
++		fatal_userspace(registers, "VM activation", result);
++}
++
 +static int floating_point_signal_code(unsigned int syndrome)
 +{
 +	if (!(syndrome & DARWIN_UML_FLOATING_POINT_TFV))
@@ -2285,17 +2306,12 @@ index 0000000000000000000000000000000000000000..2ea6a61ce805cf312d28fa380522bf3a
 +		 */
 +		unblock_signals();
 +
-+		int result = darwin_uml_vm_activate(mm_id == NULL ? 0 :
-+						    mm_id->darwin_generation);
-+
-+		if (result < 0)
-+			fatal_userspace(registers, "VM activation", result);
 +		current_mm_sync();
 +		/* The active mapping generation is the process's live address space. Linux
 +		 * copy_{to,from}_user accesses these same host addresses, and mapping
 +		 * changes enter the runtime through current_mm_sync().  Rebuilding and
 +		 * writing every mapped page at each syscall is therefore redundant.
-+		 * darwin_uml_vm_activate() provides the coherence boundary when the
++		 * activate_generation() provides the coherence boundary when the
 +		 * scheduler changes mm; map/protect/unmap rebuild affected slots.
 +		 */
 +		registers->is_user = 1;
@@ -2316,6 +2332,7 @@ index 0000000000000000000000000000000000000000..2ea6a61ce805cf312d28fa380522bf3a
 +		if (darwin_uml_static_guest_interrupt_sequence(
 +			guest_ipi_sequence, guest_ipi_snapshot) < 0)
 +			fatal_userspace(registers, "interrupt registration", -1);
++		activate_generation(registers, mm_id);
 +		darwin_ipi_guest_begin();
 +		event = darwin_uml_enter_guest(registers, registers->fp,
 +				host_fp_size,

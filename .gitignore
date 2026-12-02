@@ -47,10 +47,11 @@ CMakeUserPresets.json
 
 # The signer's Apple Developer team for Kernarium and Andarium, and Andarium's
 # developer-owned settings: any `*.local.xcconfig` beside its tracked
-# configuration (the developer's own handle is one; a checkout that built an
-# earlier Andarium holds others, whose values must never be committed), and the
-# artwork its row shows (a whole directory: no artwork is tracked). Each tracked
-# example documents its settings and file names.
+# configuration (the developer's own handle and the address that receives Send
+# feedback mail are two; a checkout that built an earlier Andarium holds
+# others, whose values must never be committed), and the artwork its row
+# shows (a whole directory: no artwork is tracked). Each tracked example
+# documents its settings and file names.
 /GuestHost/Config/Signing.local.xcconfig
 /GuestHost/Config/Update.local.xcconfig
 /Andarium/Config/*.local.xcconfig

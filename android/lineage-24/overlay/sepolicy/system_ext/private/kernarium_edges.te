@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The display edges helper (overlay/edges) tells Android the shape of the host's screen. It is a platform-signed
+# privileged application with an identity of its own, in a domain of its own: it registers fabricated overlays of the
+# framework through the overlay manager and answers the host in one property. It gets the services it calls, the
+# one property type below and nothing else beyond what every application domain has: no socket, no file outside its
+# own data, no WRITE_SECURE_SETTINGS (the host's request is only read), and not the system uid.
+type kernarium_edges, domain;
+typeattribute kernarium_edges coredomain;
+app_domain(kernarium_edges)
+
+# The overlay manager (the registration is kept from applications by this rule alone: the service lets every caller
+# but the shell uid register), the display service, the job scheduler, the activity and package services.
+allow kernarium_edges { activity_service display_service jobscheduler_service overlay_service package_service }:service_manager find;
+# The framework's app start asks for these four services and the helper uses none of them: the refusals are not audited.
+dontaudit kernarium_edges { app_function_service content_capture_service gpu_service netstats_service }:service_manager find;
+
+# The answer. The type is system-owned and internal: only this domain and init set it (init may, like any property
+# type), and the shell reads it, which is how the host takes the answer over adb.
+system_internal_prop(kernarium_edges_prop)
+set_prop(kernarium_edges, kernarium_edges_prop)
+get_prop(shell, kernarium_edges_prop)
+neverallow { domain -kernarium_edges -init } kernarium_edges_prop:property_service set;
+
+# The helper makes no network connection of any kind.
+neverallow kernarium_edges self:{ tcp_socket udp_socket vsock_socket } *;

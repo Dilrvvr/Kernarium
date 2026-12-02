@@ -61,7 +61,7 @@ nonisolated enum SmsMessages {
     }
     /// Android did not confirm: sending the draft again asks, and cannot hand it over twice.
     static var notConfirmed: String {
-        String(localized: "Android didn\u{2019}t confirm the message. Send it again to ask whether it arrived; it won\u{2019}t arrive twice.")
+        String(localized: "Not confirmed. Send it again to check; it won\u{2019}t arrive twice.")
     }
     /// Android closed the message and cannot say whether it arrived.
     static var uncertain: String {
@@ -69,11 +69,11 @@ nonisolated enum SmsMessages {
     }
     /// A message sent in a session that ended before its result was shown.
     static var cutOff: String {
-        String(localized: "A message sent earlier may or may not have reached Android. Check before you send it again.")
+        String(localized: "An earlier message may not have reached Android. Check before sending it again.")
     }
     /// Sixteen sends wait for Android to confirm them, and a new one cannot be sent.
     static var waiting: String {
-        String(localized: "Too many messages are waiting for Android to confirm them. Restart Android to send a new one.")
+        String(localized: "Too many messages await confirmation. Restart Android to send more.")
     }
     static var notRunning: String { String(localized: "Android isn\u{2019}t running.") }
     static var paused: String { String(localized: "Android is paused for lack of space.") }

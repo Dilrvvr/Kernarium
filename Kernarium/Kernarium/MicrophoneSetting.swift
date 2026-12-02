@@ -86,20 +86,18 @@ final class MicrophoneSetting: ObservableObject {
     /// What the settings screen says about the setting.
     static func explanation(isOn: Bool, access: MicrophoneAccess) -> String {
         guard isOn else {
-            return "Off. Programs in the guest record silence, and Kernarium " +
-                "does not use the microphone. This applies at once."
+            return "The guest records silence. This applies at once."
         }
         switch access {
         case .granted:
-            return "On. Programs in the guest can record from this device's " +
-                "microphone, and iOS shows its recording indicator while " +
-                "they do. This applies at once."
+            return "The guest can record, and iOS shows its recording " +
+                "indicator while it does. This applies at once."
         case .notAsked:
-            return "Waiting for your answer to iOS's request for microphone " +
-                "access. Until then the guest records silence."
+            return "Waiting for your answer to iOS. Until then the guest " +
+                "records silence."
         case .denied:
-            return "iOS has not allowed Kernarium to use the microphone, so the " +
-                "guest records silence. Allow it for Kernarium in Settings."
+            return "iOS doesn\u{2019}t allow it, so the guest records " +
+                "silence. Allow it for Kernarium in Settings."
         }
     }
 }

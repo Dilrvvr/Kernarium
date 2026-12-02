@@ -24,11 +24,11 @@ extension StartBlock {
     public var explanation: String {
         switch self {
         case .olderAndroid:
-            String(localized: "This app version is older than the one the virtual machine last started with, and its data does not go back. Install a newer version of Andarium, or erase the virtual machine to start again with this one.", bundle: .module)
+            String(localized: "It last ran with a newer Andarium. Install a newer version, or erase the virtual machine to start over.", bundle: .module)
         case .newerDataLayout:
-            String(localized: "The virtual machine’s data uses a newer layout than this app version can open. Erase the virtual machine to start again with this one.", bundle: .module)
+            String(localized: "Its data needs a newer Andarium. Erase the virtual machine to start over with this one.", bundle: .module)
         case .mismatch:
-            String(localized: "The virtual machine’s files do not match this app version. Erase the virtual machine to start again.", bundle: .module)
+            String(localized: "Its files don’t match this app version. Erase the virtual machine to start over.", bundle: .module)
         }
     }
 }

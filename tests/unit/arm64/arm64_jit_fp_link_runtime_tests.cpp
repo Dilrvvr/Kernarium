@@ -86,7 +86,7 @@ void deferred_vector_self_loop_obeys_fairness() {
   backing.put32(8, 0x9100'0442U); // add x2, x2, #1
   backing.put32(12, branch(base + 12, base));
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   std::array<arm64::VectorRegister, 32> deferred{};
   set_vector_lanes(deferred[1], 1);
@@ -134,7 +134,7 @@ void direct_capability_requirements_are_exact() {
   backing.put32(native_source - base + 4,
                 branch(native_source + 4, native_target));
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   set_vector_lanes(cpu.vectors[1], 1);
@@ -192,7 +192,7 @@ void control_and_status_state_survives_links() {
   backing.put32(trap_target - base, 0xd280'00c6U); // mov x6, #6
   backing.put32(trap_target - base + 4, system_call);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = status_target;
@@ -234,7 +234,7 @@ void native_status_is_deferred_until_an_architectural_observer() {
   backing.put32(observer - base, 0xd53b'4423U); // mrs x3, fpsr
   backing.put32(observer - base + 4, system_call);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   set_vector_lanes(cpu.vectors[1], 0x3f80'0000U);
@@ -270,15 +270,17 @@ void semantic_helper_materializes_status_and_restores_host() {
   constexpr std::uint64_t value = 0x1122'3344'5566'7788ULL;
   JitBacking backing{2};
   backing.put32(0, native_divide);
-  backing.put32(4, 0xc89f'fc83U); // stlr x3, [x4]
+  /* An exclusive load runs in the semantic helper; STLR is native. */
+  backing.put32(4, 0xc85f'7c83U); // ldxr x3, [x4]
   backing.put32(8, system_call);
+  backing.put64(page, value);
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   set_vector_lanes(cpu.vectors[1], 0x3f80'0000U);
   set_vector_lanes(cpu.vectors[2], 0);
-  cpu.registers[3] = value;
+  cpu.registers[3] = 0;
   cpu.registers[4] = base + page;
   cpu.pc = base;
   const auto host_fpcr = native_fpcr();
@@ -294,7 +296,7 @@ void semantic_helper_materializes_status_and_restores_host() {
   run = run_block(executor, memory, generation, cpu);
   require(run.event == ::uml::cpu::EngineEvent::continued && run.executed == 1);
   require(cpu.pc == base + 8);
-  require(backing.get64(page) == value);
+  require(cpu.registers[3] == value);
   require(!cpu.gadget_fp_active);
   require((cpu.fpsr & fpsr_divide_by_zero) != 0);
   require(native_fpcr() == host_fpcr);
@@ -314,7 +316,7 @@ void changing_cpu_materializes_the_previous_owner() {
   backing.put32(4, system_call);
   backing.put32(second_pc - base, system_call);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState first{};
   set_vector_lanes(first.vectors[1], 0x3f80'0000U);
@@ -354,7 +356,7 @@ void returning_miss_preserves_native_control_and_status() {
   backing.put32(20, system_call);
   backing.put64(page, value);
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   set_vector_lanes(cpu.vectors[1], 0x3f80'0000U);
@@ -398,7 +400,7 @@ void stateful_store_links_require_publication() {
   backing.put32(published_source - base + 8,
                 branch(published_source + 8, target));
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   set_vector_lanes(cpu.vectors[1], 1);
@@ -445,7 +447,7 @@ void linked_successor_observes_dirty_constrained_binding() {
   backing.put32(source - base + 4U,
                 branch(source + 4U, target));
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   set_vector_lanes(cpu.vectors[0], input_lanes);
@@ -494,7 +496,7 @@ void linked_vector_fault_is_precise_for_page_size() {
   backing.put32(source - base, vector_add);
   backing.put32(source - base + 4, branch(source + 4, target));
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.registers[0] = base + page;
@@ -529,7 +531,7 @@ void trap_mode_runs_a_deferred_atomic() {
   backing.put32(4, load_add);
   backing.put64(page, 40);
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   /*
@@ -581,7 +583,7 @@ void ordered_loads_stay_native() {
   backing.put32(20, system_call);
   backing.put64(page, value);
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   set_vector_lanes(cpu.vectors[1], 0x3f80'0000U);

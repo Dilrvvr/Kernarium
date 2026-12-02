@@ -34,6 +34,12 @@ public:
 	{
 		return with_executor(request, [](JitExecutor &executor,
 						 ExecutionRequest &entry) {
+#if UML_AOT
+			/* Chosen when the executor was made, once per entry: the
+			 * block loop of either path has no test of it. */
+			if (executor.aot_selected())
+				return run_translated_entry<AotEntry>(executor, entry);
+#endif
 			return run_translated(executor, entry);
 		});
 	}

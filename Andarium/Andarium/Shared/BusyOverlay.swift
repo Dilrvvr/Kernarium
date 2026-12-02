@@ -4,7 +4,8 @@ import AndariumCore
 import SwiftUI
 
 /// Covers the screens while a long task runs, so nothing else is asked of the
-/// guest's files meanwhile: a glass card with what is happening and how far.
+/// guest's files meanwhile: an opaque card (`View.noticeBacking`) with what is
+/// happening and how far.
 /// When the task is over and has a result, the card stays and says how it
 /// ended until the person closes it.
 struct BusyOverlay: View {
@@ -25,7 +26,7 @@ struct BusyOverlay: View {
             }
             .padding(20)
             .frame(maxWidth: sizeClass == .regular ? 520 : 360)
-            .glassEffect(.regular, in: .rect(cornerRadius: 26))
+            .noticeBacking(.rect(cornerRadius: 26))
             .padding(24)
             .onCardHalf()
         }
@@ -57,7 +58,7 @@ struct BusyOverlay: View {
     private func detail(scrolls: Bool) -> some View {
         let text = Text(state.detail.keepingTogether)
             .font(.subheadline)
-            .foregroundStyle(.secondary)
+            .noticeLineColor()
             .fixedSize(horizontal: false, vertical: true)
         if scrolls {
             ScrollView { text.frame(maxWidth: .infinity, alignment: .leading) }
@@ -78,7 +79,7 @@ struct BusyOverlay: View {
                 Text("\(Int((progress * 100).rounded()))%")
                     .font(.system(.body, design: .rounded).weight(.semibold))
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .noticeLineColor()
                     .contentTransition(.numericText())
                     // The bar says it.
                     .accessibilityHidden(true)
@@ -87,7 +88,7 @@ struct BusyOverlay: View {
         ProgressBar(value: state.progress ?? 0, label: state.title)
         detail(scrolls: scrolls)
         if let cancel = state.cancel {
-            Button("Cancel", role: .cancel, action: cancel.action)
+            Button(role: .cancel, action: cancel.action) { Text("Cancel").noticeButtonWords() }
                 .buttonStyle(.bordered)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .transition(.opacity)
@@ -122,7 +123,7 @@ struct BusyOverlay: View {
         }
         detail(scrolls: scrolls)
         Button(result.failed ? "OK" : "Done", action: result.dismiss.action)
-            .buttonStyle(.borderedProminent)
+            .noticePrimaryButton()
             .frame(maxWidth: .infinity, alignment: .trailing)
             .accessibilityIdentifier("busy-result-dismiss")
     }

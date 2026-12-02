@@ -23,17 +23,17 @@ struct InstallRefusalTests {
 
     @Test func eachRefusalHasItsOwnWords() {
         #expect(InstallRefusal.notApk.message == "This isn\u{2019}t an app. Choose a file that ends in .apk, .apks, .xapk or .apkm.")
-        #expect(InstallRefusal.encrypted.message == "This file is encrypted, so it can\u{2019}t be installed. Choose an app file that isn\u{2019}t encrypted.")
+        #expect(InstallRefusal.encrypted.message == "This file is encrypted. Choose one that isn\u{2019}t.")
         #expect(InstallRefusal.appBundle.message
-            == "This is an app bundle for publishing apps, which can\u{2019}t be installed. Choose an .apk, .apks, .xapk or .apkm file.")
+            == "This bundle is only for publishing. Choose an .apk, .apks, .xapk or .apkm file.")
         #expect(InstallRefusal.noApp.message
-            == "There\u{2019}s no app in this file. Choose an .apk, .apks, .xapk or .apkm file that holds an app.")
+            == "There\u{2019}s no app in this file. Choose an .apk, .apks, .xapk or .apkm file.")
         #expect(InstallRefusal.damaged.message
-            == "This file is damaged, or the parts of the app don\u{2019}t fit together. Download it again, or choose another file.")
+            == "This file is damaged or its parts don\u{2019}t match. Download it again or choose another.")
         #expect(InstallRefusal.noMatchingProcessor.message
-            == "This app has no code for this device\u{2019}s processor. Choose a version of the app made for ARM processors.")
+            == "This app isn\u{2019}t made for ARM processors. Choose an ARM version of it.")
         #expect(InstallRefusal.damagedOrEncrypted.message
-            == "This file is damaged or encrypted, so it can\u{2019}t be installed. Download it again, or choose another file.")
+            == "This file is damaged or encrypted. Download it again or choose another.")
         #expect(InstallRefusal.partTooLarge.message == "Android can\u{2019}t install an app with a part of 4 GiB or more.")
         let all: [InstallRefusal] = [
             .notApk, .tooLarge, .encrypted, .appBundle, .noApp, .damaged, .noMatchingProcessor, .damagedOrEncrypted, .partTooLarge,

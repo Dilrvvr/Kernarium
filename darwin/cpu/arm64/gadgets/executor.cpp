@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "executor.hpp"
 #if UML_AOT
+#include "cpu/arm64/aot/aot_entry_loop.hpp"
 #include "cpu/arm64/aot/aot_runtime.hpp"
 #if UML_AOT_DIAGNOSTICS
 #include "cpu/arm64/aot/aot_diagnostics.hpp"
@@ -2921,25 +2922,9 @@ struct GadgetExecutor::AotState final {
 		std::unique_ptr<arm64::gadgets::BuildResult> built;
 	};
 	static constexpr std::size_t step_slots = 2048;
-	arm64::aot::Binder binder;
+	/* The series of entries one dispatch makes (cpu/arm64/aot). */
+	arm64::aot::EntryState entry;
 	std::array<StepSlot, step_slots> steps{};
-	/* The address of the last instruction the engine ran for rewritten code
-	 * and that faulted (1: none). The guest resumes at it once the fault is
-	 * handled, and the engine runs it again: a copy into fresh memory
-	 * faults once per page, and entering rewritten code at each resume costs
-	 * more than the page's copy. */
-	std::uint64_t retry_pc{1};
-	/* How many entries in a row at an address retired fewer instructions
-	 * than aot_short_entry, by address. */
-	struct ShortSlot final {
-		std::uint64_t pc{1};
-		std::uint8_t streak{};
-		std::uint8_t skipped{};
-	};
-	static constexpr std::size_t short_slots = 4096;
-	std::array<ShortSlot, short_slots> shorts{};
-	/* The learning_epoch retry_pc and shorts were learned in. */
-	std::uint64_t learning_epoch{};
 };
 #else
 struct GadgetExecutor::AotState final {};
@@ -3440,20 +3425,45 @@ GadgetExecutor::run_block_body(
 #endif
 
 #if UML_AOT
-/* One AOT call runs at most as many instructions as the engine chains
- * between two returns to its dispatcher, which bounds how long a vCPU goes
- * without polling for an interrupt. */
-constexpr std::uint64_t aot_entry_budget = 4096;
-/* Entering and leaving rewritten code costs about what the engine takes for
- * half this many instructions, and an instruction in rewritten code still
- * costs a fraction of an engine instruction, so an entry pays only above the
- * break-even set here (chosen from a series at 48, 96 and 192). An address
- * whose entries keep retiring fewer is left to the engine, except for one
- * entry in aot_short_again, which tells whether it has become worth
- * entering. */
-constexpr std::uint64_t aot_short_entry = 96;
-constexpr std::uint8_t aot_short_streak = 2;
-constexpr std::uint8_t aot_short_again = 64;
+/* The instructions the entry loop runs before it returns to the dispatcher:
+ * four times the engine's chaining limit (4096), counted as the budget the
+ * entries paid plus, for each entry, the unpaid run it may have started with
+ * (RUN_LIMIT, 32: an entry that lands at a word that is not a charge point
+ * pays nothing for the instructions up to the next one) and the instructions
+ * the engine stepped. The last entry may run to the end of what it was given,
+ * one unpaid run and two instructions more, so 16384 + 32 + 2 bounds how long
+ * a vCPU goes without polling, however many entries the loop makes: a call
+ * that ran any of them returns to the dispatcher, whatever it reported, and
+ * does not fall through to the engine's own block. Whatever waits for that
+ * return waits this long: interrupt and signal delivery, the quiesce of a
+ * mapping change or shootdown, and the stop token. 16418 instructions are
+ * tens of microseconds, against the milliseconds of a timer tick or an audio
+ * period. The step the loop leaves to the engine is one instruction here,
+ * inside that bound. The loop is shared with the JIT's host
+ * (aot_entry_loop.hpp), which takes its own chaining limit (4096) as its
+ * budget and whose step is a translated block of up to 64 instructions, so
+ * its bound is 4096 + 32 + 64 = 4192 (jit_executor_execution.cpp).
+ *
+ * The count an entry reports, and so `total` and what the dispatcher sums, is
+ * the budget the entry spent, exact only in the layouts that count each
+ * instruction (UML_AOT_COUNT_RETIRED). A charge point pays for the run that
+ * follows it before the run executes, so an entry that leaves early (a system
+ * call, a fault, an instruction the engine steps) reports the paid rest of
+ * the run as retired, up to RUN_LIMIT for each charge point on its path (a
+ * guest RET pays 33), and an instruction the engine then steps is counted
+ * again by the step. A landing at a word that is not a charge point pays
+ * nothing, which leaves the instructions of its run (at most RUN_LIMIT) out
+ * of the count. A call that ran an entry reports at least one, except one
+ * that ends at a stepped instruction that does not retire (a fault, an
+ * illegal instruction), which reports what it paid: 0 after an unpaid
+ * prefix. One entry of a call may report 0 after an unpaid run. A call
+ * retried after its step could not be built (the JIT's compilation of the
+ * block failed) may charge the charge point it paid before again. The
+ * count ends the dispatch slice, and nothing the guest can observe reads it,
+ * so a difference from the engine's count moves only the point at which the
+ * vCPU returns to the dispatcher. The differential test pins the number of
+ * each such path. */
+constexpr std::uint64_t aot_entry_budget = 16384;
 
 ::uml::cpu::EngineEvent GadgetExecutor::step_aot(
 	arm64::CpuState &cpu, StaticGuestMemory &memory, std::size_t &executed)
@@ -3502,185 +3512,39 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 {
 	if (!aot_)
 		aot_ = std::make_unique<AotState>();
-	if (aot_->learning_epoch != arm64::aot::learning_epoch()) {
-		aot_->learning_epoch = arm64::aot::learning_epoch();
-		aot_->retry_pc = 1;
-		aot_->shorts.fill(AotState::ShortSlot{});
-	}
-#if UML_AOT_DIAGNOSTICS
-	namespace diag = arm64::aot::diagnostics;
-	auto give_up = diag::EngineReason::no_progress;
-	unsigned finds = 0, entries = 0;
-#endif
-	if (cpu.pc == aot_->retry_pc) {
-#if UML_AOT_DIAGNOSTICS
-		diag::note_engine_dispatch(aot_->binder, generation, cpu.pc,
-			diag::EngineReason::retry);
-		diag::note_dispatch(0, 0);
-#endif
-		return std::nullopt;
-	}
-	aot_->retry_pc = 1;
-	/* The sequences are the ones run_block read: the lookups below
-	 * validate against them, the engine's ISB compares with them
-	 * (cpu.code_sequence_seen) and the loop leaves when either has moved
-	 * since, so a change published after that read cannot go unseen. */
-	arm64::aot::note_run_start();
-	std::size_t total = 0;
-	const auto first = cpu.pc;
-	for (;;) {
-		/* An open exclusive monitor (the JIT records it in
-		 * exclusive_size, the gadget engine in exclusive_key) is the
-		 * engine's to complete. The rewritten code ignores the top
-		 * address byte, as every Android process runs with, and keeps SP
-		 * 16-byte aligned, which the engine checks for every SP-based
-		 * access; a guest that has neither is the engine's alone. */
-		if (cpu.exclusive_size != 0U || cpu.exclusive_key != 0U) {
-			arm64::aot::note_refusal(
-				arm64::aot::Refusal::exclusive_monitor);
-#if UML_AOT_DIAGNOSTICS
-			give_up = diag::EngineReason::exclusive_monitor;
-#endif
-			break;
+	/* What the series of entries (cpu/arm64/aot) asks of this executor. */
+	struct Host final {
+		GadgetExecutor &executor;
+		[[nodiscard]] static constexpr std::uint64_t entry_budget() noexcept
+		{
+			return aot_entry_budget;
 		}
-		if (!cpu.tbi_enabled) {
-			arm64::aot::note_refusal(arm64::aot::Refusal::tbi_disabled);
-#if UML_AOT_DIAGNOSTICS
-			give_up = diag::EngineReason::tbi_disabled;
-#endif
-			break;
+		[[nodiscard]] void *execution_context() const noexcept
+		{
+			return executor.execution_context_;
 		}
-		if ((cpu.sp & 0xfU) != 0U) {
-			arm64::aot::note_refusal(arm64::aot::Refusal::sp_misaligned);
-#if UML_AOT_DIAGNOSTICS
-			give_up = diag::EngineReason::sp_misaligned;
-#endif
-			break;
+		[[nodiscard]] bool single_step() const noexcept
+		{
+			return executor.single_step_;
 		}
-		/* FPCR.FIZ, AH and NEP change what an FP instruction computes
-		 * beyond what the host does under the same rounding mode,
-		 * flush-to-zero and default-NaN bits; the engine's twin gadgets
-		 * cover them, rewritten code does not. A state the runtime has
-		 * not loaded yet keeps its FPCR aside. */
-		if ((cpu.effective_fpcr() & arm64::fpcr_afp_controls) != 0U) {
-			arm64::aot::note_refusal(arm64::aot::Refusal::fp_environment);
-#if UML_AOT_DIAGNOSTICS
-			give_up = diag::EngineReason::fp_environment;
-#endif
-			break;
+		[[nodiscard]] std::optional<arm64::aot::EnterResult> enter(
+			arm64::CpuState &cpu, const arm64::aot::Hit &hit,
+			std::uint64_t budget, const arm64::aot::CrossTable &cross) const
+		{
+			return arm64::aot::enter(cpu, executor.tlb_, hit, budget, cross);
 		}
-		auto &shorty = aot_->shorts[(cpu.pc >> 2) % AotState::short_slots];
-		if (shorty.pc == cpu.pc && shorty.streak >= aot_short_streak &&
-		    ++shorty.skipped % aot_short_again != 0U) {
-			arm64::aot::note_refusal(arm64::aot::Refusal::short_entry);
-#if UML_AOT_DIAGNOSTICS
-			give_up = diag::EngineReason::short_entry;
-#endif
-			break;
+		/* The engine runs the one instruction the rewritten code left
+		 * to it, and the series goes on after an ordinary one. */
+		[[nodiscard]] arm64::aot::StepResult step(arm64::CpuState &cpu,
+			StaticGuestMemory &memory, std::size_t &stepped) const
+		{
+			const auto event = executor.step_aot(cpu, memory, stepped);
+			return {event, event == ::uml::cpu::EngineEvent::continued};
 		}
-#if UML_AOT_DIAGNOSTICS
-		++finds;
-#endif
-		const auto hit = aot_->binder.find(memory, execution_context_,
-			generation, code_changes, cpu.pc);
-		if (hit.native == nullptr) {
-#if UML_AOT_DIAGNOSTICS
-			give_up = diag::find_reason();
-#endif
-			break;
-		}
-#if UML_AOT_DIAGNOSTICS
-		++entries;
-#endif
-		const auto start = cpu.pc;
-		/* Rewritten code reads and writes the vector registers in place. */
-		cpu.access_fp_state();
-		cpu.gadget_indirect_miss = nullptr;
-		const auto result = arm64::aot::enter(cpu, tlb_, hit,
-			aot_entry_budget - total,
-			aot_->binder.cross(generation, code_changes));
-		total += static_cast<std::size_t>(result.retired);
-		if (shorty.pc != start) {
-			shorty.pc = start;
-			shorty.streak = 0;
-			shorty.skipped = 0;
-		}
-		if (result.retired < aot_short_entry &&
-		    result.reason != arm64::aot::Reason::step) {
-			if (shorty.streak < 255U)
-				++shorty.streak;
-		} else {
-			shorty.streak = 0;
-		}
-		if (result.reason == arm64::aot::Reason::step) {
-			/* The engine runs the one instruction the rewritten code
-			 * left to it: it needs the guest's floating-point
-			 * environment the way a stepped instruction does, and
-			 * reports faults and system calls as any block does. */
-			std::size_t stepped = 0;
-			const auto began = arm64::aot::step_begin();
-			const auto event = step_aot(cpu, memory, stepped);
-			arm64::aot::step_end(began);
-			total += stepped;
-			if (event != ::uml::cpu::EngineEvent::continued) {
-				if (event == ::uml::cpu::EngineEvent::memory_fault)
-					aot_->retry_pc = cpu.pc;
-				executed = total;
-#if UML_AOT_DIAGNOSTICS
-				diag::note_dispatch(finds, entries);
-#endif
-				return event;
-			}
-			/* An IC IVAU at an address the address space maps nothing at
-			 * faults like a load, and the entry loop reports it at the
-			 * instruction (the one before the PC) from the note the
-			 * helper left. No instruction may run after it, or the loop
-			 * would report the fault at whatever instruction the run
-			 * stopped after. The kernel maps the page and the
-			 * instruction runs again, in the engine. */
-			if (arm64::has_unmapped_code_synchronization()) [[unlikely]] {
-				aot_->retry_pc = cpu.pc - sizeof(std::uint32_t);
-				executed = total;
-#if UML_AOT_DIAGNOSTICS
-				diag::note_dispatch(finds, entries);
-#endif
-				return ::uml::cpu::EngineEvent::continued;
-			}
-		} else if (cpu.pc == start && result.retired == 0) {
-#if UML_AOT_DIAGNOSTICS
-			give_up = diag::EngineReason::no_progress;
-#endif
-			break;
-		}
-		/* What run_block checks on entry is rechecked here before the
-		 * next entry; any change returns to it. */
-		const auto now = darwin_uml_static_vm_execution_context_sequences(
-			execution_context_);
-		if (total >= aot_entry_budget || single_step_ ||
-		    now.execution_interrupt != 0U ||
-		    now.code_changes != code_changes ||
-		    now.mapping_changes != mapping_changes ||
-		    cpu.svcr != 0U ||
-		    (cpu.effective_fpcr() &
-		     arm64::detail::fpcr_exception_enable_mask) != 0U)
-			break;
-	}
-	if (total == 0) {
-		if (cpu.pc == first) {
-#if UML_AOT_DIAGNOSTICS
-			diag::note_engine_dispatch(aot_->binder, generation, first,
-				give_up);
-			diag::note_dispatch(finds, entries);
-#endif
-			return std::nullopt;
-		}
-		total = 1;
-	}
-	executed = total;
-#if UML_AOT_DIAGNOSTICS
-	diag::note_dispatch(finds, entries);
-#endif
-	return ::uml::cpu::EngineEvent::continued;
+	};
+	Host host{*this};
+	return arm64::aot::EntryLoop<Host>::run(host, aot_->entry, cpu, memory,
+		generation, code_changes, mapping_changes, executed);
 }
 #endif
 

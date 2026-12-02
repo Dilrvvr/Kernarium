@@ -21,7 +21,10 @@ OpenCL sources. This script owns that compile and its record:
     The cheap guard, from the checked-in series alone: the embedded blobs are
     the recorded ones, the recorded ``KERNEL()`` names are exactly each blob's
     entry points, every input a topic touches still has its recorded content,
-    and the Mesa pin and the pinned packages are the recorded ones.
+    the Mesa pin and the pinned packages are the recorded ones, and no blob
+    divides the 32-bit maximum by a value known only at run time (the overflow
+    test of a product, which KK_WORKAROUND_22 keeps out of the device
+    kernels).
 ``build``
     The Debian half of ``generate``; it is not run directly.
 
@@ -61,7 +64,13 @@ DEFAULT_REMOTE_ROOT = "uml-kosmickrisp-spirv"
 OBJECT_ID = re.compile(r"^[0-9a-f]{40}$")
 ZERO_ID = "0" * 40
 SPIRV_MAGIC = 0x07230203
+OP_NAME = 5
 OP_ENTRY_POINT = 15
+OP_TYPE_INT = 21
+OP_CONSTANT = 43
+OP_FUNCTION = 54
+OP_UDIV = 134
+UINT32_MAX = 0xFFFFFFFF
 KERNEL_DEFINITION = re.compile(r"\bKERNEL(?:2D|3D)?\s*\([^)]*\)\s*([A-Za-z_]\w*)\s*\(")
 SHADER_FILES = re.compile(r"^(\w+)\s*=\s*files\(([^)]*)\)", re.MULTILINE)
 QUOTED = re.compile(r"'([^']+)'")
@@ -201,24 +210,67 @@ def git_blob_id(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def entry_points(data: bytes, label: str) -> list[str]:
-    """Return the OpEntryPoint names of a little-endian SPIR-V module."""
+def instructions(data: bytes, label: str) -> list[tuple[int, tuple[int, ...]]]:
+    """Return the (opcode, operand words) of a little-endian SPIR-V module."""
     if len(data) < 20 or len(data) % 4:
         fail(f"{label}: not a SPIR-V module ({len(data)} bytes)")
     words = struct.unpack(f"<{len(data) // 4}I", data)
     if words[0] != SPIRV_MAGIC:
         fail(f"{label}: bad SPIR-V magic {words[0]:#010x}")
-    names = []
+    result = []
     index = 5
     while index < len(words):
         count, opcode = words[index] >> 16, words[index] & 0xFFFF
         if count == 0 or index + count > len(words):
             fail(f"{label}: truncated SPIR-V instruction at word {index}")
-        if opcode == OP_ENTRY_POINT:
-            raw = struct.pack(f"<{count - 3}I", *words[index + 3 : index + count])
-            names.append(raw.split(b"\0", 1)[0].decode())
+        result.append((opcode, words[index + 1 : index + count]))
         index += count
-    return names
+    return result
+
+
+def literal_string(words: tuple[int, ...]) -> str:
+    raw = struct.pack(f"<{len(words)}I", *words)
+    return raw.split(b"\0", 1)[0].decode()
+
+
+def entry_points(data: bytes, label: str) -> list[str]:
+    """Return the OpEntryPoint names of a little-endian SPIR-V module."""
+    return [
+        literal_string(operands[2:])
+        for opcode, operands in instructions(data, label)
+        if opcode == OP_ENTRY_POINT
+    ]
+
+
+def max_divisions(data: bytes, label: str) -> dict[str, int]:
+    """Count, by function, the unsigned divisions of the 32-bit maximum by a
+    value that is not a constant: the overflow test ``b != 0 && a > MAX / b``
+    of a product, which compiles to a 32-bit division in a device kernel and
+    which KK_WORKAROUND_22 keeps out of them. A division the compiler could
+    fold has a constant divisor and is not counted."""
+    ints32: set[int] = set()
+    constants: dict[int, int | None] = {}
+    names: dict[int, str] = {}
+    found: dict[str, int] = {}
+    function = None
+    for opcode, operands in instructions(data, label):
+        if opcode == OP_TYPE_INT and operands[1] == 32:
+            ints32.add(operands[0])
+        elif opcode == OP_CONSTANT:
+            # Result type, result id, then the value's words.
+            value = operands[2] if operands[0] in ints32 and len(operands) == 3 else None
+            constants[operands[1]] = value
+        elif opcode == OP_NAME:
+            names[operands[0]] = literal_string(operands[1:])
+        elif opcode == OP_FUNCTION:
+            function = operands[1]
+        elif opcode == OP_UDIV:
+            # Result type, result id, dividend, divisor.
+            dividend, divisor = operands[2], operands[3]
+            if constants.get(dividend) == UINT32_MAX and divisor not in constants:
+                name = names.get(function, f"function %{function}")
+                found[name] = found.get(name, 0) + 1
+    return found
 
 
 def kernels_in(texts: list[str]) -> list[str]:
@@ -543,6 +595,13 @@ def check(root: Path) -> None:
         digest = hashlib.sha256(diff.literal).hexdigest()
         if digest != record.sha256[name]:
             problems.append(f"{output.path}: SHA-256 {digest} is not the recorded {record.sha256[name]}")
+        for function, count in sorted(max_divisions(diff.literal, output.path).items()):
+            problems.append(
+                f"{output.path}: {function} divides the 32-bit maximum by a run-time "
+                f"value {count} time{'s' * (count != 1)}; a device kernel tests the "
+                f"overflow of a product with the high word, not a division "
+                f"(KK_WORKAROUND_22)"
+            )
         points = entry_points(diff.literal, output.path)
         if sorted(points) != sorted(record.kernels[name]):
             missing = sorted(set(record.kernels[name]) - set(points))

@@ -3,7 +3,6 @@
 # changes exist only as the ordered git-format-patch series in the final field.
 name	version	products	repository	commit	source_paths	patch_series
 zlib	1.3.2	macos	https://github.com/madler/zlib.git	da607da739fa6047df13e66a2af6b8bec7c2a498	.	-
-zstd	1.5.7	ios-compression	https://github.com/facebook/zstd.git	f8745da6ff1ad1e7bab384bd1f9d742439278e99	.	-
 pcre2	10.49	macos,ios-network	https://github.com/PCRE2Project/pcre2.git	6f9d7c1373262c541324a16a358785b33ef116cf	.	-
 libffi	3.8.0	macos,ios-network	https://github.com/libffi/libffi.git	12ffd1f9dc56fcea79d2f742f424301ae668d663	.	-
 gnulib	2026-10-31	macos	https://git.savannah.gnu.org/git/gnulib.git	47c971766949d2fa1faeb7a4e2287e5e6a213b95	.	-
@@ -13,7 +12,6 @@ glib	2.90.1	macos	https://gitlab.gnome.org/GNOME/glib.git	e05063ccc6c8f222465a10
 glib-ios	2.90.1	ios-network	https://gitlab.gnome.org/GNOME/glib.git	e05063ccc6c8f222465a1080927f4c14349f3de6	.	patches/glib-ios/series.tsv
 gvdb	2b42fc7	macos,ios-network	https://gitlab.gnome.org/GNOME/gvdb.git	2b42fc75f09dbe1cd1057580b5782b08f2dcb400	.	-
 libslirp	4.9.7	macos,ios-network	https://gitlab.freedesktop.org/slirp/libslirp.git	ce12dcddf710a71dc0de6450ec95edbadf8e9f66	.	patches/libslirp/series.tsv
-gptfdisk	1.0.10	ios-storage	https://git.code.sf.net/p/gptfdisk/code.git	53ac725a88a616b9f3395500d6e520aa04742fa5	.	patches/gptfdisk/series.tsv
 libvncserver	0.9.15	macos	https://github.com/LibVNC/libvncserver.git	9b54b1ec32731bd23158ca014dc18014db4194c3	.	-
 libepoxy	1.5.10	apple-gpu-vulkan-experiment	https://github.com/anholt/libepoxy.git	c84bc9459357a40e46e2fec0408d04fbdde2c973	.	patches/libepoxy/series.tsv
 virglrenderer	1.3.0-e0a1caf3	apple-gpu-vulkan-experiment	https://gitlab.freedesktop.org/virgl/virglrenderer.git	e0a1caf3b147bb26dfe524dbb85ded1177e7e49e	.	patches/virglrenderer/series.tsv

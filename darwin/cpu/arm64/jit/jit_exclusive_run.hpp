@@ -16,6 +16,9 @@ namespace uml::cpu::arm64 {
  *
  *   ldxr Rt, [Xn]  M1 .. Mk  stxr Ws, Rd, [Xn]  (the retry)     0 <= k <= 4
  *
+ * and the same with a pair on both ends (ldxp Rt, Rt2, [Xn] .. stxp Ws, Rd,
+ * Rd2, [Xn]).
+ *
  * One decoder serves the executor's look-ahead, which decides how many words
  * of a block to fetch, and the compiler's admission, which decides what to
  * fuse, so the two can never disagree about a word. It judges one word alone;
@@ -27,6 +30,10 @@ enum class ExclusiveRunWord : unsigned char {
   load_exclusive,
   /* STXR, STLXR of the same sizes. */
   store_exclusive,
+  /* LDXP, LDAXP of two 4 or two 8 bytes. */
+  load_pair,
+  /* STXP, STLXP of the same sizes. */
+  store_pair,
   /* A register-only instruction that sets no register but those it names:
    * MOVZ, MOVN, MOVK; ADD, ADDS, SUB, SUBS immediate and shifted register;
    * AND, ORR, EOR, ANDS, BIC, ORN, EON, BICS in both immediate and shifted
@@ -67,6 +74,11 @@ exclusive_run_word_kind(std::uint32_t word) noexcept {
     return ExclusiveRunWord::load_exclusive;
   if ((word & 0x3fe0'0000U) == 0x0800'0000U)
     return ExclusiveRunWord::store_exclusive;
+  /* Pairs: 1x001000 o2=0 L o1=1 Rs o0 Rt2 Rn Rt. */
+  if ((word & 0xbfe0'0000U) == 0x8860'0000U)
+    return ExclusiveRunWord::load_pair;
+  if ((word & 0xbfe0'0000U) == 0x8820'0000U)
+    return ExclusiveRunWord::store_pair;
 
   const bool wide = (word >> 31U) != 0U;
   const unsigned rd = word & 31U;
@@ -125,7 +137,13 @@ static_assert(exclusive_run_word_kind(0x885f'fe30U) ==
 static_assert(exclusive_run_word_kind(0xc805'7c22U) ==
               ExclusiveRunWord::store_exclusive); // stxr w5, x2, [x1]
 static_assert(exclusive_run_word_kind(0xc87f'0c22U) ==
-              ExclusiveRunWord::other); // ldxp: a pair
+              ExclusiveRunWord::load_pair); // ldxp x2, x3, [x1]
+static_assert(exclusive_run_word_kind(0x887f'fc22U) ==
+              ExclusiveRunWord::load_pair); // ldaxp w2, w31, [x1]
+static_assert(exclusive_run_word_kind(0xc825'0c22U) ==
+              ExclusiveRunWord::store_pair); // stxp w5, x2, x3, [x1]
+static_assert(exclusive_run_word_kind(0x8825'8c22U) ==
+              ExclusiveRunWord::store_pair); // stlxp w5, w2, w3, [x1]
 static_assert(exclusive_run_word_kind(0xc8df'fc23U) ==
               ExclusiveRunWord::other); // ldar x3, [x1]
 static_assert(exclusive_run_word_kind(0xeb04'007fU) ==
@@ -168,13 +186,16 @@ static_assert(exclusive_run_word_kind(0x1400'0000U) ==
  * through further admissible words to the first store-exclusive and the one
  * word after it, the retry. It stops short, keeping the ordinary span, when
  *
- *  - a word is not one of the run's, or an unconditional terminator comes;
+ *  - a word is not one of the run's (a store of the other kind, a pair store
+ *    after a load that is not one, included), or an unconditional terminator
+ *    comes;
  *  - the store-exclusive is not among words 1 to 5, which no run of at most
  *    four middles reaches;
- *  - a word, the retry included, lies past the guest page that holds the
- *    load, so the span is a function of one page's words and every executor
- *    fetches the same span for the same words;
- *  - a word cannot be fetched: speculation never raises a fault.
+ *  - a word, the retry included, lies past the page after the one that holds
+ *    the load, so the span is a function of those two pages' words and every
+ *    executor fetches the same span for the same words;
+ *  - a word cannot be fetched, the next page's included: speculation never
+ *    raises a fault, and a run the next page cannot supply stays ordinary.
  *
  * A span that already holds its store-exclusive is never extended.
  */
@@ -183,32 +204,41 @@ template <typename Fetch>
 exclusive_run_span(std::uint64_t pc, std::span<std::uint32_t> words,
                    std::size_t ordinary, Fetch &&fetch) {
   if (ordinary < 2U ||
-      exclusive_run_word_kind(words[0]) != ExclusiveRunWord::load_exclusive ||
       exclusive_run_word_kind(words[ordinary - 1U]) !=
           ExclusiveRunWord::side_exit)
     return ordinary;
+  /* The store that ends the run is the load's own kind. */
+  const auto load_kind = exclusive_run_word_kind(words[0]);
+  if (load_kind != ExclusiveRunWord::load_exclusive &&
+      load_kind != ExclusiveRunWord::load_pair)
+    return ordinary;
+  const auto store_kind = load_kind == ExclusiveRunWord::load_pair
+                              ? ExclusiveRunWord::store_pair
+                              : ExclusiveRunWord::store_exclusive;
   for (std::size_t index = 1; index < ordinary; ++index) {
     const auto kind = exclusive_run_word_kind(words[index]);
     if (kind != ExclusiveRunWord::middle &&
         kind != ExclusiveRunWord::side_exit)
       return ordinary;
   }
-  const std::uint64_t page_end =
-      (pc & ~(page_size - 1U)) + page_size;
+  /* The load's page and the page after it: a run of at most seven words
+   * reaches no further. */
+  const std::uint64_t reach =
+      (pc & ~(page_size - 1U)) + 2U * page_size;
   for (std::size_t index = ordinary;
        index <= maximum_exclusive_run_middles + 1U &&
        index + 1U < words.size();
        ++index) {
     const std::uint64_t address = pc + index * sizeof(std::uint32_t);
     std::uint32_t word{};
-    if (address >= page_end || !fetch(address, word))
+    if (address >= reach || !fetch(address, word))
       return ordinary;
     words[index] = word;
     const auto kind = exclusive_run_word_kind(word);
-    if (kind == ExclusiveRunWord::store_exclusive) {
+    if (kind == store_kind) {
       std::uint32_t retry{};
       const std::uint64_t retry_address = address + sizeof(std::uint32_t);
-      if (retry_address >= page_end || !fetch(retry_address, retry))
+      if (retry_address >= reach || !fetch(retry_address, retry))
         return ordinary;
       words[index + 1U] = retry;
       return index + 2U;
@@ -236,6 +266,48 @@ template <typename Fetch>
       break;
   }
   return count == 0U ? 0U : exclusive_run_span(pc, words, count, fetch);
+}
+
+/* The words of a v2 unit at `pc`: as fetch_translation_words, except that a
+ * conditional branch does not end the span, which goes on to the next
+ * unconditional one or the sixty-fourth word (a unit is a superblock, and the
+ * compiler cuts it where it must). A word that begins a lock sequence is read
+ * as above. */
+template <typename Fetch>
+[[nodiscard]] std::size_t fetch_superblock_words(
+    std::uint64_t pc, std::span<std::uint32_t> words, Fetch &&fetch) {
+  if (words.empty() || !fetch(pc, words[0]))
+    return 0;
+  const auto first = exclusive_run_word_kind(words[0]);
+  if (first == ExclusiveRunWord::load_exclusive ||
+      first == ExclusiveRunWord::load_pair)
+    return fetch_translation_words(pc, words, fetch);
+  const auto ends = [](std::uint32_t word) noexcept {
+    return (word & 0x7c00'0000U) == 0x1400'0000U ||
+           (word & 0xfe00'0000U) == 0xd600'0000U ||
+           (word & 0xff00'0000U) == 0xd400'0000U;
+  };
+  std::size_t count = 1;
+  bool done = ends(words[0]);
+  while (!done && count < words.size()) {
+    if (!fetch(pc + count * sizeof(std::uint32_t), words[count]))
+      break;
+    done = ends(words[count]);
+    ++count;
+  }
+  return count;
+}
+
+/* The words of the block at `pc` the dispatcher compiles: a v2 unit's
+ * superblock, or the legacy backend's block that ends at its first branch. */
+template <bool V2, typename Fetch>
+[[nodiscard]] std::size_t fetch_block_words(std::uint64_t pc,
+                                            std::span<std::uint32_t> words,
+                                            Fetch &&fetch) {
+  if constexpr (V2)
+    return fetch_superblock_words(pc, words, fetch);
+  else
+    return fetch_translation_words(pc, words, fetch);
 }
 
 } // namespace uml::cpu::arm64

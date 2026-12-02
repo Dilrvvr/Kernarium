@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- No component is exported and nothing runs for another application: a job that a change of the host's setting
+     triggers takes the request, and the boot receiver arms the job and answers once per boot. The application has
+     an identity of its own (no shared uid) and two permissions. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="android.kernarium.edges">
+    <uses-permission android:name="android.permission.CHANGE_OVERLAY_PACKAGES" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <application android:label="Display edges" android:allowBackup="false"
+        android:directBootAware="true" android:persistent="false">
+        <service android:name=".EdgesJobService" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver android:name=".BootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "options.hpp"
 #include "guest_memory_argument.hpp"
+#include "platform/host_environment.hpp"
 #include "platform/host_topology.hpp"
 #include "runtime/guest_memory_budget.hpp"
 #include <algorithm>
@@ -228,8 +229,9 @@ namespace {
 	return true;
 }
 
-/* "ID,MANIFEST,SYSTEM": the ID is what the release's manifest names, at most
- * 64 characters with no comma, and each digest 64 lowercase hex digits. */
+/* "ID,MANIFEST,SYSTEM[,AS_BUILT]": the ID is what the release's manifest
+ * names, at most 64 characters with no comma, and each digest 64 lowercase
+ * hex digits. */
 [[nodiscard]] bool parse_aot_release(std::string_view value,
 	EmulatorOptions &prepared)
 {
@@ -239,10 +241,20 @@ namespace {
 	const auto second = value.find(',', first + 1);
 	if (second == std::string_view::npos)
 		return false;
+	const auto third = value.find(',', second + 1);
+	const auto system_end =
+		third == std::string_view::npos ? value.size() : third;
 	if (!parse_sha256(value.substr(first + 1, second - first - 1),
 		    prepared.aot_manifest_sha256) ||
-	    !parse_sha256(value.substr(second + 1), prepared.aot_system_sha256))
+	    !parse_sha256(value.substr(second + 1, system_end - second - 1),
+		    prepared.aot_system_sha256))
 		return false;
+	if (third != std::string_view::npos) {
+		if (!parse_sha256(value.substr(third + 1),
+			    prepared.aot_as_built_manifest_sha256))
+			return false;
+		prepared.aot_as_built_stated = true;
+	}
 	prepared.aot_release_id = std::string{value.substr(0, first)};
 	prepared.aot_release_stated = true;
 	return true;
@@ -251,12 +263,15 @@ namespace {
 } // namespace
 
 std::string aot_release_argument(std::string_view id,
-	std::string_view manifest_sha256, std::string_view system_sha256)
+	std::string_view manifest_sha256, std::string_view system_sha256,
+	std::string_view as_built_sha256)
 {
 	EmulatorOptions probe;
 	std::string argument{aot_release_prefix};
 	argument.append(id).append(",").append(manifest_sha256).append(",")
 		.append(system_sha256);
+	if (!as_built_sha256.empty())
+		argument.append(",").append(as_built_sha256);
 	if (!parse_aot_release(
 		    std::string_view{argument}.substr(aot_release_prefix.size()),
 		    probe))
@@ -504,8 +519,21 @@ EmulatorOptions prepare_emulator_options(
 	prepared.guest_cpus = guest_cpu_count(prepared.arguments);
 	prepared.guest_memory_bytes =
 		configured_guest_memory_bytes(prepared.arguments);
-	if (prepared.jit_cache_budget == 0)
-		prepared.jit_cache_budget = prepared.guest_memory_bytes / 2U;
+	if (prepared.jit_cache_budget == 0) {
+		/* Under a process limit (--memory-limit=, the variable or the
+		 * host's own) the JIT's cache is the gadget cache's budget, the
+		 * one the GPU budget counts and the iOS runtime passes
+		 * (runtime::jit_cache_budget_for). The limit is read as the run
+		 * will see it: the run publishes the option after this. */
+		const auto limit = static_cast<std::size_t>(
+			::uml::platform::prospective_process_memory_limit_bytes(
+				prepared.memory_limit_bytes));
+		prepared.jit_cache_budget = limit == 0 ?
+			prepared.guest_memory_bytes / 2U :
+			::uml::runtime::guest_memory::gadget_cache_budget(
+				prepared.guest_memory_bytes, limit,
+				prepared.guest_cpus);
+	}
 	return prepared;
 }
 

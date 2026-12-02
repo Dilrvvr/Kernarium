@@ -27,6 +27,8 @@ final class FakeAdbd: @unchecked Sendable {
     private let auth: Auth
     private let features: String
     private let maxData: UInt32
+    /// An adbd that takes an OPEN and never answers it.
+    private let silentOpen: Bool
     private let services: [String: Service]
     private let lock = NSLock()
     private var opened: [String] = []
@@ -38,7 +40,7 @@ final class FakeAdbd: @unchecked Sendable {
     /// A service name ending in `*` matches by prefix.
     init(
         auth: Auth = .off, features: String = "shell_v2,cmd,stat_v2,abb_exec", maxData: UInt32 = 1 << 20,
-        services: [String: Service] = [:]
+        services: [String: Service] = [:], silentOpen: Bool = false
     ) {
         var pair: [Int32] = [0, 0]
         precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
@@ -53,6 +55,7 @@ final class FakeAdbd: @unchecked Sendable {
         self.auth = auth
         self.features = features
         self.maxData = maxData
+        self.silentOpen = silentOpen
         self.services = services
         let thread = Thread { [self] in
             try? serve()
@@ -102,6 +105,7 @@ final class FakeAdbd: @unchecked Sendable {
             if name.last == 0 { name.removeLast() }
             let service = String(decoding: name, as: UTF8.self)
             lock.withLock { opened.append(service) }
+            if silentOpen { continue }
             guard let handler = find(service) else {
                 try send(AdbMessage(command: AdbWire.close, arg0: 0, arg1: message.arg0))
                 continue
@@ -201,6 +205,12 @@ final class FakeStream: @unchecked Sendable {
         let taken = Data(buffer.prefix(count))
         buffer = Data(buffer.dropFirst(count))
         return taken
+    }
+
+    /// A message of any kind on this stream, with no acknowledgement awaited, for the traffic that
+    /// a real adbd does not send.
+    func raw(_ command: UInt32, arg1: UInt32? = nil, payload: Data = Data()) throws {
+        try adbd.send(AdbMessage(command: command, arg0: local, arg1: arg1 ?? peer, payload: payload))
     }
 
     func close() throws {

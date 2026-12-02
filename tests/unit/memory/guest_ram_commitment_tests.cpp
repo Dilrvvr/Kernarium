@@ -189,6 +189,81 @@ void a_wired_host_wires_on_commit_and_unwires_on_release()
 	require(commitment.wire_failures() == 0, "wiring must not have failed");
 }
 
+/* How many host pages of [address, address + pages) Darwin lists as
+ * reusable, the state a release leaves and only a commit takes away. */
+std::size_t reusable_pages(const std::byte *address, std::size_t pages)
+{
+	std::vector<int> dispositions(pages);
+	mach_vm_size_t count = pages;
+	require(mach_vm_page_range_query(mach_task_self(),
+			reinterpret_cast<mach_vm_offset_t>(address),
+			pages * host_page(),
+			reinterpret_cast<mach_vm_address_t>(dispositions.data()),
+			&count) == KERN_SUCCESS,
+		"cannot query the pages' disposition");
+	std::size_t reusable = 0;
+	for (mach_vm_size_t index = 0; index < count; ++index)
+		if ((dispositions[index] & VM_PAGE_QUERY_PAGE_REUSABLE) != 0)
+			++reusable;
+	return reusable;
+}
+
+/* The guest relies on this when a release fails. The host may have released
+ * part of the range, and the guest marks the whole range released and
+ * commits it before its next use. That commit must make every page of it
+ * held, counted and, where guest RAM is wired, wired again, whatever the
+ * failed release did. */
+void commit_after_a_failed_release_holds_the_range_again(bool wire)
+{
+	const std::size_t page = host_page();
+	constexpr std::size_t pages = 8;
+	const std::size_t size = pages * page;
+	Mapping ram{size};
+	ram.fill(0, size, std::byte{1});
+	GuestRamCommitment commitment{ram.data(), size, 0, wire ? 0 : size,
+		wire, page};
+	if (wire)
+		require(commitment.commit(0, size) == 0, "commit failed");
+
+	/* Darwin refuses to mark a read-only page reusable, so a release of the
+	 * range fails after the pages before them have been released. */
+	requireSyscall(mprotect(ram.data() + (pages - 2) * page, 2 * page,
+			       PROT_READ) == 0,
+		"cannot write-protect the last pages");
+	errno = 0;
+	require(commitment.release(0, size) == -1,
+		"a release over read-only pages must fail");
+	requireSyscall(mprotect(ram.data() + (pages - 2) * page, 2 * page,
+			       PROT_READ | PROT_WRITE) == 0,
+		"cannot restore the last pages");
+
+	require(commitment.commit(0, size) == 0,
+		"a commit of the whole range must succeed");
+	require((commitment.held_word(0) & 0xffU) == 0xffU,
+		"a commit must hold every page of the range");
+	require(commitment.released_bytes() == 0,
+		"a commit must leave nothing released");
+	require(reusable_pages(ram.data(), pages) == 0,
+		"a commit must leave no page reusable");
+	if (wire) {
+		require(wired_count(ram.data()) > 0 &&
+				wired_count(ram.data() + (pages - 1) * page) > 0,
+			"a commit must wire the whole range");
+		require(commitment.wire_failures() == 0,
+			"wiring must not have failed");
+	}
+}
+
+void a_commit_after_a_failed_release_holds_the_range_again()
+{
+	commit_after_a_failed_release_holds_the_range_again(false);
+}
+
+void a_commit_after_a_failed_release_wires_the_range_again()
+{
+	commit_after_a_failed_release_holds_the_range_again(true);
+}
+
 void concurrent_callers_keep_the_count_exact()
 {
 	const std::size_t page = host_page();
@@ -514,6 +589,11 @@ int main()
 			ranges_outside_the_managed_window_are_ignored_or_refused},
 		{"a wired host wires on commit and unwires on release",
 			a_wired_host_wires_on_commit_and_unwires_on_release,
+			wiring_unsupported},
+		{"a commit after a failed release holds the range again",
+			a_commit_after_a_failed_release_holds_the_range_again},
+		{"a commit after a failed release wires the range again",
+			a_commit_after_a_failed_release_wires_the_range_again,
 			wiring_unsupported},
 		{"concurrent callers keep the count exact",
 			concurrent_callers_keep_the_count_exact},

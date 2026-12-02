@@ -74,10 +74,10 @@ index c9696a3a1e39c095624822797e6c74b179e758cd..91ed11fad6f28cc5309d3153403f26cb
  
  static void
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index cc5ace87ece355b9fb0f2ffc4cb559d084f70cfe..6e93ab6515937713b39694cdc4d54e54e518e158 100644
+index a2aaffb99a9e2d3000d64ae305a5cb7920808530..c48d776ff708e9247e3c5fabb623b8c01aa687d6 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -723,6 +723,7 @@ if with_tests
+@@ -724,6 +724,7 @@ if with_tests
      '16bit_varying_io',
      'msl_temporaries',
      'msl_coherent_access',

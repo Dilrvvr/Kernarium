@@ -6,9 +6,9 @@ import Testing
 @testable import Andarium
 
 /// What the launch removes from the temporary directory, on a root of the
-/// test's own: the folders of an ended process, and the one an older build
-/// staged an email feedback draft in, which an upgrade would otherwise keep (a
-/// screenshot, a start log or an attachment may be in it).
+/// test's own: the folders of an ended process, and the one an email feedback
+/// draft is staged in, which an upgrade or a build without a receiver would
+/// otherwise keep (a screenshot, a start log or an attachment may be in it).
 @Suite(.serialized)
 struct LaunchSweepTests {
     private func seed(_ names: [String], in root: URL) throws {
@@ -27,7 +27,7 @@ struct LaunchSweepTests {
         let leftovers = [
             "BugReports/report.zip", "GuestFiles/\(UUID().uuidString)/export.bin",
             "PickedFiles/\(UUID().uuidString)/app.apk",
-            // An older build's feedback draft: a screenshot, a log and a file the sender attached.
+            // A feedback draft an ended process left: a screenshot, a log and a file the sender attached.
             "Feedback/\(UUID().uuidString)/screenshot.png", "Feedback/\(UUID().uuidString)/start-log.txt",
             "Feedback/incoming/attachment.pdf",
         ]
@@ -46,8 +46,12 @@ struct LaunchSweepTests {
         #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(neighbour).path))
     }
 
-    @Test func theLegacyFolderIsTheOneAnOlderBuildStagedIn() {
+    @Test func theSweptFolderIsTheOneADraftIsStagedIn() {
         let root = URL(fileURLWithPath: "/tmp/root", isDirectory: true)
         #expect(LegacyFeedbackFolder.directory(in: root).path == "/tmp/root/Feedback")
+        #if FEEDBACK_MAIL
+        #expect(SendFeedbackStaging().root.standardizedFileURL
+                == LegacyFeedbackFolder.directory().standardizedFileURL, "the sweep must reach the draft's folder")
+        #endif
     }
 }

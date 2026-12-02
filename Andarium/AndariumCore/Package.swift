@@ -28,18 +28,25 @@ let package = Package(
             dependencies: [.product(name: "GuestHostCore", package: "Core")],
             resources: [.process("Resources/Localizable.xcstrings")]
         ),
-        // Simulated controllers and the guest end of the gamepad wire, for tests
-        // and the probe tool. The application never links it; the hosted
+        // Simulated controllers, the guest end of the gamepad and Bluetooth wires and
+        // the layer below the Bluetooth controller, for tests and the probe tools. The application never links it; the hosted
         // tests do.
         .target(
             name: "AndariumCoreTestSupport",
             dependencies: ["AndariumCore"]
         ),
-        // Follow developer on X's logic, for the package's tests only. Its sources
-        // are the application's own, which the application compiles only where the
-        // row is compiled in (a symlink to Andarium/Shared/FollowX/Logic), so no
-        // product of the package carries any of it; here the condition is always
-        // set. Neither application links it.
+        // Send feedback's logic, for the package's tests only. Its sources are the
+        // application's own, which the application compiles only where Send
+        // feedback is compiled in (a symlink to Andarium/Shared/Feedback/Logic),
+        // so no product of the package carries any of it; here the condition is
+        // always set. Neither application links it.
+        .target(
+            name: "AndariumFeedbackLogic",
+            dependencies: ["AndariumCore"],
+            swiftSettings: [.define("FEEDBACK_MAIL")]
+        ),
+        // Follow developer on X's logic, for the package's tests only, built the
+        // way Send feedback's is (a symlink to Andarium/Shared/FollowX/Logic).
         .target(
             name: "AndariumFollowXLogic",
             swiftSettings: [.define("FOLLOW_X")]
@@ -49,9 +56,15 @@ let package = Package(
             name: "andarium-gamepad-probe",
             dependencies: ["AndariumCore", "AndariumCoreTestSupport"]
         ),
+        // A test-only tool that runs the Bluetooth controller, with no radio behind
+        // it, against the guest's Bluetooth stream.
+        .executableTarget(
+            name: "andarium-bluetooth-probe",
+            dependencies: ["AndariumCore", "AndariumCoreTestSupport"]
+        ),
         .testTarget(
             name: "AndariumCoreTests",
-            dependencies: ["AndariumCore", "AndariumCoreTestSupport", "AndariumFollowXLogic"]
+            dependencies: ["AndariumCore", "AndariumCoreTestSupport", "AndariumFeedbackLogic", "AndariumFollowXLogic"]
         ),
     ]
 )

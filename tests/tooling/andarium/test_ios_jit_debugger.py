@@ -202,12 +202,24 @@ class LaunchSettingsTests(unittest.TestCase):
     def test_an_andarium_launch_keeps_the_phone_silent_by_default(self) -> None:
         self.assertEqual(
             debugger.launch_settings(andarium.BUNDLE_ID, ["ANDARIUM_JIT=1"]),
-            {"ANDARIUM_JIT": "1", "ANDARIUM_HAPTICS": "0"})
+            {"ANDARIUM_JIT": "1", "ANDARIUM_HAPTICS": "0",
+             "ANDARIUM_JIT_DEBUGGER": "1"})
 
     def test_a_run_that_tests_haptics_states_no_haptics_setting(self) -> None:
         self.assertEqual(
             debugger.launch_settings(andarium.BUNDLE_ID, ["ANDARIUM_JIT=1"], haptics=True),
-            {"ANDARIUM_JIT": "1"})
+            {"ANDARIUM_JIT": "1", "ANDARIUM_JIT_DEBUGGER": "1"})
+
+    def test_the_helper_tells_a_debug_build_that_it_serves_unless_told_otherwise(
+            self) -> None:
+        self.assertEqual(
+            debugger.launch_settings(andarium.BUNDLE_ID, [])["ANDARIUM_JIT_DEBUGGER"], "1")
+        self.assertEqual(
+            debugger.launch_settings(
+                andarium.BUNDLE_ID, ["ANDARIUM_JIT_DEBUGGER=0"])["ANDARIUM_JIT_DEBUGGER"], "0")
+        # Another application is told nothing about Andarium's setting.
+        self.assertNotIn(
+            "ANDARIUM_JIT_DEBUGGER", debugger.launch_settings("com.example.Orchid", []))
 
     def test_another_application_is_launched_as_asked(self) -> None:
         self.assertEqual(
@@ -271,7 +283,10 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(settings["KERNARIUM_EXECUTION_ENGINE"], "auto")
         gadgets = andarium.settings_for(
             cpus=2, memory_mib=1536, engine="gadgets", host_port=21100)
-        self.assertNotIn("ANDARIUM_JIT", gadgets)
+        # A run on the gadgets keeps them whatever is attached: the
+        # application turns the JIT on by itself for an attached debugger.
+        self.assertEqual(gadgets["ANDARIUM_JIT"], "0")
+        self.assertEqual(gadgets["KERNARIUM_EXECUTION_ENGINE"], "gadgets")
 
     def test_the_record_says_whether_the_jit_ran_and_what_the_debugger_did(self) -> None:
         with tempfile.TemporaryDirectory() as name:

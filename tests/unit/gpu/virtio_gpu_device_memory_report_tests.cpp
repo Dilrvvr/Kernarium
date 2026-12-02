@@ -143,6 +143,12 @@ public:
     {
         return 0;
     }
+    [[nodiscard]] int transferResourceFromBytes(std::uint32_t, std::uint32_t,
+        std::uint32_t, std::uint32_t, std::uint32_t,
+        const VirglRenderer::Box&, std::span<const std::uint8_t>) noexcept override
+    {
+        return 0;
+    }
     [[nodiscard]] int readResourceRectangle(std::uint32_t,
         std::span<std::uint8_t>, std::uint32_t, std::uint32_t, std::uint32_t,
         std::uint32_t) override

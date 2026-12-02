@@ -15,12 +15,9 @@ nonisolated enum ScreenReaderWords {
     /// The control's and the card's title.
     static var name: String { String(localized: "TalkBack") }
     static var androidSettings: String { String(localized: "Android\u{2019}s accessibility settings") }
-    /// What the screen reader does, what changes for VoiceOver while it is on,
-    /// and the way back to the keys' edge.
-    static func footer(_ edge: KeysEdge?) -> String {
-        sentences(
-            String(localized: "Android\u{2019}s screen reader speaks what you touch on Android\u{2019}s screen. While it is on, VoiceOver is silent there and your touches go to the screen reader."),
-            wayBack(edge))
+    /// What the screen reader does to VoiceOver on Android's screen.
+    static var footer: String {
+        String(localized: "Android\u{2019}s screen reader replaces VoiceOver on Android\u{2019}s screen.")
     }
     static var footerUnavailable: String { noReader }
 
@@ -61,7 +58,7 @@ nonisolated enum ScreenReaderWords {
     static var askTitle: String { String(localized: "Turn on TalkBack?") }
     static var cantRead: String { String(localized: "VoiceOver can\u{2019}t read Android\u{2019}s screen.") }
     static var canRead: String {
-        String(localized: "Android\u{2019}s screen reader can: it speaks in its own voice, and your touches on Android\u{2019}s screen go to it.")
+        String(localized: "Android\u{2019}s screen reader can.")
     }
     /// How to come back to VoiceOver: the side keys take VoiceOver's touches
     /// even over a direct-touch display. Where they are on an edge it is named,

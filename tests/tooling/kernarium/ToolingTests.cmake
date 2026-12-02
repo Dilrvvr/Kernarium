@@ -21,6 +21,15 @@ uml_add_tooling_test(
     LABELS kernarium;package
     TIMEOUT 120)
 
+# The packaged frameworks keep a valid signature through the strip: the
+# fixture is a checkout of tiny iOS frameworks that the real script packages.
+uml_add_tooling_test(
+    NAME kernarium-package-framework-signatures
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_package_framework_signatures.py
+    LABELS kernarium;package
+    TIMEOUT 240)
+
 uml_add_tooling_test(
     NAME kernarium-ipad-automation-keys
     COMMAND ${Python3_EXECUTABLE}

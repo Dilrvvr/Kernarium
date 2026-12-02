@@ -2,6 +2,7 @@
 
 #include "jit_semantic_memory.hpp"
 #include "jit_publication.hpp"
+#include "jit_reservation_life.hpp"
 #include "jit_semantic_instructions.hpp"
 #include "jit_semantic_reservation.hpp"
 
@@ -291,9 +292,17 @@ uml_arm64_jit_execute_exclusive(CpuState *cpu, Tlb *tlb,
   const bool establishes_reservation =
       handler == jit::semantic::load_store_exclusive &&
       (instruction & 0x00c0'0000U) == 0x0040'0000U;
+  /* A store-exclusive: o2 = 0 and L = 0. */
+  const bool completes_reservation =
+      handler == jit::semantic::load_store_exclusive &&
+      (instruction & 0x00c0'0000U) == 0U;
   const bool uses_software_reservation =
       establishes_reservation || cpu->exclusive_size != 0U;
   const auto execute = [&]() noexcept {
+    if (establishes_reservation)
+      note_reservation_opened(*cpu, cpu->pc);
+    else if (completes_reservation)
+      note_store_exclusive(*cpu);
     const bool registered =
         establishes_reservation && begin_jit_reservation(*cpu);
     JitSemanticMemory memory{*tlb};
@@ -564,7 +573,10 @@ uml_arm64_jit_execute_ordered(CpuState *cpu, Tlb *tlb,
   const unsigned transfer = instruction & 31U;
   const auto tagged_address = cpu->read_register(base, true);
   const auto address = cpu->untag_data_address(tagged_address);
-  if (arm64::detail::single_copy_alignment_faults(address, size,
+  /* An SP base is checked for 16-byte alignment, as the exclusive and store
+   * halves of the family check it. */
+  if ((base == 31U && (address & 15U) != 0) ||
+      arm64::detail::single_copy_alignment_faults(address, size,
                                                   tlb->unaligned_atomics)) {
     tlb->fault_alignment = 1;
     tlb->fault_address = address;

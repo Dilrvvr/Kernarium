@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include "interruption_record.hpp"
+
+#include "require.hpp"
+
+#include <cstdint>
+
+namespace {
+
+using uml::audio::session::Client;
+using uml::audio::session::Interrupted;
+using uml::audio::session::InterruptionRecord;
+using uml::testing::require;
+
+// What the first output's observer and the output itself do when the system
+// takes the session: the observer counts the interruption in the notification,
+// and the output absorbs it later, on its own thread.
+std::uint64_t systemTakesTheSession(InterruptionRecord& record)
+{
+    return record.posted(Client::playback);
+}
+
+// An output made while the other one is interrupted is interrupted as that one
+// is: it asks for no session during the interruption.
+void anOutputMadeDuringAnInterruptionJoinsIt()
+{
+    InterruptionRecord record;
+    Interrupted first(record, Client::playback);
+    const auto number = systemTakesTheSession(record);
+    first.began(number);
+    require(first.value(), "the first output is interrupted");
+
+    const Interrupted second(record, Client::playbackSecond, Client::playback);
+    require(second.value(),
+        "an output made during the interruption knows it");
+}
+
+// The notification is counted when it is posted, not when the first output
+// looks at it: an output made in between still finds the interruption.
+void anInterruptionNotYetAbsorbedIsJoinedToo()
+{
+    InterruptionRecord record;
+    Interrupted first(record, Client::playback);
+    (void)systemTakesTheSession(record);
+    require(!first.value(), "the first output has not looked yet");
+
+    const Interrupted second(record, Client::playbackSecond, Client::playback);
+    require(second.value(),
+        "the output joins an interruption that is posted and not absorbed");
+}
+
+// What the first output has dealt with is over: an output made after it joins
+// nothing.
+void anOutputMadeAfterTheInterruptionEndedJoinsNothing()
+{
+    InterruptionRecord record;
+    Interrupted first(record, Client::playback);
+    first.began(systemTakesTheSession(record));
+    first.settle();
+    require(!first.value() && !record.open(Client::playback),
+        "the first output settled the interruption");
+
+    const Interrupted second(record, Client::playbackSecond, Client::playback);
+    require(!second.value(), "an interruption that is over is not joined");
+}
+
+// A newer interruption that the first output has not absorbed stays open when
+// it settles the older one.
+void aNewerInterruptionStaysOpenWhenAnOlderOneIsSettled()
+{
+    InterruptionRecord record;
+    Interrupted first(record, Client::playback);
+    first.began(systemTakesTheSession(record));
+    // Another app takes the session again before the first output has dealt
+    // with the first interruption.
+    const auto newer = systemTakesTheSession(record);
+    first.settle();
+    require(record.open(Client::playback),
+        "the interruption posted after the one settled is still open");
+
+    const Interrupted second(record, Client::playbackSecond, Client::playback);
+    require(second.value(), "it is joined");
+    first.began(newer);
+    first.settle();
+    require(!record.open(Client::playback));
+}
+
+// The first output joins nothing: what it does is what it always did, whatever
+// the second one has seen.
+void theFirstOutputJoinsNothing()
+{
+    InterruptionRecord record;
+    (void)record.posted(Client::playbackSecond);
+    (void)record.posted(Client::playback);
+    const Interrupted first(record, Client::playback);
+    require(!first.value(),
+        "an output made without a reference is not interrupted");
+    // And what began before it was made is not its own.
+    require(!record.open(Client::playback),
+        "the interruptions before the output are not its own");
+}
+
+// An output that settles has settled only what it has been told of.
+void anOutputSettlesOnlyWhatItHasAbsorbed()
+{
+    InterruptionRecord record;
+    Interrupted first(record, Client::playback);
+    first.began(systemTakesTheSession(record));
+    const auto unseen = systemTakesTheSession(record);
+    first.settle();
+    require(record.open(Client::playback));
+    first.began(unseen);
+    first.settle();
+    require(!record.open(Client::playback));
+}
+
+} // namespace
+
+int main()
+{
+    anOutputMadeDuringAnInterruptionJoinsIt();
+    anInterruptionNotYetAbsorbedIsJoinedToo();
+    anOutputMadeAfterTheInterruptionEndedJoinsNothing();
+    aNewerInterruptionStaysOpenWhenAnOlderOneIsSettled();
+    theFirstOutputJoinsNothing();
+    anOutputSettlesOnlyWhatItHasAbsorbed();
+    return 0;
+}

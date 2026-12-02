@@ -330,12 +330,13 @@ class ExitBelowTheLibraryTests(unittest.TestCase):
         """How many unconditional branches of the built unit go to `label`."""
         words = unit_words(library)
         target = library.asm.label_address(label)
-        # The indirect branch routine's own way out when a word has no entry
-        # is not a function's.
-        routine = library.asm.label_address("IND_NOENTRY") + 4
+        # The ways out of the indirect branch routine and of a page-crossing
+        # access when the next word has no entry are not a function's.
+        routines = {library.asm.label_address("IND_NOENTRY") + 4,
+                    library.asm.label_address("REFILL_NEXT_EXIT")}
         found = 0
         for index, word in enumerate(words):
-            if word >> 26 == 0b000101 and 4 * index != routine:
+            if word >> 26 == 0b000101 and 4 * index not in routines:
                 delta = ((word & 0x03ffffff) ^ 0x2000000) - 0x2000000
                 found += 4 * (index + delta) == target
         return found
@@ -359,6 +360,89 @@ class ExitBelowTheLibraryTests(unittest.TestCase):
         self.assertIn(0x3000, built)
         self.assertEqual(self.jumps_to(library, "EXIT_BRANCH_ABS"), 0)
         self.assertEqual(self.jumps_to(library, "EXIT_BRANCH"), 1)
+
+
+class SvcExitTests(unittest.TestCase):
+    """A system call leaves by an exit of its own, at the next instruction,
+    and is not a step."""
+
+    SVC = 0xd4000001
+
+    def test_an_svc_is_inlined_and_leaves_by_its_own_exit(self) -> None:
+        library = library_of([NOP, self.SVC, NOP, RET], [(0, 16)])
+        unit_words(library)
+        self.assertEqual(library.step_list, [])
+        self.assertEqual(library.stats.kinds["svc"], 1)
+        self.assertEqual(
+            ExitBelowTheLibraryTests.jumps_to(library, "EXIT_SVC"), 1)
+
+    def test_every_svc_immediate_is_the_same_exit(self) -> None:
+        for imm in (0, 1, 0xffff):
+            library = library_of(
+                [self.SVC | (imm << 5), RET], [(0, 8)])
+            unit_words(library)
+            self.assertEqual(library.step_list, [], imm)
+
+    def test_the_exit_reports_reason_three_with_a_relative_pc(self) -> None:
+        library = library_of([self.SVC, RET], [(0, 8)])
+        words = unit_words(library)
+        start = library.asm.label_address("EXIT_SVC") // 4
+        # movz T1, #3 (a relative exit: bit 8 clear), then the common exit.
+        self.assertEqual(words[start], A.movz(rewrite.T1, rewrite.EXIT_SVC))
+        self.assertEqual(rewrite.EXIT_SVC, 3)
+
+
+class DotProductTests(unittest.TestCase):
+    """SDOT and UDOT run as the host's own instruction; the other members of
+    the dot-product family stay with the engine."""
+
+    NATIVE = {"udot_vector": 0x6e809400, "sdot_vector": 0x4e809400,
+              "udot_element": 0x6f80e000, "sdot_element": 0x4f80e000,
+              "udot_2s_register_operands": 0x2e83946a}
+    ENGINE = {"usdot_vector": 0x4e809c00, "sudot_element": 0x0f00f000}
+
+    def test_sdot_and_udot_are_inlined_unchanged(self) -> None:
+        for name, word in self.NATIVE.items():
+            with self.subTest(name):
+                library = library_of([word, RET], [(0, 8)])
+                built = unit_words(library)
+                self.assertEqual(library.step_list, [])
+                self.assertIn(word, built)
+
+    def test_only_the_size_10_forms_are_inlined(self) -> None:
+        # The decoder's rows leave the size field open; the other sizes of
+        # both forms are unallocated, the engine raises an illegal
+        # instruction at each and the host would raise it too.
+        for name, word in self.NATIVE.items():
+            if name == "udot_2s_register_operands":
+                continue
+            for size in (0, 1, 3):
+                changed = (word & ~(3 << 22)) | (size << 22)
+                with self.subTest(name=name, size=size):
+                    library = library_of([changed, RET], [(0, 8)])
+                    built = unit_words(library)
+                    self.assertEqual([offset for offset, _ in
+                                      library.step_list], [0x1000])
+                    self.assertNotIn(changed, built)
+
+    def test_the_corpus_words_of_the_review_are_steps(self) -> None:
+        # Two of the sixteen words the instruction corpus expects to exit as
+        # illegal instructions: a vector form of size 00 and an indexed form
+        # of size 01.
+        for word in (0x0e1e97bc, 0x0f7eebbc):
+            with self.subTest(word=hex(word)):
+                library = library_of([word, RET], [(0, 8)])
+                unit_words(library)
+                self.assertEqual([offset for offset, _ in library.step_list],
+                                 [0x1000])
+
+    def test_usdot_and_sudot_are_left_to_the_engine(self) -> None:
+        for name, word in self.ENGINE.items():
+            with self.subTest(name):
+                library = library_of([word, RET], [(0, 8)])
+                unit_words(library)
+                self.assertEqual([offset for offset, _ in library.step_list],
+                                 [0x1000])
 
 
 class ReservedWordTests(unittest.TestCase):
@@ -1061,11 +1145,46 @@ class RunBoundTests(unittest.TestCase):
         self.assertGreaterEqual(paid, len(words))
 
 
+class RuntimeFrameTests(unittest.TestCase):
+    """The frames the generated thunks leave for the runtime
+    (darwin/cpu/arm64/aot/aot_frame.h) are the ones the rewriter builds."""
+
+    def test_the_runtime_header_names_the_rewriters_offsets(self) -> None:
+        header = rewrite.read_layout(
+            pathlib.Path(rewrite.__file__).resolve().parents[2] / "darwin" /
+            "cpu" / "arm64" / "aot" / "aot_frame.h")
+        self.assertEqual(header["UML_AOT_REFILL_FRAME"],
+                         rewrite.REFILL_FRAME)
+        self.assertEqual(header["UML_AOT_SLOT_SP"], rewrite.SLOT_SP)
+        self.assertEqual(header["UML_AOT_SLOT_X18"], rewrite.VSLOT[18])
+        for register in range(24, 29):
+            self.assertEqual(
+                header["UML_AOT_SLOT_X24"] + 8 * (register - 24),
+                rewrite.VSLOT[register])
+        self.assertEqual(header["UML_AOT_CROSS_EXTRA"], rewrite.CROSS_EXTRA)
+        # emit_save_state: x0-x17 in order, then x30, NZCV and q0-q31.
+        asm = A.Assembler()
+        rewrite.emit_save_state(asm)
+        words = asm.resolve()
+        encoded = struct.unpack("<%dI" % (len(words) // 4), words)
+        self.assertEqual(encoded[0], A.add_imm(31, 31, rewrite.REFILL_FRAME,
+                                               sub=True))
+        self.assertIn(A.stp_x(16, 17, 31, 8 * 16), encoded)
+        self.assertIn(A.str_x(30, 31, header["UML_AOT_REFILL_X30"]), encoded)
+        self.assertIn(A.ldp_q(0, 1, 31, header["UML_AOT_REFILL_Q0"],
+                              load=False), encoded)
+        self.assertIn(A.ldp_q(30, 31, 31, header["UML_AOT_REFILL_Q0"] + 480,
+                              load=False), encoded)
+
+
 class EntryTableTests(unittest.TestCase):
-    """The entry table is 16 bits per source word and an anchor per text page:
-    the words have entries, they are reachable from their page's anchor, a
-    page of a long function's end is a row of branches, and a table that
-    cannot be formed leaves the library to the engine."""
+    """The entry table is a record of a byte for each source word and an
+    anchor for each group of 16 words: the words have entries, they are
+    reachable from their group's anchor, a group whose entries lie too far
+    apart is a row of branches (whether the estimate saw it or the layout
+    did), and a library the rewriter refuses leaves the blob with a count."""
+
+    LOAD = 0xf9400020  # ldr x0, [x1]
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -1083,19 +1202,57 @@ class EntryTableTests(unittest.TestCase):
         return rewrite.build_unit(
             (0, "/aot-test/libaotfixture.so", str(self.path), False))
 
+    def test_a_generated_blob_passes_the_artifact_checks_of_its_table(
+            self) -> None:
+        # The native code forms the table's address itself and restarts a
+        # missed access through the table at its own word: the checks that
+        # hold a blob to both read the code the rewriter generates, in the
+        # product layout and the counting ones.
+        import release_artifact
+        for count, runs in ((False, False), (True, False), (True, True)):
+            unit = rewrite.build_unit(
+                (0, "/aot-test/libaotfixture.so", str(self.path), count,
+                 runs))
+            blob, _ = rewrite.build_blob([unit], self.layout, "native-table",
+                                         count, **RELEASE)
+            release_artifact.check_blob_layout(blob)
+
     @staticmethod
     def entries(unit: dict) -> dict[int, int]:
         at, words = unit["table_at"], unit["table_words"]
-        len16 = (2 * words + 4095) & ~4095
         data = unit["unit"]
         out = {}
         for word in range(words):
-            (entry,) = struct.unpack_from("<H", data, at + 2 * word)
+            record = at + rewrite.GROUP_RECORD * (word // 16)
+            entry = data[record + word % 16]
             if entry:
                 (anchor,) = struct.unpack_from(
-                    "<i", data, at + len16 + 4 * (word // 1024))
-                out[word] = at + len16 + anchor + 4 * entry
+                    "<i", data, record + rewrite.GROUP_WORDS)
+                out[word] = record + anchor + 4 * entry
         return out
+
+    @staticmethod
+    def follow(data: bytes, address: int, rows_from: int) -> int:
+        """The native code an entry reaches: itself, or, in the rows after
+        the table, the target of the branch it names."""
+        if address < rows_from:
+            return address
+        (value,) = struct.unpack_from("<I", data, address)
+        assert value >> 26 == 0b000101
+        delta = value & 0x3ffffff
+        delta -= (1 << 26) if delta >> 25 else 0
+        return address + 4 * delta
+
+    def long_function_before_a_short_one(self):
+        """A function whose stubs (two words for each load) end between the
+        entries of the one group that holds its last word and the start of
+        the next function."""
+        n = 142
+        words = [self.LOAD] * (n - 1) + [RET] + [NOP] * 15 + [RET]
+        functions = [(0, 4 * n), (4 * n, 4 * len(words))]
+        digests = [1] * ((4 * len(words) + 4095) // 4096)
+        library = library_of(words, functions)
+        return n, library, library.build(digests)
 
     def test_the_words_have_entries_inside_the_unit(self) -> None:
         unit = self.unit()
@@ -1103,13 +1260,13 @@ class EntryTableTests(unittest.TestCase):
         self.assertGreater(len(found), 100)
         for address in found.values():
             self.assertEqual(address % 4, 0)
-            self.assertLess(address, unit["table_at"])
-        # The table is the 16-bit words, padded to 4 KiB, and the anchors.
+            self.assertLess(address, len(unit["unit"]))
+        # A record of 20 bytes for each group of 16 words, and the rows.
         words = unit["table_words"]
         self.assertEqual(unit["table_region"],
-                         ((2 * words + 4095) & ~4095) +
-                         4 * ((words + 1023) // 1024))
-        self.assertLess(unit["table_region"], 4 * words)
+                         rewrite.GROUP_RECORD * ((words + 15) // 16) +
+                         4 * 16 * unit["stats"]["entry_rows"])
+        self.assertLess(unit["table_region"], 2 * words)
 
     def test_the_census_the_magic_and_the_header_follow(self) -> None:
         unit = self.unit()
@@ -1119,11 +1276,13 @@ class EntryTableTests(unittest.TestCase):
         self.assertEqual(census["table"], unit["table_region"])
         blob, manifest = rewrite.build_blob(
             [unit], self.layout, "entry-table-row", False, **RELEASE)
-        self.assertEqual(blob[:8], b"UMLAOT16")
+        self.assertEqual(blob[:8], b"UMLAOT19")
         self.assertEqual(struct.unpack_from("<I", blob, 8)[0],
                          rewrite.BLOB_VERSION)
         self.assertEqual(struct.unpack_from("<I", blob, 36)[0], 0)
         self.assertEqual(manifest["refused"], [])
+        self.assertEqual(manifest["libraries"][0]["entry_rows"],
+                         unit["stats"]["entry_rows"])
         # The release the blob belongs to: ID, manifest digest, system digest.
         self.assertEqual(blob[0x30:0x30 + 96].rstrip(b"\0"),
                          b"entry-table-row")
@@ -1138,64 +1297,128 @@ class EntryTableTests(unittest.TestCase):
                                manifest_sha256="ab" * 31,
                                system_sha256=RELEASE["system_sha256"])
 
-    def test_a_page_that_holds_a_long_function_s_end_is_a_row_of_branches(
+    def test_a_group_whose_entries_lie_far_apart_is_a_row_of_branches(
             self) -> None:
-        # A function of WIDE16_FUNCTION bytes and a short one behind it in
-        # the same page: the first one's out-of-line stubs lie between their
-        # entries, so the page's entries go through a row of branches.
-        n = rewrite.WIDE16_FUNCTION // 4 + 5
-        words = [NOP] * (n - 1) + [RET, NOP, RET]
-        functions = [(0, 4 * n), (4 * n, 4 * n + 8)]
-        digests = [1] * ((4 * len(words) + 4095) // 4096)
-        wide = library_of(words, functions)
-        built = wide.build(digests)
-        page = (4 * n - 4) // 4096
-        self.assertEqual(wide.wide16, (page,))
+        n, library, built = self.long_function_before_a_short_one()
+        group = (n - 1) // 16
+        self.assertEqual(library.stats.entry_rows, 1)
         unit = {"unit": built["unit"], "table_at": built["table_at"],
-                "table_words": wide.table_words}
+                "table_words": library.table_words}
         found = self.entries(unit)
         self.assertEqual(sorted(found), sorted(
-            (offset - wide.table_base) // 4
-            for offset in wide.entry_labels))
-        row_start = built["table_at"] - 4096
+            (offset - library.table_base) // 4
+            for offset in library.entry_labels))
+        table_end = built["table_at"] + rewrite.GROUP_RECORD * \
+            library.table_groups()
+        # The rows are the last 64 bytes of the unit.
+        rows_from = len(built["unit"]) - 64
         final = {}
         for word, address in found.items():
-            if address >= row_start:
-                (value,) = struct.unpack_from("<I", built["unit"], address)
-                self.assertEqual(value >> 26, 0b000101)
-                delta = value & 0x3ffffff
-                delta -= (1 << 26) if delta >> 25 else 0
-                address += 4 * delta
-            self.assertLess(address, row_start)
-            self.assertEqual(address % 4, 0)
-            final[word] = address
+            if word // 16 == group:
+                self.assertGreaterEqual(address, rows_from)
+            else:
+                self.assertLess(address, table_end)
+            target = self.follow(built["unit"], address, rows_from)
+            self.assertLess(target, built["table_at"])
+            self.assertEqual(target % 4, 0)
+            final[word] = target
         # The words are in address order, so their native code is too.
         ordered = [final[word] for word in sorted(final)]
         self.assertEqual(ordered, sorted(ordered))
-        self.assertEqual(wide.stats.census["other"], 0)
-        self.assertEqual(sum(wide.stats.census.values()), len(built["unit"]))
+        self.assertEqual(library.stats.census["other"], 0)
+        self.assertEqual(sum(library.stats.census.values()),
+                         len(built["unit"]))
+        self.assertEqual(library.stats.census["table"],
+                         built["table_region"])
+        self.assertEqual(built["table_region"], table_end - built["table_at"]
+                         + 64)
 
-    def test_a_page_whose_entries_are_too_far_apart_is_refused(self) -> None:
-        library = library_of([NOP, RET], [(0, 8)])
-        unit = bytearray(1 << 20)
-        reach = rewrite.ENTRY16_REACH
-        self.assertEqual(reach, 4 * 65535)
-        with self.assertRaises(rewrite.EntryTableRefused):
-            library.fill_entry16(unit, 0, {0x1000: 4, 0x1004: reach + 4})
-        library.fill_entry16(unit, 0, {0x1000: 4, 0x1004: reach})
+    def test_a_group_the_estimate_missed_gets_its_row_after_the_layout(
+            self) -> None:
+        _, _, estimated = self.long_function_before_a_short_one()
+        with mock.patch.object(rewrite.Library, "estimate_rows",
+                               return_value=set()):
+            _, library, found = self.long_function_before_a_short_one()
+        self.assertEqual(library.stats.entry_rows, 1)
+        # The rows follow every other word of the unit, so the unit is the
+        # one the estimate made.
+        self.assertEqual(found["unit"], estimated["unit"])
 
-    def test_a_table_too_large_for_one_add_is_refused(self) -> None:
-        # 16 MiB of 16-bit entries: 8M source words, 32 MiB of text.
-        words = 1 << 23
+    def test_the_estimate_leaves_the_slack_below_the_reach(self) -> None:
+        # A group within the slack of the reach is given a row before the
+        # layout is known; one beyond the slack is the layout's to find.
+        n, library, built = self.long_function_before_a_short_one()
+        unit = {"unit": built["unit"], "table_at": built["table_at"],
+                "table_words": library.table_words}
+        spans: dict[int, list[int]] = {}
+        for word, address in self.entries(unit).items():
+            spans.setdefault(word // 16, []).append(address)
+        widest = max((max(at) - min(at)) // 4
+                     for group, at in spans.items() if group != 8)
+        near = {group for group, at in spans.items()
+                if (max(at) - min(at)) // 4 == widest}
+        self.assertEqual(library.estimate_rows(), {8})
+        with mock.patch.object(rewrite, "ENTRY_SLACK", 0), \
+                mock.patch.object(rewrite, "ENTRY_REACH", 4 * widest):
+            self.assertEqual(library.estimate_rows(), {8})
+        with mock.patch.object(rewrite, "ENTRY_SLACK", 0), \
+                mock.patch.object(rewrite, "ENTRY_REACH", 4 * (widest - 1)):
+            self.assertEqual(library.estimate_rows(), {8} | near)
+        with mock.patch.object(rewrite, "ENTRY_SLACK", 8), \
+                mock.patch.object(rewrite, "ENTRY_REACH", 4 * (widest + 7)):
+            self.assertEqual(library.estimate_rows(), {8} | near)
+        with mock.patch.object(rewrite, "ENTRY_SLACK", 8), \
+                mock.patch.object(rewrite, "ENTRY_REACH", 4 * (widest + 8)):
+            self.assertEqual(library.estimate_rows(), {8})
+
+    def test_a_group_at_the_reach_is_a_record_and_beyond_it_a_row(
+            self) -> None:
         library = library_of([NOP, RET], [(0, 8)])
-        library.table_words = words
-        with self.assertRaises(rewrite.EntryTableRefused):
-            rewrite._entry16_jump(A.Assembler(), library, 1, 2, 3)
+        reach = rewrite.ENTRY_REACH
+        self.assertEqual(reach, 4 * 254)
+        unit = bytearray(64)
+        # Entries at the reach: a byte reaches 255 words from the anchor,
+        # which lies one word below the first entry.
+        self.assertEqual(
+            library.fill_entries(unit, 0, {0x1000: 4, 0x1004: 4 + reach}),
+            set())
+        self.assertEqual(list(unit[:2]), [1, 255])
+        self.assertEqual(struct.unpack_from("<i", unit, 16)[0], 0)
+        # One word further needs a row, and nothing is written for it.
+        unit = bytearray(64)
+        self.assertEqual(
+            library.fill_entries(unit, 0, {0x1000: 4, 0x1004: 8 + reach}),
+            {0})
+        self.assertEqual(bytes(unit), bytes(64))
+        # With a row: the anchor names the word below the row and a word's
+        # byte is its place in the group.
+        self.assertEqual(
+            library.fill_entries(unit, 0, {0x1000: 4, 0x1004: 8 + reach},
+                                 {0: 0x800}), set())
+        self.assertEqual(list(unit[:2]), [1, 2])
+        self.assertEqual(struct.unpack_from("<i", unit, 16)[0], 0x800 - 4)
+
+    def test_the_lookup_is_eleven_words_and_a_word_more_with_a_branch(
+            self) -> None:
+        for none, words in ((None, 11), ("none", 12)):
+            asm = A.Assembler()
+            asm.label("TAB")
+            asm.word(0)
+            rewrite._entry_jump(asm, 1, 2, 3, none=none)
+            asm.label("none")
+            asm.word(0)
+            code = struct.unpack("<%dI" % (len(asm.resolve()) // 4),
+                                 asm.resolve())
+            self.assertEqual(len(code) - 2, words)
+            self.assertEqual(code[-2], A.br(3))
+            self.assertIn(A.ldrb_reg(1, 2, 1), code)
+            self.assertIn(A.ldrsw_imm(3, 2, rewrite.GROUP_WORDS), code)
 
     def test_a_refused_library_leaves_the_blob_with_a_count(self) -> None:
-        with mock.patch.object(rewrite, "ENTRY16_REACH", 8):
+        refusal = rewrite.EntryTableRefused("a table that cannot be formed")
+        with mock.patch.object(rewrite.Library, "build", side_effect=refusal):
             refused = self.unit()
-        self.assertIn("span more than 256 KiB", refused["refused"])
+        self.assertIn("cannot be formed", refused["refused"])
         self.assertEqual(refused["path"], "/aot-test/libaotfixture.so")
         good = self.unit()
         good["index"] = 2
@@ -1216,8 +1439,11 @@ class EntryTableTests(unittest.TestCase):
         self.assertEqual(len(manifest["libraries"]), 2)
 
     def test_the_new_instructions_encode_as_the_assembler_does(self) -> None:
-        self.assertEqual(A.ldrh_reg(1, 2, 3), 0x78637841)
-        self.assertEqual(A.ldrsw_reg(4, 5, 6), 0xb8a678a4)
+        self.assertEqual(A.ldrb_reg(1, 2, 3), 0x38636841)
+        self.assertEqual(A.ldrsw_imm(4, 5, 16), 0xb98010a4)
+        self.assertEqual(A.ubfx(0, 1, 2, 4), 0xd3421420)
+        with self.assertRaises(A.AsmError):
+            A.ldrsw_imm(0, 1, 6)
 
 
 class CountingLayoutTests(unittest.TestCase):
@@ -1250,23 +1476,55 @@ class CountingLayoutTests(unittest.TestCase):
     def words(code: bytes) -> list[int]:
         return list(struct.unpack(f"<{len(code) // 4}I", code))
 
-    def test_every_instruction_pays_three_words_to_count(self) -> None:
+    def test_every_instruction_pays_four_words_to_count(self) -> None:
         product = self.unit(False)
         counting = self.unit(True)
         instructions = counting["stats"]["instructions"]
         self.assertGreater(instructions, 40)
         self.assertEqual(product["stats"]["instructions"], instructions)
         self.assertEqual(product["stats"]["words"].get("count", 0), 0)
-        self.assertEqual(counting["stats"]["words"]["count"], 3 * instructions)
+        self.assertEqual(counting["stats"]["words"]["count"], 4 * instructions)
         # Every counter word has a census kind, so the unit builds at all.
         self.assertEqual(product["stats"]["census"]["count"], 0)
         self.assertEqual(counting["stats"]["census"]["count"],
-                         12 * instructions)
+                         16 * instructions)
         self.assertGreater(len(counting["unit"]), len(product["unit"]))
         load = A.ldr_x(rewrite.T2, 31, rewrite.SLOT_COUNT)
         self.assertNotIn(load, self.words(product["unit"]))
         self.assertGreaterEqual(self.words(counting["unit"]).count(load),
                                 instructions)
+
+    def test_an_instruction_that_starts_again_or_steps_gives_back_its_count(
+            self) -> None:
+        # Each instruction saves the count it found. The refill thunk, which
+        # sends an instruction through its entry again, and the step exit,
+        # which leaves it to the engine to run and count, put that value
+        # back.
+        product = self.words(self.unit(False)["unit"])
+        counting = self.unit(True)
+        words = self.words(counting["unit"])
+        save = A.str_x(rewrite.T2, 31, rewrite.SLOT_SAVED)
+        back = A.ldr_x(rewrite.T2, 31, rewrite.SLOT_SAVED)
+        self.assertNotIn(save, product)
+        self.assertEqual(words.count(save),
+                         counting["stats"]["instructions"])
+        self.assertEqual(words.count(back), 1)
+        self.assertEqual(words.count(
+            A.ldr_x(rewrite.T0, 31, rewrite.SLOT_SAVED)), 1)
+        # The slot is inside the frame the counting layout allocates, which
+        # is the product's and one more pair of words.
+        self.assertEqual(rewrite.frame_bytes(False), rewrite.FRAME)
+        self.assertEqual(rewrite.frame_bytes(True), rewrite.FRAME + 16)
+        self.assertLess(rewrite.SLOT_SAVED + 8, rewrite.frame_bytes(True))
+        self.assertGreater(rewrite.SLOT_SAVED, rewrite.SLOT_LR)
+        sub = A.add_imm(31, 31, rewrite.frame_bytes(True), sub=True)
+        self.assertEqual(self.words(self.unit(True)["unit"]).count(sub), 0)
+        blob, _ = rewrite.build_blob([counting], self.layout, "counting-row",
+                                     True, **RELEASE)
+        self.assertIn(sub, self.words(blob))
+        product_blob, _ = rewrite.build_blob([self.unit(False)], self.layout,
+                                             "counting-row", False, **RELEASE)
+        self.assertNotIn(sub, self.words(product_blob))
 
     def test_the_entry_zeroes_and_reports_the_count(self) -> None:
         for count in (False, True):
@@ -1286,12 +1544,427 @@ class CountingLayoutTests(unittest.TestCase):
                   "unit" / "arm64" /
                   "arm64_aot_differential_tests.cpp").read_text()
         match = re.search(
-            r"constexpr std::uint64_t entry_bound = 4096 \+ (\d+) \+ (\d+);",
-            source)
+            r"entry_bound\(\) noexcept\s*\{\s*return host_entry_budget\(\) "
+            r"\+ (\d+) \+ (\d+);", source)
         self.assertIsNotNone(match)
         self.assertEqual(int(match.group(1)), rewrite.RUN_LIMIT)
         # The charge point's own word and the entry's last instruction.
         self.assertGreaterEqual(int(match.group(2)), 2)
+        # The test's budget is the executor's.
+        budget = re.search(r"constexpr std::uint64_t entry_budget = (\d+);",
+                           source)
+        executor = (pathlib.Path(__file__).resolve().parents[3] / "darwin" /
+                    "cpu" / "arm64" / "gadgets" / "executor.cpp").read_text()
+        engine = re.search(
+            r"constexpr std::uint64_t aot_entry_budget = (\d+);", executor)
+        self.assertIsNotNone(budget)
+        self.assertIsNotNone(engine)
+        self.assertEqual(int(budget.group(1)), int(engine.group(1)))
+        # The JIT host's is its chain limit.
+        jit_budget = re.search(
+            r"constexpr std::uint64_t jit_entry_budget = (\d+);", source)
+        contract = (pathlib.Path(__file__).resolve().parents[3] / "darwin" /
+                    "cpu" / "arm64" / "jit" /
+                    "jit_runtime_contract.hpp").read_text()
+        chain = re.search(
+            r"maximum_chain_instructions = (\d+);", contract)
+        self.assertIsNotNone(jit_budget)
+        self.assertIsNotNone(chain)
+        self.assertEqual(int(jit_budget.group(1)), int(chain.group(1)))
+        # The JIT host's step is one translated block, at most the contract's.
+        step_block = re.search(
+            r"constexpr std::uint64_t jit_step_block = (\d+);", source)
+        block = re.search(
+            r"maximum_block_instructions = (\d+);", contract)
+        self.assertIsNotNone(step_block)
+        self.assertIsNotNone(block)
+        self.assertEqual(int(step_block.group(1)), int(block.group(1)))
+        # The shared entry loop charges each entry the unpaid run the rewriter
+        # allows.
+        loop = (pathlib.Path(__file__).resolve().parents[3] / "darwin" /
+                "cpu" / "arm64" / "aot" / "aot_entry_loop.hpp").read_text()
+        unpaid = re.search(
+            r"constexpr std::uint64_t aot_unpaid_run = (\d+);", loop)
+        self.assertIsNotNone(unpaid)
+        self.assertEqual(int(unpaid.group(1)), rewrite.RUN_LIMIT)
+
+
+class CrossRowTests(unittest.TestCase):
+    """The fixture's rows of loads and stores that the differential starts
+    over a page boundary."""
+
+    def test_the_tests_constants_are_the_fixtures(self) -> None:
+        source = (pathlib.Path(__file__).resolve().parents[3] / "tests" /
+                  "unit" / "arm64" /
+                  "arm64_aot_differential_tests.cpp").read_text()
+        at = re.search(r"constexpr std::uint64_t cross_at = (0x[0-9a-f]+), "
+                       r"cross_step = (\d+);", source)
+        count = re.search(r"constexpr std::size_t cross_row_count = (\d+);",
+                          source)
+        self.assertIsNotNone(at)
+        self.assertIsNotNone(count)
+        self.assertEqual(int(at.group(1), 16), fixture.CROSS_AT)
+        self.assertEqual(int(at.group(2)), fixture.CROSS_STEP)
+        self.assertEqual(int(count.group(1)), len(fixture.cross_rows()))
+
+    def test_every_row_is_inlined_and_probed(self) -> None:
+        elf = elf64.Elf(fixture.build())
+        library = rewrite.Library(
+            0, "/aot-test/libaotfixture.so", elf,
+            a64decode.Decoder(a64decode.DEFAULT_TABLE),
+            rewrite.read_layout(rewrite.LAYOUT_HEADER))
+        library.build([1] * ((library.table_end - library.table_base) // 4096))
+        causes = dict(library.step_list)
+        for index, (name, _) in enumerate(fixture.cross_rows()):
+            base = fixture.CROSS_AT + index * fixture.CROSS_STEP
+            self.assertIsNone(causes.get(base), name)
+            self.assertIsNone(causes.get(base + 4), name)
+
+
+class SeriesRowTests(unittest.TestCase):
+    """The fixture's run of instructions the engine runs, which the
+    differential starts to see a series of entries cut off at its cap."""
+
+    def test_the_tests_constants_are_the_fixtures(self) -> None:
+        root = pathlib.Path(__file__).resolve().parents[3]
+        source = (root / "tests" / "unit" / "arm64" /
+                  "arm64_aot_differential_tests.cpp").read_text()
+        at = re.search(r"constexpr std::uint64_t series_at = (0x[0-9a-f]+);",
+                       source)
+        count = re.search(r"constexpr std::size_t series_steps = (\d+);",
+                          source)
+        self.assertIsNotNone(at)
+        self.assertIsNotNone(count)
+        self.assertEqual(int(at.group(1), 16), fixture.SERIES_AT)
+        self.assertEqual(int(count.group(1)), fixture.SERIES_STEPS)
+        loop = (root / "darwin" / "cpu" / "arm64" / "aot" /
+                "aot_entry_loop.hpp").read_text()
+        cap = re.search(r"series_entries = (\d+);", loop)
+        self.assertIsNotNone(cap)
+        # More steps than the cap, or the row would not reach it.
+        self.assertGreater(fixture.SERIES_STEPS, int(cap.group(1)))
+
+    def test_every_load_is_left_to_the_engine(self) -> None:
+        elf = elf64.Elf(fixture.build())
+        library = rewrite.Library(
+            0, "/aot-test/libaotfixture.so", elf,
+            a64decode.Decoder(a64decode.DEFAULT_TABLE),
+            rewrite.read_layout(rewrite.LAYOUT_HEADER))
+        library.build([1] * ((library.table_end - library.table_base) // 4096))
+        causes = dict(library.step_list)
+        for index in range(fixture.SERIES_STEPS):
+            self.assertIsNotNone(causes.get(fixture.SERIES_AT + 4 * index),
+                                 index)
+        self.assertIsNone(causes.get(fixture.SERIES_AT +
+                                     4 * fixture.SERIES_STEPS))
+
+
+class BoundaryFunctionTests(unittest.TestCase):
+    """The fixture's system call and FPCR functions, which the JIT host's rows
+    start (arm64_aot_differential_tests.cpp, the svc_at and fpcr_at
+    constants)."""
+
+    def test_the_tests_constants_are_the_fixtures(self) -> None:
+        source = (pathlib.Path(__file__).resolve().parents[3] / "tests" /
+                  "unit" / "arm64" /
+                  "arm64_aot_differential_tests.cpp").read_text()
+        svc = re.search(r"constexpr std::uint64_t svc_at = (0x[0-9a-f]+), "
+                        r"fpcr_at = (0x[0-9a-f]+);", source)
+        self.assertIsNotNone(svc)
+        self.assertEqual(int(svc.group(1), 16), fixture.SVC_STEP_AT)
+        self.assertEqual(int(svc.group(2), 16), fixture.FPCR_AT)
+
+    def test_the_words_are_what_they_say(self) -> None:
+        code = fixture.boundary_code()
+        self.assertEqual(code[fixture.SVC_STEP_AT + 4], 0xd4000001)
+        # msr fpcr, x1 and fadd d0, d0, d1.
+        self.assertEqual(code[fixture.FPCR_AT], 0xd51b4401)
+        self.assertEqual(code[fixture.FPCR_AT + 4], 0x1e612800)
+
+
+def _differential_source() -> str:
+    return (pathlib.Path(__file__).resolve().parents[3] / "tests" / "unit" /
+            "arm64" / "arm64_aot_differential_tests.cpp").read_text()
+
+
+def _differential_constants(pattern: str) -> tuple[int, ...]:
+    found = re.search(pattern, _differential_source())
+    assert found is not None, pattern
+    return tuple(int(group, 16) for group in found.groups())
+
+
+def _stay_apart(spans) -> bool:
+    spans = sorted(spans)
+    return all(start + length <= following
+               for (start, length), (following, _) in zip(spans, spans[1:]))
+
+
+class StepFailFunctionTests(unittest.TestCase):
+    """The fixture's step that cannot be built, which the JIT host's row
+    starts (arm64_aot_differential_tests.cpp, stepfail_at)."""
+
+    def test_the_tests_constant_is_the_fixtures(self) -> None:
+        self.assertEqual(_differential_constants(
+            r"constexpr std::uint64_t stepfail_at = (0x[0-9a-f]+);"),
+            (fixture.STEPFAIL_AT,))
+
+    def test_the_step_is_a_whole_block(self) -> None:
+        code = fixture.stepfail_code()
+        self.assertEqual(code[fixture.STEPFAIL_AT], fixture.ADD_X0_X0_1)
+        loads = [code[fixture.STEPFAIL_AT + 4 * (1 + index)]
+                 for index in range(fixture.STEPFAIL_LOADS)]
+        self.assertEqual(len(set(loads)), 1)
+        self.assertEqual(code[fixture.STEPFAIL_AT +
+                              4 * (1 + fixture.STEPFAIL_LOADS)], fixture.RET)
+        # The addition and the loads fill the 64 words of a block.
+        self.assertEqual(1 + fixture.STEPFAIL_LOADS, 63)
+
+    def test_the_function_stays_apart(self) -> None:
+        self.assertTrue(_stay_apart(fixture.stepfail_functions() +
+                                    fixture.boundary_functions()))
+
+
+class UnfusedExclusiveFunctionTests(unittest.TestCase):
+    """The fixture's exclusive pair the JIT does not fuse and the plain store
+    that breaks it (the excl_unfused and excl_store constants)."""
+
+    def test_the_tests_constants_are_the_fixtures(self) -> None:
+        self.assertEqual(_differential_constants(
+            r"constexpr std::uint64_t excl_unfused = (0x[0-9a-f]+), "
+            r"excl_store = (0x[0-9a-f]+);"),
+            (fixture.EXCL_UNFUSED, fixture.EXCL_STORE))
+
+    def test_the_pair_is_unfused(self) -> None:
+        code = fixture.EXCL_CODE
+        # ldxr w3, [x2]; csel w5, w3, w3, eq; stxr w4, w5, [x2]; and the
+        # plain store the writer runs.
+        self.assertEqual(code[fixture.EXCL_UNFUSED], 0x885f7c43)
+        self.assertEqual(code[fixture.EXCL_UNFUSED + 4], 0x1a830065)
+        self.assertEqual(code[fixture.EXCL_UNFUSED + 8], 0x88047c45)
+        self.assertEqual(code[fixture.EXCL_STORE], 0xf9000041)
+
+    def test_the_functions_stay_apart(self) -> None:
+        self.assertTrue(_stay_apart(fixture.EXCL_FUNCTIONS +
+                                    fixture.boundary_functions()))
+
+
+class LinkedStepFunctionTests(unittest.TestCase):
+    """The fixture's step that ends in a direct branch to a block the JIT may
+    have linked it to (the link_at and link_next constants)."""
+
+    def test_the_tests_constants_are_the_fixtures(self) -> None:
+        self.assertEqual(_differential_constants(
+            r"constexpr std::uint64_t link_at = (0x[0-9a-f]+), "
+            r"link_next = (0x[0-9a-f]+);"),
+            (fixture.LINK_AT, fixture.LINK_NEXT))
+
+    def test_the_branch_names_the_next_function(self) -> None:
+        code = fixture.LINK_CODE
+        self.assertEqual(code[fixture.LINK_AT], fixture.ADD_X0_X0_1)
+        self.assertEqual(code[fixture.LINK_AT + 8],
+                         fixture.b(fixture.LINK_AT + 8, fixture.LINK_NEXT))
+        self.assertEqual(code[fixture.LINK_NEXT + 8], fixture.RET)
+
+    def test_the_functions_stay_apart(self) -> None:
+        self.assertTrue(_stay_apart(fixture.LINK_FUNCTIONS +
+                                    fixture.boundary_functions()))
+
+
+class LateStepFunctionTests(unittest.TestCase):
+    """The fixture's counted loop that ends at a load the engine runs, and the
+    63 instructions after it: with the load, the longest block the JIT builds
+    (the late_at constant)."""
+
+    def test_the_tests_constant_is_the_fixtures(self) -> None:
+        self.assertEqual(_differential_constants(
+            r"constexpr std::uint64_t late_at = (0x[0-9a-f]+);"),
+            (fixture.LATE_AT,))
+
+    def test_the_loop_counts_down_and_reaches_the_load(self) -> None:
+        code = fixture.LATE_CODE
+        self.assertEqual(code[fixture.LATE_AT], 0xd1000400)
+        # cbz x0 to the load, then the branch back to the loop's start.
+        self.assertEqual(code[fixture.LATE_AT + 4], 0xb4000060)
+        self.assertEqual(code[fixture.LATE_AT + 8],
+                         fixture.b(fixture.LATE_AT + 8, fixture.LATE_AT))
+        self.assertEqual(fixture.LATE_LOAD, fixture.LATE_AT + 16)
+
+    def test_the_block_at_the_load_is_as_long_as_a_block_can_be(self) -> None:
+        code = fixture.LATE_CODE
+        adds = [code[fixture.LATE_AFTER + 4 * index]
+                for index in range(fixture.LATE_ADDS)]
+        self.assertEqual(set(adds), {0x91000421})
+        self.assertEqual(code[fixture.LATE_AFTER + 4 * fixture.LATE_ADDS],
+                         fixture.RET)
+        # The load, the nop and 62 of the additions are the 64 instructions of
+        # a block.
+        self.assertEqual(code[fixture.LATE_LOAD + 4], fixture.NOP)
+        self.assertEqual(2 + (fixture.LATE_ADDS - 1), 64)
+
+    def test_the_function_stays_apart(self) -> None:
+        self.assertTrue(_stay_apart(fixture.LATE_FUNCTIONS +
+                                    fixture.boundary_functions() +
+                                    fixture.LINK_FUNCTIONS +
+                                    fixture.EXCL_FUNCTIONS +
+                                    fixture.stepfail_functions()))
+
+
+def _stp(rt, rt2, rn, offset):
+    return 0xa9000000 | (((offset // 8) & 0x7f) << 15) | (rt2 << 10) | \
+        (rn << 5) | rt
+
+
+def _ldp(rt, rt2, rn, offset):
+    return _stp(rt, rt2, rn, offset) | (1 << 22)
+
+
+def _str_x(rt, rn, offset):
+    return 0xf9000000 | ((offset // 8) << 10) | (rn << 5) | rt
+
+
+def _ldr_x(rt, rn, offset):
+    return _str_x(rt, rn, offset) | (1 << 22)
+
+
+def _ldur_x(rt, rn, offset):
+    return 0xf8400000 | ((offset & 0x1ff) << 12) | (rn << 5) | rt
+
+
+class RunPlanTests(unittest.TestCase):
+    """Consecutive accesses off one base that one probe could serve."""
+
+    @staticmethod
+    def plan(words: list[int]) -> "rewrite.Library":
+        return library_of(words, [(0, 4 * len(words))], count_runs=True)
+
+    def test_stores_off_one_base_form_a_run(self) -> None:
+        library = self.plan([_stp(19, 20, 31, 16), _stp(21, 22, 31, 32),
+                             _str_x(30, 31, 48), RET])
+        run = library.runs[0x1000]
+        self.assertEqual(run.members, [0x1000, 0x1004, 0x1008])
+        self.assertEqual((run.base, run.load, run.lo, run.span),
+                         (31, False, 16, 48 + 8 - 16))
+        self.assertEqual(library.run_follower, {0x1004: 0x1000,
+                                                0x1008: 0x1000})
+        self.assertEqual((library.stats.runs, library.stats.run_members),
+                         (1, 3))
+
+    def test_a_load_and_a_store_never_share_a_run(self) -> None:
+        library = self.plan([_stp(19, 20, 31, 16), _ldp(21, 22, 31, 32),
+                             _str_x(30, 31, 48)])
+        self.assertEqual(library.runs, {})
+
+    def test_another_base_ends_the_run(self) -> None:
+        library = self.plan([_ldr_x(2, 1, 0), _ldr_x(3, 1, 8),
+                             _ldr_x(4, 5, 0), _ldr_x(6, 5, 8)])
+        self.assertEqual(sorted(library.runs), [0x1000, 0x1008])
+
+    def test_a_load_of_the_base_ends_the_run_before_it(self) -> None:
+        library = self.plan([_ldr_x(2, 1, 0), _ldr_x(1, 1, 8),
+                             _ldr_x(3, 1, 16), _ldr_x(4, 1, 24)])
+        # The load of x1 is not a member; the run that follows it starts at
+        # the next instruction.
+        self.assertEqual(sorted(library.runs), [0x1008])
+        self.assertEqual(library.runs[0x1008].members, [0x1008, 0x100c])
+
+    def test_a_branch_target_starts_a_run(self) -> None:
+        # b 0x1008, after three loads off x1
+        branch = 0x14000000 | ((-1) & 0x3ffffff)
+        library = self.plan([_ldr_x(2, 1, 0), _ldr_x(3, 1, 8),
+                             _ldr_x(4, 1, 16), branch])
+        self.assertIn(0x1008, library.branch_targets)
+        self.assertEqual(library.runs[0x1000].members, [0x1000, 0x1004])
+        self.assertNotIn(0x1008, library.runs)
+
+    def test_a_run_is_at_most_the_span_limit(self) -> None:
+        # ldp q0, q1, [x9, #32 * i]: seven of them end at byte 224, an
+        # eighth at 256.
+        words = [0xad400000 | ((2 * i) << 15) | (1 << 10) | (9 << 5)
+                 for i in range(9)]
+        library = self.plan(words)
+        for run in library.runs.values():
+            self.assertLessEqual(run.span, rewrite.RUN_SPAN_LIMIT)
+        self.assertEqual(len(library.runs[0x1000].members), 7)
+        self.assertEqual(library.runs[0x1000].span, 224)
+        self.assertEqual(sorted(library.runs), [0x1000, 0x101c])
+
+    def test_a_charge_point_starts_a_run(self) -> None:
+        # More than RUN_LIMIT instructions in a row: the planner puts a
+        # charge point inside them, and nothing enters a run at one.
+        library = self.plan([_ldr_x(i % 8, 9, 8 * i) for i in range(40)])
+        interior = [offset for run in library.runs.values()
+                    for offset in run.members[1:]]
+        self.assertTrue(library.charge)
+        self.assertFalse(set(interior) & set(library.charge))
+
+    def test_a_pair_needs_its_offset_a_multiple_of_its_element(self) -> None:
+        library = self.plan([_ldur_x(2, 0, 1), _ldp(3, 4, 0, 8)])
+        self.assertEqual(library.runs, {})
+        library = self.plan([_ldur_x(2, 0, 8), _ldp(3, 4, 0, 24)])
+        self.assertEqual(list(library.runs), [0x1000])
+
+    def test_nothing_after_the_first_starts_a_page(self) -> None:
+        library = self.plan([NOP] * 1023 + [_ldr_x(2, 1, 0),
+                                            _ldr_x(3, 1, 8)])
+        self.assertEqual(library.runs, {})
+        library = self.plan([NOP] * 1022 + [_ldr_x(2, 1, 0),
+                                            _ldr_x(3, 1, 8)])
+        self.assertEqual(list(library.runs), [0x1000 + 4 * 1022])
+
+    def test_the_product_layout_plans_nothing(self) -> None:
+        library = library_of([_stp(19, 20, 31, 16), _stp(21, 22, 31, 32), RET],
+                             [(0, 12)])
+        self.assertEqual((library.runs, library.stats.runs), ({}, 0))
+
+    def test_the_counting_layout_counts_a_run(self) -> None:
+        library = library_of(
+            [_stp(19, 20, 31, 16), _stp(21, 22, 31, 32), RET],
+            [(0, 12)], count_retired=True, count_runs=True)
+        plain = library_of(
+            [_stp(19, 20, 31, 16), _stp(21, 22, 31, 32), RET],
+            [(0, 12)], count_retired=True)
+        counting = unit_words(library)
+        self.assertGreater(len(counting), len(unit_words(plain)))
+        # Each member counts itself where the retired count counts the
+        # instruction: the first with the run, the second on its own.
+        member = A.movz(rewrite.T0, 1, 3)
+        self.assertEqual(counting.count(member), 2)
+        self.assertNotIn(member, unit_words(plain))
+
+
+class CountTagsTests(unittest.TestCase):
+    """The diagnostics layout that counts tagged addresses."""
+
+    @staticmethod
+    def unit(words: list[int], **tuning) -> list[int]:
+        return unit_words(library_of(words, [(0, 4 * len(words))], **tuning))
+
+    def test_an_access_off_a_register_counts_its_tag(self) -> None:
+        words = [_ldr_x(2, 1, 0), _ldr_x(3, 1, 8), RET]
+        plain = self.unit(words, count_retired=True)
+        tagged = self.unit(words, count_retired=True, count_tags=True)
+        # The first access is off x1 itself, the second off the sum in T0.
+        for register in (1, rewrite.T0):
+            shift = A.lsr_imm(rewrite.T1, register, 56)
+            self.assertNotIn(shift, plain)
+            self.assertEqual(tagged.count(shift), 1)
+        # Fourteen words to count each of the two accesses.
+        self.assertEqual(len(tagged) - len(plain), 28)
+        # The first access of an entry has no previous one to differ from:
+        # a branch on whether there was one, and the bit that says so.
+        self.assertEqual(tagged.count(A.orr_bit(rewrite.T2, rewrite.T2, 31)),
+                         2)
+
+    def test_a_stack_access_has_no_tag_to_count(self) -> None:
+        words = [_ldr_x(2, 31, 8), RET]
+        plain = self.unit(words, count_retired=True)
+        tagged = self.unit(words, count_retired=True, count_tags=True)
+        self.assertEqual(len(tagged), len(plain))
+
+    def test_the_product_layout_is_the_same_without_the_flag(self) -> None:
+        words = [_ldr_x(2, 1, 8), _ldr_x(3, 1, 16), RET]
+        self.assertEqual(self.unit(words),
+                         self.unit(words, count_tags=False))
 
 
 class SameFileTwiceTests(unittest.TestCase):
@@ -1485,9 +2158,8 @@ class CensusTests(unittest.TestCase):
         self.assertEqual(census["mem.access"], 2 * 4)
         self.assertEqual(census["stub.mm"], 2 * 2 * 4)
         self.assertEqual(census["insn"], 4)
-        # One text page of entries (its 16-bit words padded to 4 KiB) and
-        # the page's anchor.
-        self.assertEqual(census["table"], 4096 + 4)
+        # One text page of entries: 64 groups of a record of 20 bytes.
+        self.assertEqual(census["table"], 64 * rewrite.GROUP_RECORD)
 
     def test_only_the_refill_routines_a_site_enters_exist(self) -> None:
         census, _ = self.census()

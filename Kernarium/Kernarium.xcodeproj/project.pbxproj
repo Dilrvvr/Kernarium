@@ -11,8 +11,6 @@
 		A10000000000000000000006 /* MesaGallium.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = A10000000000000000000013 /* MesaGallium.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		A10000000000000000000007 /* KRuntime_6_18_4K.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = A10000000000000000000014 /* KRuntime_6_18_4K.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		A10000000000000000000008 /* KRuntime_Android_6_18_4K.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = A10000000000000000000015 /* KRuntime_Android_6_18_4K.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
-		A10000000000000000000009 /* GPTFDisk.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = A10000000000000000000016 /* GPTFDisk.xcframework */; };
-		A1000000000000000000000A /* LibZstd.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = A10000000000000000000017 /* LibZstd.xcframework */; };
 		A1000000000000000000000E /* HostBattery.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001A /* HostBattery.xcframework */; };
 		A1000000000000000000000F /* HostVideoEncoder.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001B /* HostVideoEncoder.xcframework */; };
 		B20000000000000000000001 /* GhosttyTerminal in Frameworks */ = {isa = PBXBuildFile; productRef = B20000000000000000000003 /* GhosttyTerminal */; };
@@ -62,8 +60,6 @@
 		A10000000000000000000013 /* MesaGallium.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = MesaGallium.xcframework; path = "../.build/kernarium-xcframeworks/MesaGallium.xcframework"; sourceTree = SOURCE_ROOT; };
 		A10000000000000000000014 /* KRuntime_6_18_4K.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = KRuntime_6_18_4K.xcframework; path = "../.build/kernarium-xcframeworks/KRuntime_6_18_4K.xcframework"; sourceTree = SOURCE_ROOT; };
 		A10000000000000000000015 /* KRuntime_Android_6_18_4K.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = KRuntime_Android_6_18_4K.xcframework; path = "../.build/kernarium-xcframeworks/KRuntime_Android_6_18_4K.xcframework"; sourceTree = SOURCE_ROOT; };
-		A10000000000000000000016 /* GPTFDisk.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = GPTFDisk.xcframework; path = "../.build/kernarium-xcframeworks/GPTFDisk.xcframework"; sourceTree = SOURCE_ROOT; };
-		A10000000000000000000017 /* LibZstd.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = LibZstd.xcframework; path = "../.build/kernarium-xcframeworks/LibZstd.xcframework"; sourceTree = SOURCE_ROOT; };
 		A10000000000000000000019 /* KosmicKrisp.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = KosmicKrisp.xcframework; path = "../.build/kernarium-xcframeworks/KosmicKrisp.xcframework"; sourceTree = SOURCE_ROOT; };
 		A1000000000000000000001A /* HostBattery.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = HostBattery.xcframework; path = "../.build/kernarium-xcframeworks/HostBattery.xcframework"; sourceTree = SOURCE_ROOT; };
 		A1000000000000000000001B /* HostVideoEncoder.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = HostVideoEncoder.xcframework; path = "../.build/kernarium-xcframeworks/HostVideoEncoder.xcframework"; sourceTree = SOURCE_ROOT; };
@@ -104,8 +100,6 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A10000000000000000000009 /* GPTFDisk.xcframework in Frameworks */,
-				A1000000000000000000000A /* LibZstd.xcframework in Frameworks */,
 				B20000000000000000000001 /* GhosttyTerminal in Frameworks */,
 				B20000000000000000000011 /* GuestHostCore in Frameworks */,
 			);
@@ -166,8 +160,6 @@
 		A10000000000000000000030 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
-				A10000000000000000000016 /* GPTFDisk.xcframework */,
-				A10000000000000000000017 /* LibZstd.xcframework */,
 				A10000000000000000000014 /* KRuntime_6_18_4K.xcframework */,
 				A10000000000000000000015 /* KRuntime_Android_6_18_4K.xcframework */,
 				A10000000000000000000012 /* MesaEGL.xcframework */,

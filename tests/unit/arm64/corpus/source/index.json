@@ -217,6 +217,14 @@
       "script": "tools/arm64-tests/control-target-corpus.py",
       "sha256": "e435a94c8d535dae9f5875d3280a8c62f0da89bb0db2e644d843e5a43b14c978"
     },
+    "exclusive_lifetime": {
+      "abandoned_cases": 2,
+      "call_cases": 2,
+      "cases": 6,
+      "chain_cases": 2,
+      "script": "tools/arm64-tests/exclusive-lifetime-corpus.py",
+      "sha256": "14111344e932c9b72343d380dff619740e240903cd9103fef05d1f7530b1a7e7"
+    },
     "exclusive_mismatch": {
       "cases": 8,
       "match_cases": 4,
@@ -272,6 +280,12 @@
       "file": "tests/unit/arm64/corpus/forced-cases.tsv",
       "sha256": "218c08a25f6fa3001f64a275e84eb5583c263a83747aa7f96fdd43ba7b2a78ef"
     },
+    "indirect_polymorphic": {
+      "cases": 6,
+      "script": "tools/arm64-tests/indirect-polymorphic-corpus.py",
+      "sha256": "85651e0011874df141194e312855e9fb5e6bc3ee9e3a17d672bd6341e0dfe4c4",
+      "top_byte_ignore_cases": 3
+    },
     "invalid_encoding": {
       "classifier": {
         "file": "tools/arm64-tests/invalid_encoding.py",
@@ -301,6 +315,12 @@
       "removed_cases": 78,
       "script": "tools/arm64-tests/lse2-alignment-corpus.py",
       "sha256": "6e18fe890e0c5a36b06fe731f7db78d53e6ae114cdb011bee87ce9e0228bc631"
+    },
+    "ordered_inline": {
+      "cases": 79,
+      "fault_cases": 32,
+      "script": "tools/arm64-tests/ordered-inline-corpus.py",
+      "sha256": "482e1acd1c35cbe9f519144abb59fc96237883cc6d1095aaef1d6f71e9a73e5d"
     },
     "producer_commit": "121d0e3191264927d6d480915d86db74cc8f1eed",
     "retired_16k": {
@@ -784,7 +804,10 @@
     "arm64-tbi-memory.jsonl",
     "arm64-tbi-equivalence.jsonl",
     "arm64-control-target.jsonl",
-    "arm64-exclusive-mismatch.jsonl"
+    "arm64-exclusive-mismatch.jsonl",
+    "arm64-exclusive-lifetime.jsonl",
+    "arm64-ordered-inline.jsonl",
+    "arm64-indirect-polymorphic.jsonl"
   ],
   "records": [
     {
@@ -4518,6 +4541,18 @@
     {
       "name": "arm64-exclusive-mismatch/4k",
       "file": "arm64-exclusive-mismatch.jsonl"
+    },
+    {
+      "name": "arm64-exclusive-lifetime/4k",
+      "file": "arm64-exclusive-lifetime.jsonl"
+    },
+    {
+      "name": "arm64-ordered-inline/4k",
+      "file": "arm64-ordered-inline.jsonl"
+    },
+    {
+      "name": "arm64-indirect-polymorphic/4k",
+      "file": "arm64-indirect-polymorphic.jsonl"
     }
   ]
 }

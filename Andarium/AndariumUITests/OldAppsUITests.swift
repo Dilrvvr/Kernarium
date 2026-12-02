@@ -75,7 +75,7 @@ final class OldAppsUITests: XCTestCase {
         flip(pixel, in: app)
         let ask = app.alerts["Turn on for \(quoted("Pixel Knights"))?"]
         XCTAssertTrue(ask.waitForExistence(timeout: 20), "turning on asked nothing")
-        XCTAssertTrue(ask.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "You can turn it off again here.")).firstMatch.exists)
+        XCTAssertTrue(ask.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "You can turn it off here.")).firstMatch.exists)
         XCTAssertFalse(ask.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "will close now")).firstMatch.exists)
         ask.buttons["Cancel"].tap()
         XCTAssertTrue(ask.waitForNonExistence(timeout: 10))

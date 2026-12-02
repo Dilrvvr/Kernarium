@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace uml::runtime {
 
@@ -35,13 +36,22 @@ inline constexpr unsigned maximum_guest_cpu_count = 64;
 [[nodiscard]] bool set_translation_cache_budget(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept;
 
+/* Whether this build carries the ahead-of-time component at all
+ * (cpu/engine_factory.hpp). */
+[[nodiscard]] bool aot_in_build() noexcept;
+
+/* Whether the cache budget a JIT run would set funds the tables of
+ * ahead-of-time code too (cpu/engine_factory.hpp). */
+[[nodiscard]] bool translation_cache_funds_aot(std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept;
+
 /* A launch's word on ahead-of-time code (--aot=) and the release the launch
  * boots (null for a guest that is not an Android release), before the run's
  * first executor: false when it cannot be kept (cpu/engine_factory.hpp). */
 using AotSelection = ::uml::cpu::AotSelection;
 using AotRelease = ::uml::cpu::AotRelease;
 [[nodiscard]] bool select_aot(AotSelection selection,
-	const AotRelease *release) noexcept;
+	const AotRelease *release, std::string_view forced_off = {}) noexcept;
 /* The end of a session of the process: its guest was released after a clean
  * power-off, so the next run's select_aot chooses afresh. */
 void end_aot_session() noexcept;
@@ -103,6 +113,13 @@ using JitMemoryStatus = ::uml::cpu::JitMemoryStatus;
 [[nodiscard]] JitMemoryStatus prepare_jit_memory(
 	std::size_t guest_memory_bytes, unsigned executors,
 	std::size_t per_executor_bytes) noexcept;
+
+/* Whether prepare_jit_memory with the same arguments would answer ready
+ * without asking a debugger: the executable memory the process prepared holds
+ * what that budget needs, and the budget is the one published or none is. It
+ * reads and changes nothing, so any thread may ask it at any time. */
+[[nodiscard]] bool jit_memory_prepared_for(std::size_t guest_memory_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept;
 
 /* Whether a debugger is attached to the process, and tells it to detach, for a
  * process that will not use JIT. */

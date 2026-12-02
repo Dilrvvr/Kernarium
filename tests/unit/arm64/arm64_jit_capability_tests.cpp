@@ -153,6 +153,47 @@ void stateful_system_instructions_are_translation_feature_gated()
 			require_absent(access | transfer, ArmFeature::fp8);
 }
 
+/* LDAPR needs FEAT_LRCPC on the host, and STLUR, LDAPUR and its sign-extending
+ * forms need FEAT_LRCPC2; without it each is UNDEFINED, retires nothing and
+ * exits illegal. STLR and LDAR need neither. */
+void ordered_accesses_need_their_host_feature()
+{
+	using uml::cpu::ArmFeature;
+
+	const auto compile = [](ArmFeature missing, std::uint32_t instruction) {
+		auto host = uml::cpu::host_capabilities();
+		host.supported.set(static_cast<std::size_t>(missing), false);
+		const uml::cpu::HostCapabilitiesScope scope{host};
+		const std::array guest{instruction};
+		return uml::cpu::arm64::jit::testing::compile_block(
+			feature_gate_pc, guest);
+	};
+	const auto rebased = [](std::uint32_t form, unsigned base) {
+		return (form & ~(31U << 5)) | base << 5;
+	};
+	for (const unsigned base : {5U, 31U}) {
+		const auto ldapr = rebased(0x38bf'c0c4U, base); // ldaprb w4, [x6]
+		require(compile(ArmFeature::lrcpc, ldapr).guest_illegal);
+		require(!compile(ArmFeature::lrcpc2, ldapr).guest_illegal);
+		for (const auto form :
+		     {0xd900'00c2U,    // stlur x2, [x6]
+		      0xd940'00c4U,    // ldapur x4, [x6]
+		      0x9980'00c4U,    // ldapursw x4, [x6]
+		      0x1980'00c4U,    // ldapursb x4, [x6]
+		      0x59c0'00c4U}) { // ldapursh w4, [x6]
+			const auto word = rebased(form, base);
+			require(compile(ArmFeature::lrcpc2, word).guest_illegal);
+			require(!compile(ArmFeature::lrcpc, word).guest_illegal);
+		}
+		for (const auto form : {0xc89f'fcc2U, 0xc8df'fcc4U}) { // stlr, ldar
+			for (const auto missing :
+			     {ArmFeature::lrcpc, ArmFeature::lrcpc2})
+				require(!compile(missing, rebased(form, base))
+						 .guest_illegal);
+		}
+	}
+}
+
 void linked_blocks_use_persistent_internal_entry()
 {
 	constexpr std::uint64_t pc = 0x4fb0'0000;
@@ -357,6 +398,7 @@ int main()
 	tracked_translation_has_no_successor_branch();
 	pointer_authentication_compiles_as_absent();
 	stateful_system_instructions_are_translation_feature_gated();
+	ordered_accesses_need_their_host_feature();
 	require(uml::cpu::arm64::jit::testing::
 		invalid_emitter_metadata_is_rejected_for_testing());
 	return 0;

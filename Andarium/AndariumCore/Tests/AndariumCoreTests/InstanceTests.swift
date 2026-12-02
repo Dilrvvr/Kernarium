@@ -231,12 +231,16 @@ struct DecisionVectorTests {
 struct InstanceFileTests {
     private func started() throws -> (InstanceFiles, URL, ReleaseIdentity) {
         let root = try temporaryDirectory()
+        // The caller removes the directory once it has it.
+        var handedOver = false
+        defer { if !handedOver { try? FileManager.default.removeItem(at: root) } }
         let files = InstanceFiles(directory: root.appendingPathComponent("Guest"))
         let first = release("rel-a", build: 100, sha: String(repeating: "a", count: 64))
         let decision = try files.decide(for: first)
         #expect(decision.action == .create)
         try files.apply(decision, release: first)
         try Data("android data".utf8).write(to: files.data)
+        handedOver = true
         return (files, root, first)
     }
 
@@ -433,14 +437,21 @@ struct InstanceFileTests {
     /// real installation's values belong in a test.
     private static let identityContent = Data(
         #"{"ethernet_mac": "02:aa:bb:cc:dd:ee", "schema": 1, "serialno": "0123456789abcdef"}"#.utf8)
+    /// And the Bluetooth values it keeps in the file beside that one.
+    private static let bluetoothContent = Data(
+        (#"{"bluetooth_address": "0a:51:62:73:84:95", "bluetooth_salt": ""#
+            + String(repeating: "ab", count: 32)
+            + #"", "schema": 1, "serialno": "0123456789abcdef"}"#).utf8)
 
     @Test func theInstallationIdentityGoesThroughUpdatesRetriesAndRestoresUntouched() throws {
         let (files, root, _) = try started()
         defer { try? FileManager.default.removeItem(at: root) }
         try Self.identityContent.write(to: files.identity)
+        try Self.bluetoothContent.write(to: files.bluetooth)
         let manager = FileManager.default
         func unchanged(_ step: String) throws {
             #expect(try Data(contentsOf: files.identity) == Self.identityContent, "\(step)")
+            #expect(try Data(contentsOf: files.bluetooth) == Self.bluetoothContent, "\(step)")
         }
 
         let second = release("rel-b", build: 200)
@@ -459,31 +470,43 @@ struct InstanceFileTests {
         #expect(boot.action == .boot)
         try files.apply(boot, release: second)
         try unchanged("a boot")
-        #expect(manager.fileExists(atPath: files.identity.path))
+        #expect(manager.fileExists(atPath: files.identity.path) && manager.fileExists(atPath: files.bluetooth.path))
     }
 
     @Test func resetAndANewDataDiskEndTheInstallationIdentity() throws {
         let (files, root, first) = try started()
         defer { try? FileManager.default.removeItem(at: root) }
         let manager = FileManager.default
-        let leftover = files.directory.appendingPathComponent(InstanceFiles.identityFile + ".tmp-123")
-        try Self.identityContent.write(to: files.identity)
-        try Data("half".utf8).write(to: leftover)
+        let leftovers = [
+            files.directory.appendingPathComponent(InstanceFiles.identityFile + ".tmp-123"),
+            files.directory.appendingPathComponent(InstanceFiles.bluetoothFile + ".tmp-124-0a1b2c3d"),
+        ]
+        func write() throws {
+            try Self.identityContent.write(to: files.identity)
+            try Self.bluetoothContent.write(to: files.bluetooth)
+            for leftover in leftovers { try Data("half".utf8).write(to: leftover) }
+        }
+        func gone(_ step: String) {
+            for file in [files.identity, files.bluetooth] + leftovers {
+                #expect(!manager.fileExists(atPath: file.path), "\(step): \(file.lastPathComponent)")
+            }
+        }
+        try write()
 
-        // An erase and the tooling's reset delete the file and what a crash left of a write of it.
+        // An erase and the tooling's reset delete both files and what a crash left of a write of either.
         let reset = try files.decide(for: first, flags: InstanceFlags(reset: true))
         #expect(reset.action == .reset)
         try files.apply(reset, release: first)
-        #expect(!manager.fileExists(atPath: files.identity.path) && !manager.fileExists(atPath: leftover.path))
+        gone("a reset")
 
         // A data disk that is gone starts a new installation, whatever lies beside it.
-        try Self.identityContent.write(to: files.identity)
+        try write()
         try Data("disk".utf8).write(to: files.data)
         try manager.removeItem(at: files.data)
         let created = try files.decide(for: first)
         #expect(created.action == .create)
         try files.apply(created, release: first)
-        #expect(!manager.fileExists(atPath: files.identity.path))
+        gone("a new data disk")
     }
 
     @Test func aReleaseIdentityIsReadFromTheManifestAndTheLayout() throws {

@@ -111,6 +111,10 @@ uml_declare_architecture_target(uml_runtime_session_record runtime)
 target_include_directories(uml_runtime_session_record PUBLIC
     ${PROJECT_SOURCE_DIR}/darwin
     ${PROJECT_SOURCE_DIR}/darwin/runtime)
+# The line about the process's signing reads its entitlements through
+# CoreFoundation.
+target_link_libraries(uml_runtime_session_record PUBLIC
+    "-framework CoreFoundation")
 
 # The stall record: the classification of the vCPU carriers' samples into
 # events and the text of the session record's stall slot. It reads no clock
@@ -223,6 +227,16 @@ target_include_directories(uml_runtime_guest_sync PUBLIC
     ${PROJECT_SOURCE_DIR}/darwin/runtime
     ${PROJECT_SOURCE_DIR}/darwin/platform)
 
+# The slot through which the process's audio hub learns of the host's hold on
+# the guest and says when it has given way to it.
+add_library(uml_runtime_guest_hold_participant OBJECT
+    ${PROJECT_SOURCE_DIR}/darwin/runtime/guest_hold_participant.cpp)
+add_library(UML::RuntimeGuestHoldParticipant ALIAS
+    uml_runtime_guest_hold_participant)
+uml_declare_architecture_target(uml_runtime_guest_hold_participant runtime)
+target_include_directories(uml_runtime_guest_hold_participant PUBLIC
+    ${PROJECT_SOURCE_DIR}/darwin/runtime)
+
 add_library(uml_runtime_entry OBJECT
     ${PROJECT_SOURCE_DIR}/darwin/runtime/bridge.cpp
     ${PROJECT_SOURCE_DIR}/darwin/runtime/guest_hand_back.cpp)
@@ -260,6 +274,7 @@ target_sources(uml_runtime_objects INTERFACE
     $<TARGET_OBJECTS:uml_runtime_guest_statistics>
     $<TARGET_OBJECTS:uml_runtime_guest_selector>
     $<TARGET_OBJECTS:uml_runtime_guest_sync>
+    $<TARGET_OBJECTS:uml_runtime_guest_hold_participant>
     $<TARGET_OBJECTS:uml_runtime_entry>
     $<TARGET_OBJECTS:uml_static_runtime>)
 

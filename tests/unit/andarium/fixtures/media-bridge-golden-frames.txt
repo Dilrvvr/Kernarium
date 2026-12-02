@@ -1,0 +1,279 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Golden frames of the media bridge, protocol version 1: the contract between the Android image's `kernarium_media` tool
+# (android/lineage-24/overlay/media_bridge: Protocol, Frames, FrameReader) and the host (Andarium/AndariumCore's media
+# bridge client). The tool's JVM test (tests/tooling/android/test_media_bridge.py) and the host's tests read this file.
+#
+# The host starts `kernarium_media serve 1` as the adb shell user, over its adb connection, and the tool lives exactly as
+# long as that stream. The tool writes frames on standard output and reads the host's frames on standard input. It asks
+# nothing of the host and opens no file or socket. It ends when the host's side of the stream ends (exit 0), when the
+# platform fails (1), when it is asked for a version it does not speak or is sent bytes that the protocol does not allow
+# (2: it writes nothing more), and for a usage error (64).
+#
+# FRAME. A header of 8 bytes, then the payload. The header is the magic `K` `M` (4b 4d), the type (u8), a reserved byte
+# that is 0, and the payload length (u32). Every integer is little endian; f32 is IEEE 754; a string is a u16 byte length
+# and that many bytes of UTF-8. A frame of an unknown type whose payload is within its bound is skipped, in both
+# directions; a frame that breaks any rule below ends the stream.
+#
+#   0x01 HELLO    guest to host   u16 version; u16 largest artwork side (512); u32 flags (0)
+#   0x02 NOW      guest to host   u32 serial; u8 present (0 or 1). Present 0 ends the payload (no session qualifies).
+#                                 Present 1 goes on with: string package; u8 state; i64 position; f32 speed; u64 actions;
+#                                 u16 usage; u16 content type; u8 playback type; string title; string artist;
+#                                 string album; i64 duration; u32 artwork id
+#   0x03 ARTWORK  guest to host   u32 id; u16 width; u16 height; width * height * 4 bytes of straight RGBA8888, row by row
+#   0x04 RESULT   guest to host   u32 command id; u8 status
+#   0x81 COMMAND  host to guest   u32 command id; u8 op; i64 argument; string package
+#
+# FIELDS. state is Android's PlaybackState code (0 none, 1 stopped, 2 paused, 3 playing, 4 fast forwarding, 5 rewinding,
+# 6 buffering, 7 error, 8 connecting, 9 to 11 skipping). position is where the playback is when the frame was written, in
+# milliseconds (the tool carries the session's own position forward to now), or -1 when the session does not say.
+# speed is the session's playback speed. actions is PlaybackState's actions bitmask as it is (STOP 1, PAUSE 2, PLAY 4,
+# REWIND 8, SKIP_TO_PREVIOUS 16, SKIP_TO_NEXT 32, FAST_FORWARD 64, SEEK_TO 256, PLAY_PAUSE 512). usage and content type
+# are the session's AudioAttributes (USAGE_MEDIA 1, USAGE_GAME 14); playback type is 1 local, 2 remote (casting), 0 when
+# the session says neither. duration is the track's length in milliseconds or -1. The artwork id is 0 for none, else the
+# id of the ARTWORK frame that holds the picture. package is the owning application, which is also the only name that
+# a COMMAND may use for a session. A text field is what the application wrote, cut: the host cleans it again before it
+# shows anything.
+#
+# COMMAND. op is 1 play, 2 pause, 3 toggle (the tool decides from the session's state), 4 next, 5 previous, 6 seek (to
+# argument milliseconds), 7 skip forward (Android's fast forward), 8 skip backward (Android's rewind), 9 stop. The argument
+# is read for a seek only. The tool answers every command with one RESULT: status 0 sent (the platform call returned; the
+# application may still ignore it), 1 no such session (the package is not the session that the tool now reports, or is
+# not a package name), 2 not supported (an op that is not 1 to 9, or an action that the session's actions do not
+# offer), 3 failed (the platform refused, a seek outside 0 to 10^12, or more than 8 commands in a second).
+#
+# BOUNDS. Each is stated here once. The tool keeps them when it writes; the host must keep them again when it reads, and
+# ends the stream on a frame that breaks one.
+#   payload of every frame but ARTWORK     at most 16384 bytes, in both directions
+#   ARTWORK payload                        8 + width * height * 4 bytes, exactly; at most 1048584
+#   ARTWORK picture                        width and height from 1 to 512; id is not 0
+#   string                                 at most 1024 bytes of valid UTF-8 (no surrogate, no overlong form); the tool cuts
+#                                          at a code point and writes U+FFFD for a surrogate without its partner
+#   package                                at most 255 bytes, ASCII: dot-separated segments of letters, digits and
+#                                          underscores, each starting with a letter or an underscore
+#   state                                  0 to 11
+#   present                                0 or 1
+#   position                               -1, or 0 to 10^12 milliseconds
+#   duration                               -1, or 1 to 10^12 milliseconds
+#   speed                                  finite, -16 to 16
+#   usage, content type                    0 to 65535
+#   playback type                          0, 1 or 2
+#   frame layout                           the payload is exactly its fields: nothing missing, nothing after
+#   stream                                 HELLO first, once, naming the version that the host asked for
+# Rates. These are the tool's own limits, kept where they limit: at the write of a frame and at the call to a session,
+# by the tool's clock. A NOW and an ARTWORK are counted from the end of their write; a read of the platform and a
+# command are counted when they begin. The tool reads the platform and writes a
+# NOW at most every 250 ms (four a second), and only when the host would learn something: a change of a field, or a
+# position more than 2 s from where the last NOW said it would be. It writes an ARTWORK at most once in 1000 ms and at
+# most 4194304 payload bytes in any 60 s, and only before the first NOW that names its id; the NOW of a picture that has
+# to wait names no picture, and the host shows the application's icon. It carries out at most 8 commands in a second.
+# The transport may bunch frames, so the host asks for no minimum gap between two that arrive: it counts the NOW and the
+# ARTWORK that arrive in windows, with an allowance, applies the newest NOW, and decides for itself when to show the
+# application's icon in place of a picture.
+# The tool reads no source picture of more than 4194304 pixels or with a side over 4096; such a source is no picture.
+# Order. An ARTWORK comes right before the NOW that names it. The host keeps the last ARTWORK it took until the stream
+# ends: a NOW whose artwork id is that ARTWORK's names it, and any other id names no picture. The serial counts the NOW
+# frames of the stream from 0 and wraps at 2^32; the host may drop a NOW older than the newest it applied.
+#
+# VECTORS. One per line: `name: <fields> => <hex>`; a line that starts with `#` is a comment, and the comment above a
+# vector says what it means. A text field is the hex of its UTF-8 bytes, `-` for none. Kinds, by the name's first word:
+#   hello, now, artwork, result   the tool writes exactly these bytes for exactly these fields, and the host decodes
+#                                 them to exactly these fields
+#   command                       the host writes exactly these bytes for these fields, and the tool decodes them to them
+#   prefix                        the first 16 bytes of a frame that is too large to list; total is its whole length
+#   cut                           the UTF-8 that the tool writes for a text of UTF-16 code units (hex, big endian) cut at max bytes
+#   skip                          a frame of an unknown type: the tool reads it and goes on, as the host must
+#   refuse-tool                   bytes that the host never sends: the tool ends the stream (exit 2) on them
+#   refuse-host                   bytes that the tool never writes: the host must end the stream on them
+
+# --- guest to host ---
+#
+# HELLO for version 1, with the largest artwork side 512 and no flags.
+hello: version=1 side=512 flags=0 => 4b4d0100080000000100000200000000
+#
+# NOW with no qualifying session; serial 0.
+now-absent: serial=0 present=0 => 4b4d0200050000000000000000
+# The last serial before it wraps.
+now-absent-last-serial: serial=4294967295 present=0 => 4b4d020005000000ffffffff00
+# A local music session that plays, as a Media3 player reports one: three fields of text, the actions of a player that
+# has next, previous, seek and fast forward, a duration and a picture. Position 12.345 s into a 187 s track.
+now-music-playing: serial=7 present=1 package=org.lineageos.twelve state=3 position=12345 speed=1.0 actions=7340027 usage=1 content=2 type=1 title=50726f626520546f6e65204f6e65 artist=50726f626520417274697374 album=50726f626520416c62756d duration=187000 artwork=3735928559 => 4b4d02006c000000070000000114006f72672e6c696e656167656f732e7477656c76650339300000000000000000803ffbff6f000000000001000200010e0050726f626520546f6e65204f6e650c0050726f6265204172746973740b0050726f626520416c62756d78da020000000000efbeadde
+# The same session paused: speed 0, PLAY instead of PAUSE in the actions, and no picture because it waits for its turn.
+now-music-paused: serial=8 present=1 package=org.lineageos.twelve state=2 position=12345 speed=0.0 actions=7340029 usage=1 content=2 type=1 title=50726f626520546f6e65204f6e65 artist=50726f626520417274697374 album=50726f626520416c62756d duration=187000 artwork=0 => 4b4d02006c000000080000000114006f72672e6c696e656167656f732e7477656c766502393000000000000000000000fdff6f000000000001000200010e0050726f626520546f6e65204f6e650c0050726f6265204172746973740b0050726f626520416c62756d78da02000000000000000000
+# A session that buffers: position unknown, duration unknown, no text at all.
+now-buffering-unknown: serial=9 present=1 package=org.example.stream state=6 position=-1 speed=0.0 actions=4 usage=1 content=2 type=1 title=- artist=- album=- duration=-1 artwork=0 => 4b4d020045000000090000000112006f72672e6578616d706c652e73747265616d06ffffffffffffffff0000000004000000000000000100020001000000000000ffffffffffffffff00000000
+# A casting session of a game: remote playback type, USAGE_GAME 14, content type 4; the host's own rule refuses it, so
+# the tool still reports it.
+now-game-remote: serial=10 present=1 package=com.example.game_1 state=3 position=0 speed=1.0 actions=0 usage=14 content=4 type=2 title=- artist=- album=- duration=-1 artwork=0 => 4b4d0200450000000a000000011200636f6d2e6578616d706c652e67616d655f310300000000000000000000803f00000000000000000e00040002000000000000ffffffffffffffff00000000
+# Text that is not ASCII: a two-byte, a three-byte and a four-byte character, a comma and a space, NUL and a line feed
+# (the host cleans them), an empty album.
+now-awkward-text: serial=11 present=1 package=a.b0._c state=3 position=1 speed=1.5 actions=9223372036854775808 usage=65535 content=65535 type=0 title=436166c3a92c20e38386e382b9e3838820f09f8eb5 artist=4100420a43 album=- duration=1 artwork=1 => 4b4d0200540000000b000000010700612e62302e5f630301000000000000000000c03f0000000000000080ffffffff001500436166c3a92c20e38386e382b9e3838820f09f8eb505004100420a430000010000000000000001000000
+# A rewinding session: state 5, speed -2, position 90 s.
+now-negative-speed: serial=12 present=1 package=org.example.player state=5 position=90000 speed=-2.0 actions=8 usage=0 content=0 type=1 title=78 artist=- album=- duration=240000 artwork=0 => 4b4d0200460000000c0000000112006f72672e6578616d706c652e706c6179657205905f010000000000000000c0080000000000000000000000010100780000000080a903000000000000000000
+# The longest NOW: a package of 255 bytes, three strings of 1024 bytes (two-, three- and four-byte characters), every
+# number at its largest.
+now-longest: serial=4294967294 present=1 package=ab.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb.bbbbbbbbbb state=11 position=1000000000000 speed=16.0 actions=18446744073709551615 usage=65535 content=65535 type=2 title=c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9 artist=e282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ac61 album=f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5 duration=1000000000000 artwork=4294967295 => 4b4d0200320d0000feffffff01ff0061622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262622e626262626262626262620b0010a5d4e800000000008041ffffffffffffffffffffffff020004c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a90004e282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ac610004f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb5f09f8eb50010a5d4e8000000ffffffff
+#
+# ARTWORK: one opaque orange pixel, id 1.
+artwork-1x1: id=1 width=1 height=1 => 4b4d03000c0000000100000001000100ff8000ff
+# ARTWORK: three pixels wide, two high, row by row: red, green, blue; then transparent white, half transparent black,
+# 0x11223344.
+artwork-3x2: id=3735928559 width=3 height=2 => 4b4d030020000000efbeadde03000200ff0000ff00ff00ff0000ffffffffff000000008011223344
+# ARTWORK of the largest picture, 512 by 512 (1048584 bytes of payload): the first 16 bytes.
+prefix-artwork-max: total=1048592 => 4b4d030008001000ffffffff00020002
+#
+# RESULT of command 305419896: sent.
+result-sent: id=305419896 status=0 => 4b4d0400050000007856341200
+# RESULT of command 305419896: no such session.
+result-no-session: id=305419896 status=1 => 4b4d0400050000007856341201
+# RESULT of command 305419896: not supported.
+result-not-supported: id=305419896 status=2 => 4b4d0400050000007856341202
+# RESULT of command 305419896: failed.
+result-failed: id=305419896 status=3 => 4b4d0400050000007856341203
+#
+# --- host to guest ---
+#
+# Play.
+command-play: id=1 op=1 arg=0 package=org.lineageos.twelve => 4b4d8100230000000100000001000000000000000014006f72672e6c696e656167656f732e7477656c7665
+# Pause.
+command-pause: id=2 op=2 arg=0 package=org.lineageos.twelve => 4b4d8100230000000200000002000000000000000014006f72672e6c696e656167656f732e7477656c7665
+# Toggle: pause when the session plays, else play.
+command-toggle: id=3 op=3 arg=0 package=org.lineageos.twelve => 4b4d8100230000000300000003000000000000000014006f72672e6c696e656167656f732e7477656c7665
+# Next track.
+command-next: id=4 op=4 arg=0 package=org.lineageos.twelve => 4b4d8100230000000400000004000000000000000014006f72672e6c696e656167656f732e7477656c7665
+# Previous track.
+command-previous: id=5 op=5 arg=0 package=org.lineageos.twelve => 4b4d8100230000000500000005000000000000000014006f72672e6c696e656167656f732e7477656c7665
+# Seek to 95 s; the argument is read for this op only.
+command-seek: id=6 op=6 arg=95000 package=org.lineageos.twelve => 4b4d8100230000000600000006187301000000000014006f72672e6c696e656167656f732e7477656c7665
+# Skip forward: Android's fast forward.
+command-skip-forward: id=7 op=7 arg=0 package=org.lineageos.twelve => 4b4d8100230000000700000007000000000000000014006f72672e6c696e656167656f732e7477656c7665
+# Skip backward: Android's rewind.
+command-skip-backward: id=8 op=8 arg=0 package=org.lineageos.twelve => 4b4d8100230000000800000008000000000000000014006f72672e6c696e656167656f732e7477656c7665
+# Stop.
+command-stop: id=9 op=9 arg=0 package=org.lineageos.twelve => 4b4d8100230000000900000009000000000000000014006f72672e6c696e656167656f732e7477656c7665
+# An op the tool does not know: it parses, and the answer is RESULT status 2.
+command-unknown-op: id=10 op=200 arg=0 package=org.lineageos.twelve => 4b4d8100230000000a000000c8000000000000000014006f72672e6c696e656167656f732e7477656c7665
+# A seek to a negative position: it parses, and the answer is RESULT status 3.
+command-seek-negative: id=11 op=6 arg=-1 package=org.lineageos.twelve => 4b4d8100230000000b00000006ffffffffffffffff14006f72672e6c696e656167656f732e7477656c7665
+# The largest command id, and a package that is not a session's: the answer is RESULT status 1.
+command-largest-id: id=4294967295 op=1 arg=0 package=not-a-package => 4b4d81001c000000ffffffff0100000000000000000d006e6f742d612d7061636b616765
+#
+# --- cut: the tool's text, cut at 1024 bytes in production and at max here ---
+#
+# ASCII, cut in the middle.
+cut-ascii: units=006100620063006400650066 max=4 => 61626364
+# Text that fits whole.
+cut-fits: units=006100620063 max=3 => 616263
+# Nothing.
+cut-empty: units=- max=8 => -
+# Two-byte characters: the cut keeps the whole ones.
+cut-two-byte-whole: units=00e900e900e9 max=5 => c3a9c3a9
+# A cut inside a three-byte character drops the whole character.
+cut-three-byte-split: units=006120ac0062 max=3 => 61
+# A cut inside a four-byte character (a surrogate pair) drops it.
+cut-four-byte-split: units=00610062d83cdfb50063 max=5 => 6162
+# A four-byte character that fits.
+cut-four-byte-whole: units=00610062d83cdfb50063 max=6 => 6162f09f8eb5
+# A high surrogate with no partner is U+FFFD.
+cut-lone-high: units=0061d83c0062 max=16 => 61efbfbd62
+# A low surrogate with no partner is U+FFFD.
+cut-lone-low: units=0061df350062 max=16 => 61efbfbd62
+# A pair the wrong way round is two U+FFFD.
+cut-reversed-pair: units=df35d83c max=16 => efbfbdefbfbd
+# NUL is kept as it is (the host removes it).
+cut-nul: units=006100000062 max=16 => 610062
+#
+# --- skip, refuse-tool, refuse-host ---
+#
+# A frame of an unknown type, 0x7e, with a payload of 3 bytes: the tool skips it.
+skip-unknown-type: 4b4d7e0003000000616263
+# A frame of a guest-to-host type, sent to the tool: it is not a COMMAND, so it is skipped.
+skip-hello-from-host: 4b4d0100080000000100000200000000
+# The magic is `K` `X`.
+refuse-tool-magic: 4b588100230000000100000001000000000000000014006f72672e6c696e656167656f732e7477656c7665
+# The reserved byte is 1.
+refuse-tool-reserved: 4b4d8101230000000100000001000000000000000014006f72672e6c696e656167656f732e7477656c7665
+# A header that announces 16385 payload bytes (only the header is listed).
+refuse-tool-oversize: 4b4d810001400000
+# The same for a type the tool does not know: the bound holds for every type.
+refuse-tool-oversize-unknown: 4b4d7e0001400000
+# A header that announces 4294967295 payload bytes.
+refuse-tool-huge-length: 4b4d8100ffffffff
+# The stream ends after 5 bytes of a header.
+refuse-tool-truncated-header: 4b4d810023
+# The header announces a payload and the stream ends 3 bytes into it.
+refuse-tool-truncated-payload: 4b4d810023000000010000
+# A COMMAND of 14 bytes, one short of its fixed fields.
+refuse-tool-command-short: 4b4d81000e0000000100000001000000000000000014
+# A COMMAND whose package length says 30 and 20 bytes follow.
+refuse-tool-command-string-overrun: 4b4d810023000000010000000100000000000000001e006161616161616161616161616161616161616161
+# A COMMAND with a byte after its package.
+refuse-tool-command-string-trailing: 4b4d8100240000000100000001000000000000000014006f72672e6c696e656167656f732e7477656c766578
+# A COMMAND whose package is 256 bytes.
+refuse-tool-command-package-256: 4b4d81000f01000001000000010000000000000000000161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161
+# A COMMAND whose package is not UTF-8 (c3 28).
+refuse-tool-command-utf8: 4b4d810011000000010000000100000000000000000200c328
+# A NOW with the magic `K` `X`.
+refuse-host-magic: 4b5802004300000001000000010d006f72672e6578616d706c652e610301000000000000000000803f04000000000000000100020001010074010061010062e80300000000000000000000
+# A NOW with the reserved byte 1.
+refuse-host-reserved: 4b4d02014300000001000000010d006f72672e6578616d706c652e610301000000000000000000803f04000000000000000100020001010074010061010062e80300000000000000000000
+# A NOW that announces 16385 payload bytes (only the header is listed).
+refuse-host-oversize: 4b4d020001400000
+# An ARTWORK that announces 1048585 payload bytes (only the header is listed).
+refuse-host-artwork-oversize: 4b4d030009001000
+# A NOW with a byte after its last field.
+refuse-host-now-trailing: 4b4d02004400000001000000010d006f72672e6578616d706c652e610301000000000000000000803f04000000000000000100020001010074010061010062e8030000000000000000000078
+# A NOW cut in the middle of its title.
+refuse-host-now-truncated: 4b4d02002f00000001000000010d006f72672e6578616d706c652e610301000000000000000000803f0400000000000000010002000101
+# A NOW whose present is 2.
+refuse-host-now-present-2: 4b4d0200050000000100000002
+# A NOW with present 0 and a byte after it.
+refuse-host-now-absent-trailing: 4b4d020006000000010000000078
+# A NOW whose state is 12.
+refuse-host-now-state-12: 4b4d02004000000001000000010d006f72672e6578616d706c652e610cffffffffffffffff0000000000000000000000000000000000000000000000ffffffffffffffff00000000
+# A NOW whose playback type is 3.
+refuse-host-now-type-3: 4b4d02004000000001000000010d006f72672e6578616d706c652e6100ffffffffffffffff0000000000000000000000000000000003000000000000ffffffffffffffff00000000
+# A NOW whose package is not a package name (a leading digit in a segment).
+refuse-host-now-package: 4b4d02003f00000001000000010c006f72672e316578616d706c6500ffffffffffffffff0000000000000000000000000000000000000000000000ffffffffffffffff00000000
+# A NOW whose package is 256 bytes.
+refuse-host-now-package-256: 4b4d020033010000010000000100016161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616100ffffffffffffffff0000000000000000000000000000000000000000000000ffffffffffffffff00000000
+# A NOW whose title is 1025 bytes.
+refuse-host-now-string-1025: 4b4d02004104000001000000010d006f72672e6578616d706c652e6100ffffffffffffffff00000000000000000000000000000000000104616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616100000000ffffffffffffffff00000000
+# A NOW whose title is not UTF-8 (c3 28).
+refuse-host-now-utf8: 4b4d02004200000001000000010d006f72672e6578616d706c652e6100ffffffffffffffff00000000000000000000000000000000000200c32800000000ffffffffffffffff00000000
+# A NOW whose title holds an encoded surrogate (ed a0 80).
+refuse-host-now-utf8-surrogate: 4b4d02004300000001000000010d006f72672e6578616d706c652e6100ffffffffffffffff00000000000000000000000000000000000300eda08000000000ffffffffffffffff00000000
+# A NOW whose title holds an overlong NUL (c0 80).
+refuse-host-now-utf8-overlong: 4b4d02004200000001000000010d006f72672e6578616d706c652e6100ffffffffffffffff00000000000000000000000000000000000200c08000000000ffffffffffffffff00000000
+# A NOW whose position is -2.
+refuse-host-now-position: 4b4d02004000000001000000010d006f72672e6578616d706c652e6100feffffffffffffff0000000000000000000000000000000000000000000000ffffffffffffffff00000000
+# A NOW whose position is 10^12 + 1.
+refuse-host-now-position-large: 4b4d02004000000001000000010d006f72672e6578616d706c652e61000110a5d4e80000000000000000000000000000000000000000000000000000ffffffffffffffff00000000
+# A NOW whose duration is 0.
+refuse-host-now-duration-zero: 4b4d02004000000001000000010d006f72672e6578616d706c652e6100ffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000000000
+# A NOW whose speed is NaN.
+refuse-host-now-speed-nan: 4b4d02004000000001000000010d006f72672e6578616d706c652e6100ffffffffffffffff0000c07f00000000000000000000000000000000000000ffffffffffffffff00000000
+# A NOW whose speed is 17.
+refuse-host-now-speed-17: 4b4d02004000000001000000010d006f72672e6578616d706c652e6100ffffffffffffffff0000884100000000000000000000000000000000000000ffffffffffffffff00000000
+# An ARTWORK of 2 by 2 pixels with 15 pixel bytes.
+refuse-host-artwork-length: 4b4d0300170000000100000002000200000000000000000000000000000000
+# An ARTWORK of 2 by 2 pixels with 17 pixel bytes.
+refuse-host-artwork-length-long: 4b4d03001900000001000000020002000000000000000000000000000000000000
+# An ARTWORK 513 pixels wide and 1 high, whose length is right.
+refuse-host-artwork-side-513: 4b4d03000c0800000100000001020100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+# An ARTWORK with width 0.
+refuse-host-artwork-zero-width: 4b4d0300080000000100000000000500
+# An ARTWORK with height 0.
+refuse-host-artwork-zero-height: 4b4d0300080000000100000005000000
+# An ARTWORK whose id is 0.
+refuse-host-artwork-id-0: 4b4d03000c000000000000000100010000000000
+# An ARTWORK with fewer than 8 payload bytes.
+refuse-host-artwork-short: 4b4d03000400000001000000
+# A HELLO that names version 2 when the host asked for 1.
+refuse-host-hello-version: 4b4d0100080000000200000200000000
+# A HELLO of 7 bytes.
+refuse-host-hello-short: 4b4d01000700000001000002000000
+# A RESULT of 4 bytes.
+refuse-host-result-short: 4b4d04000400000001000000
+# A RESULT whose status is 4.
+refuse-host-result-status-4: 4b4d0400050000000100000004

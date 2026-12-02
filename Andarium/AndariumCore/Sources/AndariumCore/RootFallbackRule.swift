@@ -57,6 +57,7 @@ public enum RootFallbackRule {
     @discardableResult
     public static func failed(_ state: inout RootState, behaviour: Behaviour = RootFallbackRule.behaviour) -> Bool {
         state.startRooted = false
+        state.startSafe = false
         switch behaviour {
         case .bootStockOnce:
             state.attention = .failedStart
@@ -64,6 +65,7 @@ public enum RootFallbackRule {
             state.on = false
             state.appVersionCode = nil
             state.appInstall = nil
+            state.appAbsentKept = false
             state.attention = .turnedOffAfterFailure
         case .none:
             return false

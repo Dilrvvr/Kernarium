@@ -34,7 +34,7 @@ vertex stage and through a point-emitting geometry stage.
  create mode 100644 src/kosmickrisp/vulkan/tests/test_point_clip_volume.cpp
 
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 5caad26d5bd1e3a7c3ca6e81092a7889fa24726f..0ce7f35e050fcd6d31989282acdd8e92048e7228 100644
+index 17ec38a8ef02cb07196c9af717675b75e425637d..ed974a512a1eb9c26984dbabd30099063effd321 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -330,6 +330,20 @@ if with_tests

@@ -258,19 +258,31 @@ struct StorageTests {
         #expect(next.cores == host.processorCount)
     }
 
-    /// The serial number and eth0 address the runtime keeps beside the data disk
+    /// The serial number and eth0 address the runtime keeps beside the data disk,
+    /// and the Bluetooth address and salt it keeps in the file beside those,
     /// belong to the installation: a start, a resize and a clean shutdown leave
-    /// them, and an erase deletes them so that the next installation has values
-    /// of its own (the content is synthetic).
+    /// them, and an erase deletes them, and what a cut-short write of either
+    /// left, so that the next installation has values of its own (the content is
+    /// synthetic).
     @Test func theInstallationIdentityLastsUntilTheGuestIsErased() async throws {
         let (storage, root) = try makeStorage()
         defer { try? FileManager.default.removeItem(at: root) }
         var guest = try await storage.create(Guest.fresh(on: host))
         let content = Data(#"{"ethernet_mac": "02:aa:bb:cc:dd:ee", "schema": 1, "serialno": "0123456789abcdef"}"#.utf8)
-        let identity = storage.locations.directory.appendingPathComponent(InstanceFiles.identityFile)
-        let leftover = storage.locations.directory.appendingPathComponent(InstanceFiles.identityFile + ".tmp-77")
+        let bluetoothContent = Data(
+            (#"{"bluetooth_address": "0a:51:62:73:84:95", "bluetooth_salt": ""#
+                + String(repeating: "ab", count: 32)
+                + #"", "schema": 1, "serialno": "0123456789abcdef"}"#).utf8)
+        let directory = storage.locations.directory
+        let identity = directory.appendingPathComponent(InstanceFiles.identityFile)
+        let bluetooth = directory.appendingPathComponent(InstanceFiles.bluetoothFile)
+        let leftovers = [
+            directory.appendingPathComponent(InstanceFiles.identityFile + ".tmp-77"),
+            directory.appendingPathComponent(InstanceFiles.bluetoothFile + ".tmp-78-0a1b2c3d"),
+        ]
         try Data(repeating: 1, count: 4096).write(to: storage.locations.data)
         try content.write(to: identity)
+        try bluetoothContent.write(to: bluetooth)
 
         try await storage.prepareStart(guest)
         guest.pendingCapacityGiB = guest.effectiveCapacityGiB + 8
@@ -278,11 +290,36 @@ struct StorageTests {
         try storage.bootCompleted()
         try storage.completeRun()
         #expect(try Data(contentsOf: identity) == content)
+        #expect(try Data(contentsOf: bluetooth) == bluetoothContent)
 
-        try Data("half".utf8).write(to: leftover)
+        for leftover in leftovers { try Data("half".utf8).write(to: leftover) }
         try await storage.erase()
-        #expect(!FileManager.default.fileExists(atPath: identity.path))
-        #expect(!FileManager.default.fileExists(atPath: leftover.path))
+        for gone in [identity, bluetooth] + leftovers {
+            #expect(!FileManager.default.fileExists(atPath: gone.path), "\(gone.lastPathComponent)")
+        }
+    }
+
+    /// A link that points nowhere at the name of an identity file is still there, and an
+    /// erase takes it out with the rest: it is the installation's, and the next one must not
+    /// find a name that something else could follow.
+    @Test func eraseAlsoRemovesALinkThatPointsNowhereWhereTheIdentityFilesGo() async throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await storage.create(Guest.fresh(on: host))
+        let directory = storage.locations.directory
+        let links = [
+            directory.appendingPathComponent(InstanceFiles.bluetoothFile),
+            directory.appendingPathComponent(InstanceFiles.bluetoothFile + ".tmp-5-0a1b2c3d"),
+            directory.appendingPathComponent(InstanceFiles.identityFile + ".tmp-6"),
+        ]
+        for link in links {
+            try FileManager.default.createSymbolicLink(
+                at: link, withDestinationURL: root.appendingPathComponent("not-there"))
+        }
+        try await storage.erase()
+        for link in links {
+            #expect((try? FileManager.default.attributesOfItem(atPath: link.path)) == nil, "\(link.lastPathComponent)")
+        }
     }
 
     @Test func eraseWithNoGuestChangesNothing() async throws {

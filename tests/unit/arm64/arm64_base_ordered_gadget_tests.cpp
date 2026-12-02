@@ -46,6 +46,11 @@ UML_DECLARE_RCPC_STORE(h)
 UML_DECLARE_RCPC_STORE(w)
 UML_DECLARE_RCPC_STORE(x)
 #undef UML_DECLARE_RCPC_STORE
+
+/* The prefix that checks an SP base for 16-byte alignment, which an ordered
+ * access through SP runs before its own gadget. */
+void uml_arm64_gadget_atomic_sp_alignment_read();
+void uml_arm64_gadget_atomic_sp_alignment_write();
 }
 
 namespace ordered = arm64_ordered_memory_test;
@@ -105,15 +110,22 @@ using uml::emulator::tests::address;
 		ordered::engine::engine_test_code_base, stream);
 }
 
+/* An access through SP starts with the alignment prefix of its direction, and
+ * the selected gadget and its operand follow. */
 void require_selected(std::uint32_t instruction, Gadget expected,
-	std::uintptr_t operand, std::set<std::uintptr_t> &selected)
+	std::uintptr_t operand, std::set<std::uintptr_t> &selected,
+	bool stack_base, bool load)
 {
 	const auto built = build(instruction);
 	const auto words = built.program.words();
-	if (!built.complete || words.size() < 3U ||
-	    words[0] != address(expected) || words[1] != operand)
+	const std::size_t first = stack_base ? 1U : 0U;
+	if (!built.complete || words.size() < first + 3U ||
+	    (stack_base &&
+	     words[0] != address(load ? uml_arm64_gadget_atomic_sp_alignment_read
+				      : uml_arm64_gadget_atomic_sp_alignment_write)) ||
+	    words[first] != address(expected) || words[first + 1U] != operand)
 		std::abort();
-	selected.insert(words[0]);
+	selected.insert(words[first]);
 }
 
 [[nodiscard]] constexpr std::uintptr_t register_offset(unsigned reg)
@@ -165,7 +177,8 @@ void exact_translation_selection()
 					require_selected(
 						ordered::scalar_instruction(
 							variant, 0, rn, rt),
-						gadget, scalar_operand(rn, rt), selected);
+						gadget, scalar_operand(rn, rt), selected,
+						rn == 31U, variant.load);
 				}
 			continue;
 		}
@@ -190,7 +203,8 @@ void exact_translation_selection()
 				require_selected(
 					ordered::scalar_instruction(
 						variant, offset, rn, rt),
-					gadget, operand, selected);
+					gadget, operand, selected, rn == 31U,
+					variant.load);
 			}
 	}
 	if (selected != expected || selected.size() != 42U)

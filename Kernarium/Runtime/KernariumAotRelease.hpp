@@ -49,7 +49,8 @@ template <typename Release>
     if (!identity)
         return {};
     return uml::emulator::aot_release_argument(
-        identity->id, identity->manifestSha256, identity->systemSha256);
+        identity->id, identity->manifestSha256, identity->systemSha256,
+        identity->asBuiltManifestSha256);
 }
 
 } // namespace kernarium::aot

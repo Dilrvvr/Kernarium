@@ -5,13 +5,17 @@
 
 namespace uml::audio::session {
 
+/* `playback` is the guest's first output stream, `playbackSecond` its second
+ * one (a second player of the host's output); each is a client of its own, so
+ * that one stream's release never gives the session back under the other. */
 enum class Client : std::uint8_t {
     playback,
     capture,
+    playbackSecond,
 };
 
-/* The process's one audio session, shared by the guest's playback and its
- * microphone. iOS routes audio by the session's category, so it is chosen
+/* The process's one audio session, shared by the guest's playback streams and
+ * its microphone. iOS routes audio by the session's category, so it is chosen
  * from who needs it: playback alone uses the playback category, and the
  * category becomes play-and-record, still mixing with other audio, only while
  * the microphone is being captured, and returns to playback when capture
@@ -21,16 +25,52 @@ enum class Client : std::uint8_t {
  * reported settings changed. The session is deactivated when no client is
  * left.
  *
- * acquire() returns false if the system refuses the session; the client then
- * is not counted. macOS has no audio session, and both calls do nothing. */
-[[nodiscard]] bool acquire(Client client) noexcept;
+ * acquire() reports whether the session was activated, refused by the system
+ * (the client then is not counted), or superseded: the caller's guard said
+ * no. macOS has no audio session, and the calls do nothing. */
+
+/* What a caller asks again, just before each system call an acquire makes: the
+ * category change, the preferred IO cycle and the activation. A false answer
+ * makes no further call, takes back the client's need and returns
+ * `superseded`. It runs under the session's lock, so it must be quick, never
+ * call back into this layer, and read live values only. A null `check` always
+ * says yes. The call itself, once begun, and the window between the last
+ * answer and it, are not covered. */
+struct Guard final {
+    bool (*check)(const void* context) noexcept {nullptr};
+    const void* context {nullptr};
+
+    [[nodiscard]] bool operator()() const noexcept
+    {
+        return check == nullptr || check(context);
+    }
+};
+
+enum class Acquired : std::uint8_t {
+    activated,
+    refused,
+    superseded,
+};
+
+[[nodiscard]] Acquired acquire(Client client, Guard guard) noexcept;
+
+/* An acquire nothing can supersede. */
+[[nodiscard]] inline bool acquire(Client client) noexcept
+{
+    return acquire(client, {}) == Acquired::activated;
+}
+
+/* Takes back the client's need. The session is deactivated only when no client
+ * is left; while the other client still needs it, release sets the category
+ * that client needs and sends its cycle, and never activates the session. */
 void release(Client client) noexcept;
 
 /* The IO cycle, in seconds, that `client` asks for while it holds the session
  * (0 asks for none). The session runs at the shortest cycle its clients ask
- * for, rounded by the system to one the hardware supports, from the next
- * acquire() on. macOS configures each output engine itself, and the call does
- * nothing there. */
+ * for, rounded by the system to one the hardware supports. It is sent with the
+ * next acquire(), and at once when the shortest cycle changes while a client
+ * holds the session. macOS configures each output engine itself, and the call
+ * does nothing there. */
 void preferIoCycle(Client client, double seconds) noexcept;
 
 /* Whether another app plays audio that wants the session to itself (the

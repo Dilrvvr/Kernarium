@@ -73,6 +73,12 @@ compile_a32_block(std::uint64_t key, std::span<const std::byte> bytes,
 [[nodiscard]] A32Compilation
 compile_a32_linked_block(std::uint64_t key, std::span<const std::byte> bytes);
 
+/* The store-tracked variant of the block, which the executor compiles from the
+ * block's saved words while another vCPU holds a reservation: unlinked, with
+ * the stores it makes recorded. */
+[[nodiscard]] A32Compilation
+compile_a32_tracked_block(std::uint64_t key, std::span<const std::byte> bytes);
+
 /* How compile_block_in_mode() wires the compiler's link operands. */
 enum class LinkShape {
   unlinked,

@@ -60,7 +60,7 @@ void direct_constant_terminal(unsigned long generation, std::uint64_t base,
   backing.put32(0, branch(base, target));
   backing.put32(target_offset, terminal);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = target;
@@ -86,7 +86,7 @@ void pic_constant_terminal(unsigned long generation, std::uint64_t base,
   backing.put32(0, branch_register(5));
   backing.put32(target_offset, terminal);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -142,7 +142,7 @@ void dynamic_success_with_odd_prefix_is_exact() {
     backing.put32(index * sizeof(std::uint32_t), code[index]);
   backing.put(page - 16U, data);
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -171,7 +171,7 @@ void dynamic_fault_with_odd_prefix_is_exact() {
   for (std::size_t index = 0; index < code.size(); ++index)
     backing.put32(index * sizeof(std::uint32_t), code[index]);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;

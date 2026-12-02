@@ -102,7 +102,7 @@ inline void remapped_page_uses_new_backing(const ScalarBase &scalar) {
   replacement.put64(0, new_first);
   replacement.put64(8, new_second);
   engine::JitMapping mapping{generation, base, original, 2};
-  uml::cpu::arm64::JitExecutor executor;
+  uml::cpu::arm64::JitExecutor executor{::uml::emulator::tests::legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -171,8 +171,8 @@ inline void tracked_store_reservation_case(const ScalarBase &scalar,
   backing.put64(page_size + nonoverlap_offset, 0);
   engine::JitMapping mapping{generation, base, backing, 2};
 
-  uml::cpu::arm64::JitExecutor first;
-  uml::cpu::arm64::JitExecutor second;
+  uml::cpu::arm64::JitExecutor first{::uml::emulator::tests::legacy_jit_backend()};
+  uml::cpu::arm64::JitExecutor second{::uml::emulator::tests::legacy_jit_backend()};
   uml::memory::StaticGuestMemory shared_memory;
   arm64::CpuState first_cpu{};
   arm64::CpuState second_cpu{};

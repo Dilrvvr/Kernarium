@@ -10,7 +10,7 @@ nonisolated struct VsockConnector: AdbConnector, GuestStreamOpener {
     /// How long one attempt waits for the guest to answer; the session asks
     /// again until its connect limit.
     static let attemptTimeoutMilliseconds: UInt32 = 3000
-    /// How long a computer's connection waits for the guest: it asks again
+    /// How long a client's connection waits for the guest: it asks again
     /// itself when this one fails.
     static let networkAttemptTimeoutMilliseconds: UInt32 = 5000
 
@@ -30,7 +30,7 @@ nonisolated struct VsockConnector: AdbConnector, GuestStreamOpener {
         DescriptorTransport(descriptor: try open(timeout: Self.attemptTimeoutMilliseconds))
     }
 
-    /// A stream for a computer on the network; the bridge owns it.
+    /// A stream for a client of the listener; the bridge owns it.
     func openStream() throws -> Int32 {
         try open(timeout: Self.networkAttemptTimeoutMilliseconds)
     }

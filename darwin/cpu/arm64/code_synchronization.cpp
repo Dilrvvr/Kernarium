@@ -8,8 +8,7 @@
 namespace {
 
 /* One thread runs the helper and the loop that takes the note. */
-thread_local bool unmapped_pending;
-thread_local std::uint64_t unmapped_address;
+thread_local uml::cpu::arm64::UnmappedCodeNote unmapped_note;
 
 } // namespace
 
@@ -23,30 +22,21 @@ uml_arm64_guest_code_synchronize(std::uint64_t address) noexcept
 	std::atomic_thread_fence(std::memory_order_seq_cst);
 	if (darwin_uml_static_vm_synchronize_code(
 		    static_cast<unsigned long>(address)) != 0) {
-		unmapped_address = address;
-		unmapped_pending = true;
+		unmapped_note.address = address;
+		unmapped_note.pending = true;
 	}
 }
 
 namespace uml::cpu::arm64 {
 
-bool take_unmapped_code_synchronization(std::uint64_t &address) noexcept
+UnmappedCodeNote &unmapped_code_note() noexcept
 {
-	if (!unmapped_pending)
-		return false;
-	unmapped_pending = false;
-	address = unmapped_address;
-	return true;
+	return unmapped_note;
 }
 
 bool has_unmapped_code_synchronization() noexcept
 {
-	return unmapped_pending;
-}
-
-void discard_unmapped_code_synchronization() noexcept
-{
-	unmapped_pending = false;
+	return unmapped_note.pending;
 }
 
 } // namespace uml::cpu::arm64

@@ -15,9 +15,15 @@
  * inside the calling thread's write window. On an iOS device a debugger
  * prepares one region for the process once, and the memory is written through
  * a second, writable mapping of the same pages (writable_alias) with no write
- * window.
+ * window. The process holds the region once in its memory footprint: the owner
+ * gives the alias's page-table entries back after the preparation and for a
+ * writer's completed pages (retire_written_pages).
  */
 namespace uml::cpu::jit_memory {
+
+/* The host page on every Apple arm64 product, and the granule the owner serves
+ * on an iOS device. */
+inline constexpr std::size_t host_page_bytes = 16U * 1024U;
 
 /* Whether this process can run JIT code. On macOS: a publication route exists
  * and a JIT mapping succeeds; the answer is probed once per process, and a
@@ -63,6 +69,24 @@ void set_writable(bool writable);
  * fetch. Call it after closing the write window.
  */
 void invalidate_instruction_cache(void *code, std::size_t size);
+
+/* Tells the owner that the caller has written the whole host pages inside the
+ * size bytes at `executable` (memory allocate served the caller) and writes none
+ * of them again for now, so that a page the writable mapping holds an entry for
+ * costs the process no second entry. On an iOS device the kernel charges the
+ * process for every page-table entry that maps a page, and a page written
+ * through the alias is mapped by it as well as at `executable`; the owner makes
+ * the range inaccessible and writable again, which takes the alias's entries
+ * away and leaves the pages wired. A page written later costs its entry again.
+ * It does nothing on macOS, and when the kernel refuses (the region stays as it
+ * is, charged twice, and says so once).
+ *
+ * The range is inaccessible for the length of the call: the caller must own it
+ * and must not write any of its pages, nor may another thread, until the call
+ * returns. An arena calls it for the completed pages behind its write position,
+ * and the owner calls it for a range release takes back.
+ */
+void retire_written_pages(void *executable, std::size_t size);
 
 /* Reserves size bytes of ordinary read-write data between two inaccessible
  * guard regions, each one host page long, or returns nullptr. A JIT keeps

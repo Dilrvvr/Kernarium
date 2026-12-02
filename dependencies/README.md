@@ -21,8 +21,6 @@ script below; per-platform contracts are under [`platforms/`](platforms).
 | `macos` | `build.sh` |
 | `apple-gpu-vulkan-experiment` | `build-apple-gpu.sh --platform macos\|ios\|ios-simulator` |
 | `ios-network` | `build-ios-network.sh --platform ios\|ios-simulator` |
-| `ios-storage` | `build-ios-storage.sh` |
-| `ios-compression` | `build-ios-zstd.sh` |
 | `kernel-host-tools` | `build-kernel-host-tools.sh`, after `prepare.sh --archive-manifest kernel-host-tools/archives.tsv` |
 | `x86-conformance` | none: prepared only |
 | `andarium-accessibility` | none: prepared only |
@@ -41,12 +39,6 @@ script below; per-platform contracts are under [`platforms/`](platforms).
   packaging requires them, so rebuild an older prefix without symbols before
   archiving an application.
 - `ios-network`: the iOS GLib/libslirp network closure.
-- `ios-storage`: the patch-managed GPT fdisk core as a static
-  `GPTFDisk.xcframework`. The standalone macOS Android launcher runs an
-  installed `sgdisk` instead (see the
-  [static disk contract](../android/lineage-24/README.md#static-disk-and-boot-contract)).
-- `ios-compression`: the decode-only zstd library as a static
-  `LibZstd.xcframework`.
 - `kernel-host-tools`: pahole and the static libelf the Darwin kernel build
   uses for BTF, at `.build/dependencies/kernel-host-tools`; patch-managed
   Darwin ports that run only on the build host.
@@ -132,9 +124,15 @@ software variant. The format-4 platform contract sets
 `gl_provider=zink-kosmickrisp` and `vk_provider=venus-kosmickrisp`. Prefix and
 runtime verification require exactly that provider set and reject a second
 Vulkan provider, an ambient loader, a `dlopen` or `dlsym` import in the
-renderer or KosmicKrisp, or a duplicate framework copy. Venus codecs are
-generated from the authenticated SDK registry at build time and are never
-installed payload.
+renderer or KosmicKrisp, or a duplicate framework copy. Prefix verification
+also rejects a framework that is not linked in the two-level namespace or has
+an import that names no library, and `Andarium/scripts/check-release-archive.py`
+refuses the same in an embedded binary: dyld would search every loaded image for
+each such symbol when the binary loads. KosmicKrisp links the system
+frameworks it uses by name and defines the optional Vulkan entrypoints it does
+not implement as NULL at link time, in a second link of the library. Venus
+codecs are generated from the authenticated SDK registry at build time and are
+never installed payload.
 
 The maintained virglrenderer series and the guest Mesa series under
 `tools/rootfs/vulkan/` form one compatibility epoch: changing either
@@ -169,7 +167,9 @@ regenerates it on an arm64 Debian host with the packages pinned in
 rewrites [`kosmickrisp-spirv/record.tsv`](kosmickrisp-spirv/record.tsv). The
 `dependency-kosmickrisp-spirv` tooling test fails when a topic changes its
 inputs without a regeneration; amend the blobs into the embed topic and
-regenerate the series.
+regenerate the series. It also fails when a blob divides the 32-bit maximum
+by a run-time value (`KK_WORKAROUND_22`): a device kernel tests the overflow
+of a product with the high word instead.
 
 ## Patch maintenance
 
@@ -227,7 +227,7 @@ Some workflows need further tools and fail naming the missing one:
 | --- | --- |
 | `ld.lld` (LLVM lld) | integration guest payloads, the x86 probe corpus |
 | erofs-utils (`mkfs.erofs`, `fsck.erofs`) and e2fsprogs (`debugfs`, `e2fsck`, `resize2fs`) | `tests/perf/make_geekbench_images.py`; erofs-utils alone for `guest-erofs-lz4` |
-| gptfdisk (`sgdisk`) | the Android launcher, `tools/boot_android.py` |
+| gptfdisk (`sgdisk`) | the starter image tools and the Steam launcher under `tools/rootfs/` |
 | GNU coreutils `timeout` | the oracle scripts under `tools/arm64-tests/` |
 | OpenSSL (`openssl`) | `tools/rootfs/provision.py` |
 | LLVM 22.1.8 `llvm-mc` | the instruction-table freshness tests, which skip without it |

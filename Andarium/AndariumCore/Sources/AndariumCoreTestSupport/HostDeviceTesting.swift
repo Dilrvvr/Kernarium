@@ -4,17 +4,20 @@ import AndariumCore
 
 extension HostDevice {
     /// An iPhone without haptics, a compass or a camera unless said otherwise,
-    /// for a test that does not care what kind of device it runs on. A test of
-    /// the kind or of one of those passes all of them, as the application does
+    /// and with nothing to lack of its signing (a Simulator's), for a test that
+    /// does not care what kind of device it runs on. A test of the kind or of
+    /// one of those passes all of them, as the application does
     /// (`HostDevice.init`).
     public init(
         name: String, processorCount: Int, memory: MemoryPolicy, freeStorageBytes: UInt64,
         runsGuestGraphics: Bool = true, supportsPointer: Bool = true, hasCompass: Bool = false,
-        hasCamera: Bool = false
+        hasCamera: Bool = false, memoryEntitlements: MemoryEntitlements = .notApplicable,
+        supportsPictureInPicture: Bool = false
     ) {
         self.init(
             name: name, processorCount: processorCount, memory: memory, freeStorageBytes: freeStorageBytes,
             runsGuestGraphics: runsGuestGraphics, supportsPointer: supportsPointer, idiom: .phone,
-            hasHaptics: false, hasCompass: hasCompass, hasCamera: hasCamera)
+            hasHaptics: false, hasCompass: hasCompass, hasCamera: hasCamera,
+            memoryEntitlements: memoryEntitlements, supportsPictureInPicture: supportsPictureInPicture)
     }
 }

@@ -23,15 +23,31 @@ protocol MicrophoneAccessSource {
 final class MicrophoneController {
     private weak var model: AppModel?
     private let source: any MicrophoneAccessSource
-    private let tell: @MainActor (Bool) -> Void
+    private let handOver: @MainActor (Bool) -> Void
+    /// The guest runs unseen and its microphone is closed whatever the switch
+    /// says: iOS would keep recording for a background audio session.
+    private var closedInBackground = false
 
-    /// `tell` hands the guest its microphone: on only while the switch shows
-    /// on, and never while access is out of reach.
+    /// `tell` hands the guest its microphone.
     init(model: AppModel, source: any MicrophoneAccessSource, tell: @escaping @MainActor (Bool) -> Void) {
         self.model = model
         self.source = source
-        self.tell = tell
+        handOver = tell
         model.microphoneState = source.state
+    }
+
+    /// `tell` hands the guest its microphone: on only while the switch shows
+    /// on, never while access is out of reach, and never while the guest runs
+    /// unseen.
+    private func tell(_ on: Bool) {
+        handOver(on && !closedInBackground)
+    }
+
+    /// The guest runs unseen (`true`: the guest records silence) or is back
+    /// (`false`: the microphone is as the switch shows).
+    func setClosedInBackground(_ closed: Bool) {
+        closedInBackground = closed
+        tell(model?.microphoneShownOn ?? false)
     }
 
     /// The switch changed, and the model has stored the choice.

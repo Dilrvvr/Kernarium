@@ -42,6 +42,8 @@ class SettingsTests(unittest.TestCase):
             "KERNARIUM_VCPU_COUNT": "2",
             "KERNARIUM_GUEST_MEMORY_MIB": "1536",
             "KERNARIUM_EXECUTION_ENGINE": "gadgets",
+            # Andarium's JIT follows an attached debugger, so the run says so.
+            "ANDARIUM_JIT": "0",
             "KERNARIUM_HOST_FORWARD": "tcp:127.0.0.1:21100-5555",
             "KERNARIUM_ANDROID_ADB_AUTH": "0",
             # An automated run keeps the phone silent.
@@ -56,6 +58,17 @@ class SettingsTests(unittest.TestCase):
              if name != "ANDARIUM_HAPTICS"},
             settings(haptics=True))
         self.assertEqual(andarium.HAPTICS_SETTING, "ANDARIUM_HAPTICS")
+
+    def test_the_stand_in_debugger_is_told_to_a_debug_build_unless_told_otherwise(
+        self
+    ) -> None:
+        self.assertNotIn("ANDARIUM_JIT_DEBUGGER", settings())
+        self.assertEqual(
+            settings(jit_debugger=True)["ANDARIUM_JIT_DEBUGGER"], "1")
+        self.assertEqual(
+            settings(jit_debugger=True,
+                     extra={"ANDARIUM_JIT_DEBUGGER": "0"}
+                     )["ANDARIUM_JIT_DEBUGGER"], "0")
 
     def test_the_haptics_setting_belongs_to_the_runner_s_own_option(
         self

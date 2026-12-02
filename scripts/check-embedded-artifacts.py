@@ -64,6 +64,23 @@ AOT artifact (--aot):
     partitions, the library list) equals what it was built with: a changed
     one is pending, as for the other artifacts.
 
+Acknowledgements (--acknowledgements, with --aot):
+  - an application that packages the AOT component, or an archive that may,
+    lists the notices of the accepted AOT artifact: the Acknowledgements
+    resource (the application's own copy with --app, else the work tree's)
+    records the SHA-256 of the licences.json it was generated from, and that
+    is the one the installed accepted artifact states, and its entry for the
+    translated libraries (title, notice texts, parent and required framework)
+    is the entry the generator renders from that licences.json. A list
+    generated from another artifact's notices, one that records none, or one
+    whose notices were edited, fails, and the message names the generator
+    (Andarium/scripts/acknowledgements.py). The generator needs the
+    dependency sources and the installed artifact; this check needs the
+    installed artifact alone. No decision covers it: the list is the
+    application's own statement of its licences. With the artifact not
+    installed, nothing can be compared and that fails too, though the
+    artifact's pending tools finding stays one a decision may cover.
+
 The inputs, the descriptors and the files the checks read must be clean in the
 work tree: an uncommitted change would be archived without a commit that
 records it.
@@ -96,12 +113,14 @@ import sys
 from pathlib import Path, PurePosixPath
 
 HERE = Path(__file__).resolve().parents[1]
-for _tools in ("kernel/common/artifacts", "android/lineage-24/tools", "tools/aot"):
+for _tools in ("kernel/common/artifacts", "android/lineage-24/tools", "tools/aot", "Andarium/scripts"):
     sys.path.insert(0, str(HERE / _tools))
+import acknowledgements as acknowledgements_generator  # noqa: E402
 import contract_checks  # noqa: E402
 import magisk_image  # noqa: E402
 import release_artifact  # noqa: E402
 import release_inputs  # noqa: E402
+import runtime_release_identity  # noqa: E402
 
 DECISION_ENV = "PENDING_INPUTS_DECISION"
 ANDROID_DESCRIPTOR = "android/lineage-24/metadata/accepted-release.env"
@@ -116,6 +135,14 @@ INSTALLED_AOT = ".build/android/aot"
 AOT_NAME = "UmlArm64Aot"
 PACKAGED_AOT = f"Frameworks/{AOT_NAME}.framework/{AOT_NAME}"
 AOT_SECTION = ("__TEXT", "__text")
+# The Acknowledgements resource, in the work tree and in the application, and
+# the keys under which it records the licences it was generated from
+# (Andarium/scripts/acknowledgements.py, which tests tie to these).
+ACKNOWLEDGEMENTS = "Andarium/Andarium/Shared/Acknowledgements.json"
+BUNDLED_ACKNOWLEDGEMENTS = "Acknowledgements.json"
+ACKNOWLEDGEMENTS_FROM = "generated_from"
+ACKNOWLEDGEMENTS_LICENCES = "aot_licences_sha256"
+ACKNOWLEDGEMENTS_GENERATOR = "Andarium/scripts/acknowledgements.py"
 PACKAGED_SYSTEM = "andarium-system"
 MANIFEST = "release-manifest.json"
 LAYOUT = "guest/partition-layout.json"
@@ -703,11 +730,13 @@ def check_blob_release(report, app, blob):
         return
     try:
         _, _, named = release_artifact.parse_blob_header(blob[:release_artifact.BLOB_HEADER_BYTES])
-        booted = release_artifact.release_identity(app / PACKAGED_SYSTEM)
-    except release_artifact.ArtifactError as error:
+        # The identity the launcher states: the manifest's own digest, and for
+        # a staged proof the staged-from manifest's as well.
+        booted = runtime_release_identity.read_identity(app / PACKAGED_SYSTEM)
+    except (release_artifact.ArtifactError, runtime_release_identity.IdentityError) as error:
         report.error("the packaged AOT blob cannot be compared with the packaged system", str(error))
         return
-    differing = [key for key in release_artifact.RELEASE_KEYS if named[key] != booted[key]]
+    differing = runtime_release_identity.differing(booted, named)
     if differing:
         report.error(
             "the packaged AOT blob was not made from the packaged system, so the application would run without it",
@@ -717,7 +746,67 @@ def check_blob_release(report, app, blob):
         report.note("the packaged AOT blob is made from the packaged system")
 
 
-def check_aot(repo, report, app):
+def check_acknowledgements(repo, report, app, installed, description, label):
+    """The Acknowledgements the application lists were generated from the
+    notices of the accepted AOT artifact installed at `installed`, whose
+    licences.json digest `description` (the verified artifact.json) states:
+    the digest is the one recorded, and the entry that lists the translated
+    libraries' notices is the one the generator renders from that licences.json,
+    text and visibility fields alike."""
+    resource = app / BUNDLED_ACKNOWLEDGEMENTS if app is not None else repo / ACKNOWLEDGEMENTS
+    regenerate = (
+        f"regenerate the list with {ACKNOWLEDGEMENTS_GENERATOR} (it reads the dependency sources "
+        f"that dependencies/prepare.sh verifies and the accepted AOT artifact installed below "
+        f"{INSTALLED_AOT}), then commit it")
+    try:
+        document = read_json(resource)
+    except (OSError, ValueError) as error:
+        report.error(
+            "the Acknowledgements cannot be compared with the notices of the accepted AOT artifact",
+            f"{resource} is unreadable: {error}")
+        return
+    generated = document.get(ACKNOWLEDGEMENTS_FROM)
+    recorded = generated.get(ACKNOWLEDGEMENTS_LICENCES) if isinstance(generated, dict) else None
+    if not isinstance(recorded, str):
+        report.error(
+            "the Acknowledgements record no digest of the AOT notices they were generated from",
+            f"{resource} has no {ACKNOWLEDGEMENTS_FROM}.{ACKNOWLEDGEMENTS_LICENCES}", regenerate)
+        return
+    expected = description["files"]["licences.json"]
+    if recorded != expected:
+        report.error(
+            f"the Acknowledgements list the notices of another AOT artifact than {label}",
+            f"{resource} was generated from licences.json {short(recorded)}; "
+            f"the accepted artifact's is {short(expected)}", regenerate)
+        return
+    # The digest says which artifact the list came from, not that the text it
+    # shows is that artifact's: the entry itself is compared.
+    try:
+        wanted = acknowledgements_generator.translated_project(
+            acknowledgements_generator.notices_of(read_json(installed / "licences.json")))
+    except (OSError, ValueError, acknowledgements_generator.Problem) as error:
+        report.error(f"the notices of {label} cannot be listed in the Acknowledgements", str(error))
+        return
+    projects = document.get("projects")
+    found = [project for project in projects if isinstance(project, dict)
+             and project.get("id") == wanted["id"]] if isinstance(projects, list) else []
+    if len(found) != 1:
+        report.error(
+            f"the Acknowledgements have {'no' if not found else 'more than one'} "
+            f"{wanted['id']} entry for the notices of {label}",
+            f"{resource} lists {len(found)}; the list has exactly one", regenerate)
+        return
+    if found[0] != wanted:
+        differing = sorted(key for key in set(found[0]) | set(wanted) if found[0].get(key) != wanted.get(key))
+        report.error(
+            f"the Acknowledgements' {wanted['id']} entry is not the one the notices of {label} produce",
+            f"{resource} differs from licences.json {short(expected)} in: {', '.join(differing)}",
+            regenerate)
+        return
+    report.note(f"the Acknowledgements list the notices of {label}")
+
+
+def check_aot(repo, report, app, acknowledgements=False):
     descriptor_path = repo / release_artifact.ACCEPTED_DESCRIPTOR
     accepted = None
     if descriptor_path.exists():
@@ -797,6 +886,13 @@ def check_aot(repo, report, app):
                 f"{label} is not installed, so its tools cannot be compared with this commit",
                 f"expected at {INSTALLED_AOT}/{release_directory} (install-release.py --aot-artifact)",
             )
+            if acknowledgements:
+                # What the list ought to carry is read from the installed
+                # artifact: without it nothing is compared, which no decision
+                # about the artifact's tools covers.
+                report.error(
+                    f"the Acknowledgements cannot be compared with the notices of {label}: it is not installed",
+                    f"expected at {INSTALLED_AOT}/{release_directory} (install-release.py --aot-artifact)")
         return
     try:
         description = release_artifact.verify(
@@ -804,6 +900,8 @@ def check_aot(repo, report, app):
     except release_artifact.ArtifactError as error:
         report.error(f"the installed AOT artifact is not the accepted one: {error}")
         return
+    if acknowledgements and (packaged or archives):
+        check_acknowledgements(repo, report, app, installed, description, label)
     changed = release_artifact.generator_changes(description, repo)
     if not changed:
         report.note(f"{label}: its generator inputs are the ones on this commit")
@@ -1137,12 +1235,17 @@ def main(argv=None):
                         help="check an accepted kernel bundle (repeatable)")
     parser.add_argument("--aot", action="store_true",
                         help="check the AOT artifact and, with --app, the framework that packages it")
+    parser.add_argument("--acknowledgements", action="store_true",
+                        help="with --aot, check that the Acknowledgements list the notices "
+                             "of the accepted AOT artifact")
     parser.add_argument("--decision", default=None,
                         help=f"the release IDs the user decided to ship as they are "
                              f"(default: ${DECISION_ENV})")
     options = parser.parse_args(argv)
     if not options.android_release and not options.kernel and not options.aot:
         parser.error("name an artifact: --android-release, --kernel or --aot")
+    if options.acknowledgements and not options.aot:
+        parser.error("--acknowledgements compares with the AOT artifact: name --aot too")
 
     repo = options.repository.resolve()
     decisions = parse_decisions(
@@ -1164,6 +1267,8 @@ def main(argv=None):
     if options.aot:
         covered += [release_artifact.ACCEPTED_DESCRIPTOR, ANDROID_DESCRIPTOR,
                     *release_artifact.GENERATOR_INPUTS]
+        if options.acknowledgements:
+            covered.append(ACKNOWLEDGEMENTS)
     for name in options.kernel:
         kernel = KERNELS[name]
         covered += [kernel["descriptor"], kernel["metadata"], *kernel["series"], *kernel["fragments"]]
@@ -1186,7 +1291,7 @@ def main(argv=None):
     for name in options.kernel:
         check_kernel(repo, report, name, options.app)
     if options.aot:
-        check_aot(repo, report, options.app)
+        check_aot(repo, report, options.app, options.acknowledgements)
     return report.finish()
 
 

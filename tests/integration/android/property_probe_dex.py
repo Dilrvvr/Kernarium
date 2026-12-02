@@ -188,6 +188,8 @@ OPCODES = {
     "add-int/lit8": (0xD8, "22b"),
     "and-int/2addr": (0xB5, "12x"),
     "int-to-byte": (0x8D, "12x"),
+    "int-to-float": (0x82, "12x"),
+    "aget-object": (0x46, "23x"),
     "aget-byte": (0x48, "23x"),
     "aput-byte": (0x4F, "23x"),
     "goto/16": (0x29, "20t"),

@@ -181,7 +181,7 @@ index f0cf216fd0db5b7b7170738d8c0541a72978c787..45bb7b7ecb42236676c3be8a60835e20
  
     for (unsigned i = 0u; i < ARRAY_SIZE(fixed); ++i) {
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index bfa9e96daccdf55c5d8fed7bf96acb09105be659..e84afbe9f311e68f646b729e89d52f64b2685b9e 100644
+index b9b532736485211caba6be7c32a2ba80aec8b85b..11f5c59c2a9ce71e876afd5e7c69fed5775765f1 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -759,6 +759,20 @@ if with_tests

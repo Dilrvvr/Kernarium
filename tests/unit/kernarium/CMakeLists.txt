@@ -33,6 +33,28 @@ uml_add_unit_test(NAME kernarium-key-wake
     COMMAND uml_kernarium_key_wake_tests
     LABELS kernarium)
 
+# The raise of the vCPU carriers' quality of service while a sound plays behind
+# the screen: which threads it takes, that the system reads it back, and that
+# nothing is left held by an end, a restart or a destroyed raise.
+add_executable(uml_kernarium_vcpu_qos_tests vcpu_qos_tests.cpp)
+target_include_directories(uml_kernarium_vcpu_qos_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/Kernarium/Runtime
+    ${PROJECT_SOURCE_DIR}/darwin)
+target_link_libraries(uml_kernarium_vcpu_qos_tests PRIVATE UML::DeviceGuestEnd)
+uml_add_unit_test(NAME kernarium-vcpu-qos
+    COMMAND uml_kernarium_vcpu_qos_tests
+    LABELS kernarium)
+
+# Which engine a boot request starts from: an application that states its
+# engine owns the choice, and the environment's selection is the fallback of a
+# request that states none.
+add_executable(uml_kernarium_engine_tests engine_tests.cpp)
+target_include_directories(uml_kernarium_engine_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/Kernarium/Runtime)
+uml_add_unit_test(NAME kernarium-engine
+    COMMAND uml_kernarium_engine_tests
+    LABELS kernarium)
+
 # The run loop of a launch that boots a restarting guest again, with a
 # recording machine in place of the guest.
 add_executable(uml_kernarium_restart_loop_tests restart_loop_tests.cpp)
@@ -62,12 +84,13 @@ if(TARGET UML::CameraDevice)
         LABELS "kernarium;camera")
 endif()
 
-# How an automation launch asks to start the background job with its guest.
-add_executable(uml_kernarium_automation_job_tests automation_job_tests.cpp)
-target_include_directories(uml_kernarium_automation_job_tests PRIVATE
+# How a Simulator launch asks for the null audio output, so that a test run
+# makes no sound on the Mac that hosts it.
+add_executable(uml_kernarium_audio_output_tests audio_output_tests.cpp)
+target_include_directories(uml_kernarium_audio_output_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/Kernarium/Runtime)
-uml_add_unit_test(NAME kernarium-automation-job
-    COMMAND uml_kernarium_automation_job_tests
+uml_add_unit_test(NAME kernarium-audio-output
+    COMMAND uml_kernarium_audio_output_tests
     LABELS kernarium)
 
 add_executable(uml_kernarium_adb_authorization_tests
@@ -135,6 +158,21 @@ uml_add_unit_test(NAME kernarium-android-root
     COMMAND uml_kernarium_android_root_tests
     LABELS kernarium)
 
+# The shape of the screen's edges an Android guest is told at boot: the boot
+# form's grammar, size and length against the golden vectors that the host's and
+# the guest helper's own tests read too (the fixture's path is the test's
+# argument, so the file has one copy), the argument and its prefix, the boot
+# request's field and the value the application keeps for the boots after the
+# first.
+add_executable(uml_kernarium_display_edges_tests display_edges_tests.cpp)
+target_include_directories(uml_kernarium_display_edges_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/Kernarium/Runtime
+    ${PROJECT_SOURCE_DIR}/darwin/device)
+uml_add_unit_test(NAME kernarium-display-edges
+    COMMAND uml_kernarium_display_edges_tests
+        ${PROJECT_SOURCE_DIR}/tests/unit/andarium/fixtures/edges-golden.txt
+    LABELS kernarium)
+
 # The installation identity an Android guest is given: the boot request's
 # statements and the file beside the data disk.
 add_executable(uml_kernarium_identity_tests identity_tests.cpp)
@@ -178,7 +216,8 @@ uml_add_unit_test(NAME kernarium-memory-pressure
 # What the application's loader does with the reports: delivery on the main queue
 # in order, one queued block per report that a replaced handler does not cancel,
 # a report forwarded after exit() has destroyed ordinary statics, which
-# runtime tables the loader takes, and the settling calls' plumbing. The
+# runtime tables the loader takes, the audio activity events and the background
+# mode, and the settling calls' plumbing. The
 # loader's forwarders and its table check
 # are file-local, so the test compiles the loader's source in one unit with the
 # test's head and tail.
@@ -212,6 +251,14 @@ uml_add_unit_test(NAME kernarium-loader-memory-pressure
     LABELS kernarium)
 uml_add_unit_test(NAME kernarium-loader-memory-pressure-exit
     COMMAND uml_kernarium_loader_memory_pressure_tests --exit
+    TIMEOUT 60
+    LABELS kernarium)
+uml_add_unit_test(NAME kernarium-loader-audio-activity
+    COMMAND uml_kernarium_loader_memory_pressure_tests --audio
+    TIMEOUT 60
+    LABELS kernarium)
+uml_add_unit_test(NAME kernarium-loader-publish
+    COMMAND uml_kernarium_loader_memory_pressure_tests --publish
     TIMEOUT 60
     LABELS kernarium)
 uml_add_unit_test(NAME kernarium-loader-api-table

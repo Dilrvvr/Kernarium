@@ -2,6 +2,7 @@
 
 #include "launcher.hpp"
 #include "block/android_boot.hpp"
+#include "block/android_display_edges.hpp"
 #include "block/android_identity.hpp"
 #include "camera/camera_layout.hpp"
 #include "options.hpp"
@@ -36,6 +37,15 @@ constexpr std::string_view boot_mode_option{"--android-boot-mode="};
 /* A bare flag: the normal boot's ramdisk is the release's own Magisk-patched
  * one, which only a release that carries root has. */
 constexpr std::string_view root_option{"--android-root"};
+/* A bare flag: the run's first boot carries the one-shot safe-mode argument
+ * (uml::android::safeModeArgument), which a release whose image has the init
+ * file for it turns into Android's own safe mode. */
+constexpr std::string_view safe_mode_option{"--android-safe-mode"};
+/* The shape of the screen's edges Android is told at boot
+ * (uml::android::displayEdgesArgument): the boot form of the display edges
+ * request, in the grammar of android_display_edges.hpp. Every boot of the run
+ * carries it, a restart included, and a recovery boot carries none. */
+constexpr std::string_view display_edges_option{"--android-display-edges="};
 constexpr std::string_view identity_option{"--android-identity="};
 constexpr std::string_view serial_option{"--android-serialno="};
 constexpr std::string_view net_mac_option{"--net-mac="};
@@ -63,6 +73,12 @@ constexpr std::string_view orientation_prefix{
  * the field passes it; a release's own command line may not carry it. */
 constexpr std::string_view compass_prefix{
 	"androidboot.kernarium.compass="};
+/* Tells the guest its host offers Bluetooth: init starts the Bluetooth HAL, the
+ * framework declares the Low Energy features and the stack comes up. Only a run
+ * that serves the HAL's stream passes it; a release's own command line may not
+ * carry it, or a host with no controller would start the stack. */
+constexpr std::string_view bluetooth_prefix{
+	"androidboot.kernarium.bluetooth="};
 /* Tells the guest its display is a 120 Hz one (the iOS runtime's
  * KernariumHostFeatures.hpp states it too). This launcher's display keeps its
  * 60 Hz mode and passes none; a release's own command line may not carry it. */
@@ -79,6 +95,11 @@ struct AndroidOptions {
 	bool boot_mode_set = false;
 	/* --android-root: boot the release's root ramdisk. */
 	uml::android::RootMode root = uml::android::RootMode::off;
+	/* --android-safe-mode: the run's first boot is a safe start. */
+	bool safe_mode = false;
+	/* --android-display-edges=: the value the run's boots carry, empty for
+	 * none. */
+	std::string display_edges;
 	/* The EDID density the GPU device advertises; 0 advertises none. */
 	std::uint32_t dots_per_inch = 0;
 	/* --android-identity=: the file that holds this installation's serial
@@ -150,6 +171,14 @@ AndroidOptions parse_options(int argc, char *const argv[])
 			throw std::invalid_argument(
 				"the Android timeout multiplier follows ncpus=");
 		if (uml::android::carriesPrefix(argument,
+						uml::android::safeModePrefix))
+			throw std::invalid_argument(
+				"the Android safe start follows --android-safe-mode");
+		if (uml::android::carriesPrefix(argument,
+						uml::android::displayEdgesPrefix))
+			throw std::invalid_argument(
+				"the Android screen shape follows --android-display-edges");
+		if (uml::android::carriesPrefix(argument,
 						uml::android::serialPrefix))
 			throw std::invalid_argument(
 				"the Android serial number follows --android-serialno or "
@@ -215,6 +244,29 @@ AndroidOptions parse_options(int argc, char *const argv[])
 				throw std::invalid_argument(
 					"--android-root may be specified only once");
 			options.root = uml::android::RootMode::on;
+			continue;
+		}
+		if (argument == safe_mode_option) {
+			if (options.safe_mode)
+				throw std::invalid_argument(
+					"--android-safe-mode may be specified only once");
+			options.safe_mode = true;
+			continue;
+		}
+		if (argument.starts_with(display_edges_option)) {
+			if (!options.display_edges.empty())
+				throw std::invalid_argument(
+					"--android-display-edges may be specified only once");
+			const auto value =
+				argument.substr(display_edges_option.size());
+			const auto check = uml::android::checkDisplayEdges(value);
+			if (check.verdict != uml::android::DisplayEdgesVerdict::accepted)
+				throw std::invalid_argument(
+					"--android-display-edges is not a screen shape (" +
+					std::string{uml::android::displayEdgesVerdictName(
+						check.verdict)} +
+					")");
+			options.display_edges = std::string{value};
 			continue;
 		}
 		if (argument.starts_with(boot_mode_option)) {
@@ -310,6 +362,13 @@ void print_usage()
 			"  --android-root (the normal boot's ramdisk is the release's own with\n"
 			"      Magisk patched in, which only a release that carries root has;\n"
 			"      recovery keeps its own)\n"
+			"  --android-safe-mode (the first boot of the run, never a restart or\n"
+			"      recovery, starts in Android's safe mode, in which Magisk keeps its\n"
+			"      modules off; a release whose image has the init file for it)\n"
+			"  --android-display-edges=1/WxH/top/bottom/rt/rb/pad (the screen's\n"
+			"      shape as the boot form of the display edges request, which every\n"
+			"      boot of the run but a recovery boot carries; W and H are the\n"
+			"      guest display's pixels; see android_display_edges.hpp)\n"
 			"  --android-identity=/absolute/identity.json (this installation's serial\n"
 			"      number and eth0 address, made when absent or when the data disk is\n"
 			"      new; without it, or --android-serialno and --net-mac, the guest\n"
@@ -343,7 +402,8 @@ void print_usage()
 std::vector<std::string> boot_command_line(
 	const std::vector<std::string> &host_arguments,
 	const uml::android::Storage &storage, const uml::android::BootSelection &boot,
-	std::uint32_t dots_per_inch, const std::optional<std::string> &serial)
+	std::uint32_t dots_per_inch, const std::optional<std::string> &serial,
+	bool safe_mode, unsigned boot_index, std::string_view display_edges)
 {
 	auto forwarded = host_arguments;
 	for (auto &argument : storage.kernelArguments(boot))
@@ -354,7 +414,7 @@ std::vector<std::string> boot_command_line(
 	if (const auto identity = storage.releaseIdentity())
 		if (auto argument = uml::emulator::aot_release_argument(
 			    identity->id, identity->manifestSha256,
-			    identity->systemSha256);
+			    identity->systemSha256, identity->asBuiltManifestSha256);
 		    !argument.empty())
 			forwarded.push_back(std::move(argument));
 	std::vector<std::string_view> launcher_prefixes{
@@ -363,9 +423,12 @@ std::vector<std::string> boot_command_line(
 		uml::camera::layoutArgumentPrefix,
 		orientation_prefix,
 		compass_prefix,
+		bluetooth_prefix,
 		high_refresh_prefix,
 		uml::android::lcdDensityPrefix,
-		uml::android::hwTimeoutMultiplierPrefix};
+		uml::android::hwTimeoutMultiplierPrefix,
+		uml::android::safeModePrefix,
+		uml::android::displayEdgesPrefix};
 	/* A run that has a serial number of its own drops the release's fixed
 	 * one; a run with none leaves the release's command line as it is. */
 	if (serial)
@@ -388,6 +451,23 @@ std::vector<std::string> boot_command_line(
 	/* Android init imports this as ro.boot.serialno and ro.serialno. */
 	if (serial)
 		forwarded.emplace_back(uml::android::serialArgument(*serial));
+	/* The safe start is the run's first boot alone: a restart boots without it,
+	 * and so does recovery. */
+	if (const auto safe = uml::android::safeModeArgument(
+		    safe_mode, boot_index,
+		    boot.mode == uml::android::BootMode::recovery);
+	    !safe.empty()) {
+		forwarded.emplace_back(safe);
+		std::fputs("Android: the first boot starts in safe mode\n", stderr);
+	}
+	/* The screen's shape is every boot's, and a recovery boot's none. */
+	if (auto edges = uml::android::displayEdgesArgument(
+		    display_edges, boot.mode == uml::android::BootMode::recovery);
+	    !edges.empty()) {
+		forwarded.push_back(std::move(edges));
+		std::fputs("Android: told the screen's shape at this boot\n",
+			   stderr);
+	}
 	std::fprintf(
 		stderr,
 			"Android rootfs %s, %s boot, system disk %s, data disk %s\n",
@@ -401,9 +481,21 @@ std::vector<std::string> boot_command_line(
 
 /* What the identity file did, without the values: they are the installation's
  * own and this host message carries neither. */
-void announce_identity(uml::android::IdentityOutcome outcome)
+void announce_identity(const uml::android::ResolvedIdentity &resolved)
 {
-	switch (outcome) {
+	/* The Bluetooth values are the application's controller's: the launcher
+	 * has none and says only what became of them. */
+	if (resolved.outcome == uml::android::IdentityOutcome::kept &&
+	    resolved.bluetoothOutcome == uml::android::BluetoothOutcome::created)
+		std::fputs("Android: made the installation's Bluetooth values\n",
+			   stderr);
+	else if (resolved.outcome != uml::android::IdentityOutcome::unsaved &&
+		 resolved.bluetoothOutcome ==
+			 uml::android::BluetoothOutcome::unsaved)
+		std::fputs("Android: the Bluetooth values cannot be kept; this "
+			   "start uses values it will not keep\n",
+			   stderr);
+	switch (resolved.outcome) {
 	case uml::android::IdentityOutcome::created:
 		std::fputs("Android: made the installation's identity\n", stderr);
 		break;
@@ -491,11 +583,13 @@ int main(int argc, char *argv[], char *envp[])
 					release / uml::android::releaseLayout),
 				data_disk, options.data_gib,
 				{.file = options.identity_file,
-				 .stated = {options.serial, std::nullopt}});
+				 .stated = {options.serial, std::nullopt},
+				 .images = {release / uml::android::releaseSystemDisk,
+					    release / uml::android::releaseRootBootImage}});
 			const auto &prepared_disk = installation.disk;
 			const auto &resolved = installation.identity;
 			announce_data_disk(prepared_disk, options.data_gib);
-			announce_identity(resolved.outcome);
+			announce_identity(resolved);
 			if (resolved.identity.ethernetMac)
 				options.forwarded.emplace_back(
 					std::string{net_mac_option} +
@@ -511,20 +605,22 @@ int main(int argc, char *argv[], char *envp[])
 			options.forwarded =
 				boot_command_line(
 					host_arguments, storage, boot, options.dots_per_inch,
-					serial);
+					serial, options.safe_mode, 0U, options.display_edges);
 			/* The mode the user gave picks the first boot's ramdisk only: a
 			 * guest that restarts has said what it wants in the disk's
 			 * bootloader message. */
 			configuration.restart_command_line =
 				[host_arguments, storage, serial,
 				 dots_per_inch = options.dots_per_inch,
-				 root = options.root] {
+				 root = options.root,
+				 display_edges = options.display_edges] {
 					const auto next = storage.selectRestartBoot(root);
 					if (next.bootloaderConsumed)
 						say_bootloader_consumed();
+					/* A restart is never a safe start. */
 					return boot_command_line(
 						host_arguments, storage, next.boot, dots_per_inch,
-						serial);
+						serial, false, 1U, display_edges);
 				};
 		}
 		return uml::app::runEmbeddedKernel(

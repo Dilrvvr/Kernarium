@@ -23,3 +23,4 @@ void postInterruptionBegan();
 // What the system posts when the interrupter lets go, with its advice on
 // resuming.
 void postInterruptionEnded(bool shouldResume);
+

@@ -1,0 +1,24 @@
+Settings:
+    <0>android.kernarium.edges::timeout-total:
+      expirationTime=86440117, windowSizeMs=86400000, countLimit=10, countInWindow=0, inQuotaTime=0
+  JOB #u0a49/-100: e0ba9ce com.android.providers.downloads/.DownloadIdleService
+    u0a49 tag=*job*r/com.android.providers.downloads/.DownloadIdleService
+    Source: uid=u0a49 user=0 pkg=com.android.providers.downloads
+  JOB #u0a89/7301: 1c5e4db android.kernarium.edges/.EdgesJobService
+    u0a89 tag=*job*r/android.kernarium.edges/.EdgesJobService
+    Source: uid=u0a89 user=0 pkg=android.kernarium.edges
+    JobInfo:
+      Service: android.kernarium.edges/.EdgesJobService
+      Trigger content URIs:
+        0 content://settings/global/kernarium_display_edges
+      Trigger update delay: +500ms
+      Trigger max delay: +1s0ms
+    Required constraints: FLEXIBILITY CONTENT_TRIGGER [0x4200000]
+  JOB #u0a89/7303: d901b2c android.kernarium.edges/.EdgesJobService
+    u0a89 tag=*job*r/android.kernarium.edges/.EdgesJobService
+    Source: uid=u0a89 user=0 pkg=android.kernarium.edges
+    JobInfo:
+      Service: android.kernarium.edges/.EdgesJobService
+      Minimum latency: +8m39s466ms
+      Max execution delay: +8m40s466ms
+    Required constraints: TIMING_DELAY DEADLINE FLEXIBILITY [0xc0200000]

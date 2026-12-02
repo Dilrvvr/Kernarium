@@ -299,10 +299,10 @@ index 318a0cbd32a608cab739ff7ebc066b1b1c052af3..b09a76d3b6220a88cddf39dbc0ce4497
     msl_emit_io_blocks(&ctx, shader);
     if (shader->info.stage == MESA_SHADER_FRAGMENT &&
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index d8c39cafb8859ed2b2daebc9bee986aad6893702..6dc7d2003bb63f518a0f8a26e8bcf918108538c8 100644
+index e8cf118426a4c1858e9cbd8dc811e4e5a203941e..cc1b67350ff6d7633b360673e826946e288081f4 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -1017,6 +1017,20 @@ if with_tests
+@@ -1026,6 +1026,20 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  

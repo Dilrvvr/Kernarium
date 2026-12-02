@@ -45,7 +45,20 @@ Presentation:
   teardown. Fenced Virgl submissions retire only after the renderer reports
   the host-owned timeline cookie, and commands that mutate or tear down
   renderer state wait for deferred fences. A refused command buffer or
-  transfer fails alone.
+  transfer fails alone. A timer polls the held fences from the moment the
+  first is held: 100 us after it, and each poll that retires nothing waits
+  twice as long as the one before, to 1 ms at most; any command that hands the
+  host work, a held command and a retirement start over at 100 us, a later tick
+  coming forward to that and an earlier one staying. Before the device runs a
+  command it looks at the held fences if 100 us have passed since the last
+  look, so a fence that is ready is answered ahead of a long command. The
+  transport publishes the used entries at once and never waits for the guest
+  to read its interrupt descriptor: a notification the descriptor does not
+  take is kept pending for its queue, once however many entries were
+  published, and written when the descriptor takes it, while the thread
+  serves the renderer. A queue's stop, a reset and a replaced descriptor drop
+  it. One poll serves every Virgl context; each Venus context is polled
+  itself.
 - AppKit and UIKit share the Metal presentation layer. A Virgl scanout reaches
   the native display as the Metal texture Zink exported, when that texture
   holds exactly the scanout's source image; anything else takes the CPU
@@ -574,6 +587,8 @@ These are the run-time guarantees of the host KosmicKrisp driver as this
 project's Mesa series patches it; the series and its regression suites are in
 [`../dependencies/README.md`](../dependencies/README.md).
 
+- The driver library binds every import to the library that exports it, so
+  loading it searches no loaded image for a symbol.
 - The driver never hands Metal a texture view it cannot make, because Metal
   answers one with an assertion that ends the process. Such a view fails with
   `VK_ERROR_OUT_OF_DEVICE_MEMORY`; a 3D view of a non-3D image is made as the

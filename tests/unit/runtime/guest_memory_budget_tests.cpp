@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -1131,6 +1132,28 @@ void theAddressSpaceBoundsTheRamByTheWindowItNeeds()
 	}
 }
 
+/* The figure the reading of the entitlements takes of a measured run: a run
+ * that was not measured has none, and one measured as none holds no guest,
+ * where address_space_guest_memory_mib(0) says "no bound". */
+void aMeasuredRunIsNeverTakenForAnUnmeasuredOne()
+{
+	constexpr std::uint64_t gib = 1024 * mib;
+	static_assert(!budget::measured_address_space_guest_memory_mib(std::nullopt));
+	static_assert(budget::measured_address_space_guest_memory_mib(0) == 0u,
+		"a measured run of none holds no guest");
+	static_assert(budget::measured_address_space_guest_memory_mib(1) == 0u);
+	static_assert(budget::measured_address_space_guest_memory_mib(6 * gib) ==
+		1984u, "the iPad mini 6's run");
+	static_assert(budget::measured_address_space_guest_memory_mib(5 * gib) ==
+		1472u);
+	static_assert(budget::address_space_guest_memory_mib(0) ==
+		budget::guest_memory_range_maximum_mib,
+		"the figure of a run that is not stated is the whole range");
+	for (std::uint64_t run = 1; run <= 80 * gib; run += 97 * mib)
+		require(budget::measured_address_space_guest_memory_mib(run) ==
+			budget::address_space_guest_memory_mib(run));
+}
+
 /* A process signed without the entitlements, on a device whose limit leaves a
  * default of 2 GiB or more, still gets a default, an offered maximum and a
  * conservative size its window fits: the ceiling follows the address space, and
@@ -1323,6 +1346,8 @@ int main()
 			theNativeWindowIsTheRamItsAllowanceAndTheFixedSpan},
 		{"the-address-space-bounds-the-ram-by-the-window-it-needs",
 			theAddressSpaceBoundsTheRamByTheWindowItNeeds},
+		{"a-measured-run-is-never-taken-for-an-unmeasured-one",
+			aMeasuredRunIsNeverTakenForAnUnmeasuredOne},
 		{"an-address-space-holds-the-ceiling-the-default-and-every-size-offered",
 			anAddressSpaceHoldsTheCeilingTheDefaultAndEverySizeOffered},
 		{"a-process-with-no-room-for-a-window-admits-no-size-and-offers-none",

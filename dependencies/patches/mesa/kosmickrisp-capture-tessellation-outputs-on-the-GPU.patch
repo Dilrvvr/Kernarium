@@ -844,7 +844,7 @@ index 1751488594bea2cd426353b07e24ab4c82d5295c..ff1f36fb770cde1d4508dceec05b49e0
  
        mesa_shader_stage logical_stage = nir_shaders[i]->info.stage;
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 0ce7f35e050fcd6d31989282acdd8e92048e7228..0ac4f683eaace636ecef990b838babf78e712123 100644
+index ed974a512a1eb9c26984dbabd30099063effd321..0cdebbf5690213b2adde248c9fb169947cc0fb73 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -276,6 +276,26 @@ if with_tests

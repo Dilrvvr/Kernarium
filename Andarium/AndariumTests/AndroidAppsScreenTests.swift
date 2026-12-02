@@ -112,7 +112,7 @@ final class AndroidAppsScreenTests {
             return
         }
         let card = try #require(labelled("\u{201C}Comet Hop\u{201D} is waiting", in: controller.view))
-        #expect(card.accessibilityLabel?.contains("The app opens once Android has started.") == true)
+        #expect(card.accessibilityLabel?.contains("The app opens once Android starts.") == true)
         // The notice keeps its own buttons, and the card sits above it.
         let notice = try #require(labelled("System image update didn\u{2019}t finish", in: controller.view))
         #expect(card.accessibilityFrame.maxY <= notice.accessibilityFrame.minY + 1, "the card is above the notice")

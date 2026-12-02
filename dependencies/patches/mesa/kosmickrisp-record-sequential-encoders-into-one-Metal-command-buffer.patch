@@ -796,7 +796,7 @@ index 2db571e81f8dbbeb9dbe032215dd5bdb9aa4a886..ce5aa43bac0921d9001d5cf72ae2fbae
  
  static inline struct kk_device *
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 34a1c315eb79ed07db4d1ef8d620c2fe0c920545..b7ac08ca99af70683277d4e16e1d3e55b1f711c8 100644
+index 07a6ddc1cc762571c2d37e6cc60a9d64c6317f9e..2990e19e10da57c0995a0450f0de8409d4cbe387 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -1120,6 +1120,39 @@ if with_tests

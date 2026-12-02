@@ -72,6 +72,11 @@ private:
 inline constexpr std::chrono::seconds routeRetryInterval(1);
 inline constexpr std::chrono::seconds routeWaitLimit(15);
 
+/* The wait's budget is awake time. A look at the wait that comes this long
+ * after the one before it (three polls) means the thread did not run: the app
+ * was suspended, and the clock the wait reads counts through a suspension. */
+inline constexpr std::chrono::seconds routeWaitGap(3);
+
 /* What the sink waits for. It names the cause in its notices, so that a log
  * tells a refused activation from a missing route. */
 enum class WaitCause : std::uint8_t {
@@ -79,17 +84,25 @@ enum class WaitCause : std::uint8_t {
     route,
     // The system would not activate the session.
     session,
+    // The output of a stream with a cushion did not start or restart.
+    restart,
 };
 
 /* The deadline of that wait. A wait ends when the output runs, when the stream
  * stops, is released or is configured again, and when an interruption takes
  * the stream: the interruption owns the mute then, has its own way back, and
- * the route is asked about afresh when it ends, with a full limit. */
+ * the route is asked about afresh when it ends, with a full limit.
+ *
+ * Its budget is awake time: `look` moves the deadline on by a gap that was a
+ * suspension, and owes one attempt, which comes before any expiry, so that a
+ * wait that slept through a suspension never expires at the wake with no
+ * attempt made. */
 class RouteWait final {
 public:
     using Clock = std::chrono::steady_clock;
 
     static constexpr auto limit = routeWaitLimit;
+    static constexpr auto gap = routeWaitGap;
 
     /* Starts waiting at `now`, unless a wait is under way: asking again does
      * not extend it, but says what is awaited now. */
@@ -99,31 +112,171 @@ public:
         if (!waiting_) {
             waiting_ = true;
             since_ = now;
+            looked_ = now;
+            owed_ = false;
         }
     }
 
-    void end() noexcept { waiting_ = false; }
+    void end() noexcept
+    {
+        waiting_ = false;
+        owed_ = false;
+    }
 
     [[nodiscard]] bool waiting() const noexcept { return waiting_; }
 
     [[nodiscard]] WaitCause cause() const noexcept { return cause_; }
 
+    /* The wait is looked at, on the device thread, at every turn and wherever
+     * a call that may have blocked ended (a failure site, the beginning of an
+     * interruption). When more than `gap` passed since the last look the
+     * thread was not running: all
+     * of that but the interval of an ordinary turn is not budget, and the
+     * answer is how long the gap was (zero for an ordinary turn). One attempt
+     * is owed before the wait may expire, unless its budget was spent before
+     * the gap: a thread that stalls again and again then never keeps a wait
+     * from ending. */
+    [[nodiscard]] Clock::duration look(Clock::time_point now) noexcept
+    {
+        if (!waiting_)
+            return Clock::duration::zero();
+        const auto passed = now - looked_;
+        const bool spent = looked_ - since_ >= limit;
+        looked_ = now;
+        if (passed <= gap)
+            return Clock::duration::zero();
+        since_ += passed - routeRetryInterval;
+        if (!spent)
+            owed_ = true;
+        return passed;
+    }
+
+    /* An attempt to start the output was made, or the poll that makes it
+     * found it must not (another app plays). */
+    void attempted() noexcept { owed_ = false; }
+
+    [[nodiscard]] bool attemptOwed() const noexcept { return owed_; }
+
     [[nodiscard]] bool expired(Clock::time_point now) const noexcept
     {
-        return waiting_ && now - since_ >= limit;
+        return waiting_ && !owed_ && now - since_ >= limit;
     }
 
 private:
     bool waiting_ {};
+    bool owed_ {};
     WaitCause cause_ {WaitCause::route};
     Clock::time_point since_ {};
+    Clock::time_point looked_ {};
 };
+
+/* What a failed start or restart of the output is. A stream with the cushion's
+ * slots on iOS waits for the output in the mute, with the wait's deadline, so
+ * that the sound it holds is kept; only the expiry gives up. Everything else
+ * fails as it always did: a stream with no cushion, a platform with no mute to
+ * wait in, and a failure that is an exception. */
+enum class FailureAction : std::uint8_t {
+    // The output fails: its periods go back, the session is given back.
+    fail,
+    // The output waits and is asked again.
+    wait,
+    // The wait's deadline has passed: the wait ends (see ExpiryAction).
+    expire,
+};
+
+[[nodiscard]] constexpr FailureAction failureAction(bool cushionSlots,
+    bool muteAvailable, bool raised, bool expired) noexcept
+{
+    if (!cushionSlots || !muteAvailable || raised)
+        return FailureAction::fail;
+    return expired ? FailureAction::expire : FailureAction::wait;
+}
+
+/* How a wait whose deadline passed ends, whoever sees it, the poll or a site:
+ * every ticket is retired, once (the wait is over, so no second look finds it
+ * expired), the session is given back, the failure is said, and the stream
+ * keeps running, so that the next change of the route or the next start asks
+ * the output again. */
+struct ExpiryAction final {
+    // The player stops and the engine pauses first, so that the periods that
+    // go back are not played later and no output runs without a session.
+    bool stopOutput {};
+    bool retireTickets {};
+    bool releaseSession {};
+    bool sayFailure {};
+    bool keepRunning {};
+    bool endWait {};
+
+    [[nodiscard]] constexpr bool operator==(const ExpiryAction&) const noexcept =
+        default;
+};
+
+[[nodiscard]] constexpr ExpiryAction expiryAction() noexcept
+{
+    return {.stopOutput = true,
+        .retireTickets = true,
+        .releaseSession = true,
+        .sayFailure = true,
+        .keepRunning = true,
+        .endWait = true};
+}
+
+/* What the muted sink does at a turn of the device thread, from what it knows.
+ * Nothing activates a session unless the stream runs and is muted (the guest's
+ * stop ends both), no attempt is made over one in flight, an expired wait ends
+ * before it asks again, and an attempt waits for the poll and for the other
+ * apps to be quiet. */
+enum class PollAction : std::uint8_t {
+    idle,
+    // The wait ends (ExpiryAction).
+    expire,
+    // The session and the engine are taken back, on another thread.
+    attempt,
+    // The poll was due and another app plays: no attempt.
+    declined,
+};
+
+struct PollInputs final {
+    bool running {};
+    bool muted {};
+    bool resumptionInFlight {};
+    bool interrupted {};
+    bool expired {};
+    bool pollDue {};
+    bool otherAudioPlaying {};
+};
+
+[[nodiscard]] constexpr PollAction pollAction(const PollInputs& in) noexcept
+{
+    if (!in.running || !in.muted)
+        return PollAction::idle;
+    if (!in.resumptionInFlight && !in.interrupted && in.expired)
+        return PollAction::expire;
+    if (in.resumptionInFlight || !in.pollDue)
+        return PollAction::idle;
+    return in.otherAudioPlaying ? PollAction::declined : PollAction::attempt;
+}
+
+/* Whether the thread that takes the session back may activate it. An attempt
+ * the system did not advise (the poll's, or the end of an interruption with no
+ * advice to resume) of a stream with the cushion's sound checks that no other
+ * app plays immediately before, inside the session's own guard, which is the
+ * only place that keeps another app's session from being taken; one that the
+ * system advised is not asked again. */
+[[nodiscard]] constexpr bool mayActivate(
+    bool unadvised, bool otherAudioPlaying) noexcept
+{
+    return !unadvised || !otherAudioPlaying;
+}
 
 /* How an attempt to take the session and the engine back, made on another
  * thread, ended. */
 enum class ResumeResult : std::uint8_t {
     // The system would not activate the session: another app still holds it.
     sessionRefused,
+    // The activation was not made: what it was decided on moved (the session
+    // was taken again, the mode is paused or the host holds the guest).
+    superseded,
     // The session is active and the output has no route.
     noRoute,
     engineFailed,
@@ -146,20 +299,27 @@ enum class HandbackAction : std::uint8_t {
  * when an interruption began since the attempt started (the interruption owns
  * the stream again, whatever the attempt found) or, for an engine that runs,
  * when the engine's configuration or the route changed since (the engine the
- * attempt started may be gone already). */
-[[nodiscard]] constexpr HandbackAction handback(
-    ResumeResult result, bool interruptedSince, bool changedSince) noexcept
+ * attempt started may be gone already), or another app plays
+ * (`otherAudioPlaying` is read only for a stream that waits with a cushion). */
+[[nodiscard]] constexpr HandbackAction handback(ResumeResult result,
+    bool interruptedSince, bool changedSince,
+    bool otherAudioPlaying = false) noexcept
 {
     if (interruptedSince)
         return HandbackAction::stayMuted;
     switch (result) {
     case ResumeResult::sessionRefused:
+    case ResumeResult::superseded:
         return HandbackAction::stayMuted;
     case ResumeResult::noRoute:
         return HandbackAction::waitForRoute;
     case ResumeResult::engineFailed:
         return HandbackAction::fail;
     case ResumeResult::ready:
+        // The session is already taken; another app that plays is a reason to
+        // stay muted, not to play over it.
+        if (otherAudioPlaying)
+            return HandbackAction::stayMuted;
         return changedSince ? HandbackAction::askAgain : HandbackAction::play;
     }
     return HandbackAction::fail;

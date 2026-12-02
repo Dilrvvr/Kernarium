@@ -31,6 +31,8 @@ public struct LaunchOverrides: Equatable, Sendable {
         /// (the host's device is not an iPhone, as in a Mac test); "0" as an
         /// iPad's.
         case followsOrientation
+        /// "safeArea", "bottom" or "whole": the stored "Screen area" this run starts with.
+        case screenArea
     }
 
     public var vCPUCount: Int?
@@ -50,6 +52,8 @@ public struct LaunchOverrides: Equatable, Sendable {
     /// Whether the guest follows the device's orientation, where the launch
     /// states it instead of the device's idiom deciding.
     public var followsDeviceOrientation: Bool?
+    /// The "Screen area" this run starts with, in place of the stored choice, which stays as it is.
+    public var screenArea: ScreenArea?
 
     public init() {}
 
@@ -84,6 +88,7 @@ public struct LaunchOverrides: Equatable, Sendable {
         erase = value(.erase) == "1"
         statistics = flag(.stats)
         followsDeviceOrientation = flag(.followsOrientation)
+        screenArea = value(.screenArea).flatMap { ScreenArea(rawValue: $0) }
         if let name = value(.instance), (1...64).contains(name.utf8.count),
            name.utf8.allSatisfy({
                (65...90).contains($0) || (97...122).contains($0) ||

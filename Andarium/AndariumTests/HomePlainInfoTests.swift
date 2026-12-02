@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if !FEEDBACK_MAIL
+
 import AndariumCore
 import AndariumCoreTestSupport
 import SwiftUI
@@ -7,7 +9,8 @@ import Testing
 import UIKit
 @testable import Andarium
 
-/// Home has no toolbar menu: Info is a plain button.
+/// A build that has no Send feedback has no toolbar menu: Info is the plain
+/// button it has always been.
 @MainActor
 @Suite(.serialized)
 struct HomePlainInfoTests {
@@ -48,3 +51,4 @@ struct HomePlainInfoTests {
     }
 }
 
+#endif

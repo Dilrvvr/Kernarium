@@ -345,6 +345,12 @@ RunResult load_store_rcpc(CpuState &cpu, GuestMemory &memory,
 	const unsigned base_register = (instruction >> 5) & 31U;
 	const unsigned transfer = instruction & 31U;
 	const auto base = cpu.read_register(base_register, true);
+	/* An SP base is checked for 16-byte alignment before the offset is
+	 * added, so an access that is aligned by its own address still faults,
+	 * at SP. */
+	if (base_register == 31U && (base & 15U) != 0)
+		return alignment_fault(cpu.untag_data_address(base), instruction,
+				       !load);
 	const auto tagged_address = base + static_cast<std::uint64_t>(offset);
 	const auto address = cpu.untag_data_address(tagged_address);
 	if (single_copy_alignment_faults(address, size))

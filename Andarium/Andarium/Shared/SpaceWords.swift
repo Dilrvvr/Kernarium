@@ -11,7 +11,7 @@ enum StartSpaceWords {
 
     static func message(neededBytes: UInt64, freeBytes: UInt64, device: String) -> String {
         String(
-            localized: "The virtual machine needs \(Formats.size(bytes: neededBytes)) of free space to start, for the data it writes. This \(device) has \(Formats.size(bytes: freeBytes)) free.")
+            localized: "Starting needs \(Formats.size(bytes: neededBytes)) free. This \(device) has \(Formats.size(bytes: freeBytes)).")
     }
 }
 
@@ -45,12 +45,12 @@ enum SpacePauseWords {
             if pause.stillShort {
                 return String(localized: LocalizedStringResource("Only \(free) is free. Free up more space, then resume. \(guest) needs \(needed) free to continue.", locale: locale))
             }
-            return String(localized: LocalizedStringResource("This device has \(free) of free space left, too little for \(guest) to keep writing. Free up space, then resume. \(guest) needs \(needed) free to continue.", locale: locale))
+            return String(localized: LocalizedStringResource("\(free) is free. Free up space, then resume: \(guest) needs \(needed) free.", locale: locale))
         case .notPaused:
             if pause.stillShort {
-                return String(localized: LocalizedStringResource("Only \(free) is free, and \(guest) is still running. Shut it down before the space runs out, or free up more space and check again. \(guest) needs \(needed) free to continue.", locale: locale))
+                return String(localized: LocalizedStringResource("Only \(free) is free. Shut \(guest) down before space runs out, or free up more and check again: it needs \(needed).", locale: locale))
             }
-            return String(localized: LocalizedStringResource("This device has \(free) of free space left and \(guest) could not be paused. Shut it down before the space runs out, or free up space and check again.", locale: locale))
+            return String(localized: LocalizedStringResource("Only \(free) is free. Shut \(guest) down before space runs out, or free up space and check again.", locale: locale))
         }
     }
 

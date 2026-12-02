@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# A host that offers Bluetooth (androidboot.kernarium.bluetooth=1, which the host
+# passes only when its Bluetooth switch is on) gets the stack with Low Energy
+# GATT and no other profile: every profile the inherited product turns on is
+# turned off, and the controller the host emulates has no vendor commands. These
+# are not read-only properties; they are set before the stack starts, and a boot
+# without the argument leaves them as the image's build gave them. A platform rc
+# on system_ext, like kernarium_safe_mode.rc: init runs it as itself, and
+# vendor_init would need a permission per property type.
+on early-init && property:ro.boot.kernarium.bluetooth=1
+    setprop bluetooth.profile.gatt.enabled true
+    setprop bluetooth.profile.a2dp.source.enabled false
+    setprop bluetooth.profile.asha.central.enabled false
+    setprop bluetooth.profile.avrcp.target.enabled false
+    setprop bluetooth.profile.bap.broadcast.assist.enabled false
+    setprop bluetooth.profile.bap.unicast.client.enabled false
+    setprop bluetooth.profile.bas.client.enabled false
+    setprop bluetooth.profile.ccp.server.enabled false
+    setprop bluetooth.profile.csip.set_coordinator.enabled false
+    setprop bluetooth.profile.hap.client.enabled false
+    setprop bluetooth.profile.hfp.ag.enabled false
+    setprop bluetooth.profile.hid.device.enabled false
+    setprop bluetooth.profile.hid.host.enabled false
+    setprop bluetooth.profile.map.server.enabled false
+    setprop bluetooth.profile.mcp.server.enabled false
+    setprop bluetooth.profile.opp.enabled false
+    setprop bluetooth.profile.pan.nap.enabled false
+    setprop bluetooth.profile.pan.panu.enabled false
+    setprop bluetooth.profile.pbap.server.enabled false
+    setprop bluetooth.profile.vcp.controller.enabled false
+    setprop bluetooth.core.le.vendor_capabilities.enabled false
+    setprop bluetooth.ble.vnd.included false

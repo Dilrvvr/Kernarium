@@ -805,8 +805,10 @@ struct CameraFlowTests {
 @MainActor
 struct CameraRowTests {
     @Test func cameraFollowsMicrophone() {
-        let rows = CapabilitiesSection.rows(hapticsAvailable: true)
+        let rows = CapabilitiesSection.rows(hapticsAvailable: true, bluetoothOffered: false)
         #expect(rows == [.location, .microphone, .camera, .haptics])
-        #expect(CapabilitiesSection.rows(hapticsAvailable: false) == [.location, .microphone, .camera])
+        #expect(
+            CapabilitiesSection.rows(hapticsAvailable: false, bluetoothOffered: false)
+                == [.location, .microphone, .camera])
     }
 }

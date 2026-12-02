@@ -199,6 +199,8 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     var contactDidChange: (@MainActor (_ slot: Int, _ pressed: Bool) -> Void)?
     var scale = GuestDisplayScale.points
     @objc private(set) var umlGuestResizeInProgress = false
+    /// A host resize has ended: the final layout was reported while it ran, and the flag is clear.
+    var resizeDidEnd: (@MainActor () -> Void)?
     private var touchContacts = GuestTouchContacts<ObjectIdentifier>()
     private var guestContentSize: CGSize?
     private var hardwareFocusWanted = false
@@ -312,6 +314,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             name: .guestDisplayResizeDidEnd,
             object: self
         )
+        resizeDidEnd?()
     }
 
     @objc(umlSetGuestDisplayWidth:height:)

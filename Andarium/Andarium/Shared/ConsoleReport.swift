@@ -40,6 +40,16 @@ enum ConsoleReport {
         active ? "Andarium: application active" : "Andarium: application inactive"
     }
 
+    #if ANDARIUM_BLUETOOTH && DEBUG
+    /// The run's Bluetooth report (`BluetoothReport.text`: fixed words and
+    /// counts) for a launch that states `ANDARIUM_BLUETOOTH_REPORT_SECONDS`:
+    /// one console line for each line of the report, each behind the words the
+    /// harness looks for, printed as one group.
+    static func bluetooth(_ report: String) -> String {
+        report.split(separator: "\n").map { "Andarium bluetooth report: \($0)" }.joined(separator: "\n")
+    }
+    #endif
+
     /// The line a statistics launch prints after each reading, for the iPad
     /// harness to read: the figures the screens show, the guest RAM the iPad
     /// holds and the boot they belong to. Sizes are whole mebibytes; a figure

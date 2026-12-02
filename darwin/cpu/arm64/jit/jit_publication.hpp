@@ -137,8 +137,16 @@ class JitBlockPublication final {
 public:
   [[gnu::always_inline]] explicit JitBlockPublication(
       JitStoreParticipant &participant) noexcept
-      : participant_{participant} {
-    current_jit_store_participant = &participant_;
+      : JitBlockPublication{participant, current_jit_store_participant} {}
+
+  /* `current` is this thread's current_jit_store_participant: a loop that
+   * publishes for every block it runs resolves the cell once, since a
+   * thread-local lookup is a call on Apple hosts. */
+  [[gnu::always_inline]] JitBlockPublication(
+      JitStoreParticipant &participant,
+      JitStoreParticipant *&current) noexcept
+      : participant_{participant}, current_{current} {
+    current_ = &participant_;
     participant_.state().store(JitStoreState::checking,
                              std::memory_order_seq_cst);
     auto phase =
@@ -188,7 +196,7 @@ public:
 
   [[gnu::always_inline]] ~JitBlockPublication() {
     participant_.state().store(JitStoreState::idle, std::memory_order_seq_cst);
-    current_jit_store_participant = nullptr;
+    current_ = nullptr;
   }
 
   [[nodiscard, gnu::always_inline]] bool needs_tracking() const noexcept {
@@ -197,6 +205,7 @@ public:
 
 private:
   JitStoreParticipant &participant_;
+  JitStoreParticipant *&current_;
   bool waiting_{};
   bool tracked_{};
 };

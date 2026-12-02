@@ -28,4 +28,23 @@ inline constexpr std::size_t bootSizeBeforeRoot =
                : uml::android::RootMode::off;
 }
 
+/* Whether an Android launch asks for the safe start (runtime API 47): the
+ * run's first boot carries the one-shot argument that Android's safe mode and
+ * Magisk's module switch follow (uml::android::safeModeArgument says which
+ * boots carry it). A request carries one word for the whole run. */
+
+/* What a request states before the word was added to it. */
+inline constexpr std::size_t bootSizeBeforeSafeMode =
+    offsetof(kernarium_runtime_boot, android_safe_mode);
+
+/* Whether `boot` asks for the safe start: its struct_size covers the word and
+ * the word is not zero. An older caller, whose request ends before the word,
+ * and one that states zero ask for nothing. */
+[[nodiscard]] inline bool safeMode(const kernarium_runtime_boot& boot) noexcept
+{
+    return boot.struct_size >=
+               bootSizeBeforeSafeMode + sizeof(boot.android_safe_mode) &&
+           boot.android_safe_mode != 0U;
+}
+
 } // namespace kernarium::androidroot

@@ -132,7 +132,7 @@ index 98314ff2379420c0b1776186e08225edb7f7f46a..d2f90139e898f7e8645462889f6c760e
  }
  #endif
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index fa2af0b0d7cce746d6af30ca06f56ba835dc2982..8115891beabed10c20187f64cf37d6ab9398c63a 100644
+index 4848d4df6c0621a09e1079a39245bf610de5dab5..0115bd86975f8a3873c20ada3be4d2ed3f6f801a 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -482,6 +482,8 @@ if with_tests

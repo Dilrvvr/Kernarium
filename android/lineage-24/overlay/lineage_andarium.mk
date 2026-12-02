@@ -145,6 +145,31 @@ PRODUCT_COPY_FILES += \
 PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.hardware.sensor.compass.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/kernarium_compass/android.hardware.sensor.compass.xml
 
+# Bluetooth is offered only to a host that says so at boot
+# (androidboot.kernarium.bluetooth=1, ro.boot.kernarium.bluetooth in the guest):
+# then init starts the Bluetooth HAL (overlay/bluetooth), the platform rc
+# kernarium_bluetooth.rc sets the stack to Low Energy GATT alone, and
+# SystemConfig (route p0007) reads this directory, which nothing else reads and
+# which holds the two features that make system_server start the Bluetooth
+# service and the component overrides that enable the Settings pages that need
+# it (kernarium_bluetooth_settings.xml, applied to the packages as they are
+# scanned, so no state outlives a boot). Without the argument Android starts with
+# no Bluetooth at all, from the same image. The inherited product's
+# unavailable-feature file would cancel the declaration (SystemConfig applies it
+# after reading every directory), so it is left out; BOARD_HAVE_BLUETOOTH stays
+# false, which keeps the Cuttlefish HAL and its virtual controller out. The
+# HAL's fragment declares IBluetoothHci/default on every boot, and no process
+# serves it without the argument.
+PRODUCT_PACKAGES += \
+    android.hardware.bluetooth-service.andarium \
+    kernarium_bluetooth.rc \
+    kernarium_bluetooth_settings.xml
+PRODUCT_COPY_FILES += \
+    frameworks/native/data/etc/android.hardware.bluetooth.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/kernarium_bluetooth/android.hardware.bluetooth.xml \
+    frameworks/native/data/etc/android.hardware.bluetooth_le.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/kernarium_bluetooth/android.hardware.bluetooth_le.xml
+PRODUCT_COPY_FILES_EXCLUDE += \
+    device/google/cuttlefish/shared/bluetooth/excluded_hardware.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/bluetooth_excluded_hardware.xml
+
 PRODUCT_NAME := lineage_andarium
 PRODUCT_DEVICE := andarium
 PRODUCT_BRAND := Andarium
@@ -546,6 +571,20 @@ PRODUCT_PACKAGES += KernariumPinnerOverlay
 # TeleService otherwise brings to their shared uid.
 PRODUCT_PACKAGES += KernariumSms kernarium_sms_listener kernarium_sms_wake_script messaging TelephonyProvider
 
+# The host tells Android the shape of its screen (the cutouts and the rounded
+# corners) so that the system bars and the applications keep clear of them:
+# the host writes a request into a global setting, and KernariumEdges (edges/)
+# registers a fabricated overlay of the framework and answers in one property.
+# The product property marks an image that carries the helper, which the
+# release manifest records as display_edges.
+PRODUCT_PACKAGES += KernariumEdges
+PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.display_edges=1
+# The overlay manager of the framework (route p0007) also takes the shape the
+# host states at boot (androidboot.kernarium.edges), so that the system comes
+# up in its final area; the property marks an image that does, which the
+# release manifest records as the boot option "edges".
+PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.display_edges_boot=1
+
 # Once boot completes, a script saves the virtual Wi-Fi network (VirtWifi, open)
 # the first time, and saves it again on a boot before the station first joins it
 # that finds Wi-Fi on and nothing joined. It does not turn Wi-Fi on, and a network
@@ -581,6 +620,12 @@ PRODUCT_PACKAGES += kernarium_time_zone_script
 # an older release created with it on. It runs from system_ext in a core domain of its own.
 PRODUCT_PACKAGES += kernarium_keyboard_default_script
 
+# The host's "Start in safe mode" passes androidboot.kernarium.safe_mode=1 on the
+# first boot of a run. This init file turns it into ro.sys.safemode, which is both
+# Android's safe-mode switch (apps the person installed do not start) and the one
+# Magisk reads to turn its modules and Zygisk off. Nothing is written to disk by it.
+PRODUCT_PACKAGES += kernarium_safe_mode.rc
+
 # Old app compatibility is a choice per application (persist.sys.kernarium.oldapp.<package>,
 # typed by sepolicy/system_ext/private/kernarium_oldapp_prop.te). The adb shell user lists the
 # applications it can apply to and sets the choice with this command, which Andarium runs; it is
@@ -595,6 +640,15 @@ PRODUCT_PACKAGES += kernarium_oldapp
 # default key and with no SELinux rule of its own.
 PRODUCT_PACKAGES += kernarium_apps
 PRODUCT_PACKAGES += KernariumIcons
+
+# Andarium shows Android's playing media on the iOS Lock Screen (title, picture, position, controls). The adb
+# shell user runs this reader over its own adb connection: a Java tool started through app_process like
+# kernarium_oldapp, so it needs no service, no socket, no file and no permission or policy of its own (the shell
+# user's MEDIA_CONTENT_CONTROL lists the sessions; overlay/media_bridge). The product property names the
+# protocol version of an image that carries it, which the release manifest records as media_bridge; a host
+# without it, or an image without the tool, reads the media session dump instead.
+PRODUCT_PACKAGES += kernarium_media
+PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.media_bridge=1
 
 # A Vulkan hardware-buffer import check: it fills gralloc buffers of several
 # formats and widths through the CPU, imports each into Vulkan and reads it

@@ -36,9 +36,9 @@ enum SpaceAnswer: String {
 /// leaving the guest does.
 ///
 /// The background policy knows the guest is paused (`BackgroundController
-/// .spacePauseBegan`), so no lifecycle edge, Picture in Picture window or
-/// keep-running job wakes, writes back or quiesces it. The space is read only
-/// while the policy leaves the guest running.
+/// .spacePauseBegan`), so no lifecycle edge or Picture in Picture window wakes,
+/// writes back or quiesces it. The space is read only while the policy leaves
+/// the guest running.
 @MainActor
 final class GuestSpacePause: ObservableObject {
     static let shared: GuestSpacePause = GuestSpacePause(
@@ -46,7 +46,6 @@ final class GuestSpacePause: ObservableObject {
         freeSpace: SpaceHarness.current.freeSpace,
         run: EmulatorLauncher.shared,
         controller: { GuestPersistence.shared.background },
-        endJob: { BackgroundJob.shared.cancel() },
         refreshWindow: { GuestPictureInPicture.shared.refresh() },
         harness: SpaceHarness.current
     )
@@ -66,7 +65,6 @@ final class GuestSpacePause: ObservableObject {
     private let freeSpace: @Sendable () -> UInt64
     private let run: any SpaceRun
     private let controller: () -> BackgroundController?
-    private let endJob: () -> Void
     private let refreshWindow: () -> Void
     private let harness: SpaceHarness?
     private let idleInterval: Duration
@@ -81,7 +79,6 @@ final class GuestSpacePause: ObservableObject {
         freeSpace: @escaping @Sendable () -> UInt64,
         run: any SpaceRun,
         controller: @escaping () -> BackgroundController?,
-        endJob: @escaping () -> Void = {},
         refreshWindow: @escaping () -> Void = {},
         harness: SpaceHarness? = nil,
         answerInterval: Duration = GuestSpacePause.answerInterval,
@@ -99,14 +96,13 @@ final class GuestSpacePause: ObservableObject {
         self.freeSpace = freeSpace
         self.run = run
         self.controller = controller
-        self.endJob = endJob
         self.refreshWindow = refreshWindow
         self.harness = harness
         pauser = SpacePauser(effects: effects, wait: wait)
     }
 
     /// Whether the guest is paused for space, or being paused, so that no
-    /// window or job is wanted for it.
+    /// window is wanted for it.
     var holdsGuest: Bool { pause != nil }
 
     // MARK: Watch
@@ -170,9 +166,7 @@ final class GuestSpacePause: ObservableObject {
             guest: run.guestName, freeBytes: freeBytes, stage: .pausing,
             ending: .stop
         )
-        // A job keeps a guest running, and this one does not; a window shows
-        // one that runs.
-        endJob()
+        // A window shows a guest that runs, and this one does not.
         refreshWindow()
         await settle()
     }

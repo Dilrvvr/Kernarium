@@ -40,7 +40,7 @@ void returning_tlb_helper_preserves_guest_flags() {
   backing.put32(16, 0xd400'0001U); // svc #0
   backing.put64(page, value);
   JitMapping mapping{generation, base, backing, 2};
-  uml::cpu::arm64::JitExecutor executor;
+  uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState cpu{};
   cpu.pc = base;
@@ -91,7 +91,7 @@ void sp_alignment_edges_publish_exact_flags() {
   backing.put32(8, 0x9a86'00a4U);  // csel x4, x5, x6, eq
   backing.put32(12, 0xd400'0001U); // svc #0
   JitMapping mapping{generation, base, backing, 2};
-  uml::cpu::arm64::JitExecutor executor;
+  uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState cpu{};
   cpu.pc = base;
@@ -135,7 +135,7 @@ void cold_fault_and_trap_publish_exact_flags() {
     backing.put32(0, 0xeb02'003fU); // cmp x1, x2
     backing.put32(4, 0xf940'0003U); // ldr x3, [x0]
     JitMapping mapping{generation, base, backing, 1};
-    uml::cpu::arm64::JitExecutor executor;
+    uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
     uml::memory::StaticGuestMemory memory;
     uml::cpu::arm64::CpuState cpu{};
     cpu.pc = base;
@@ -161,7 +161,7 @@ void cold_fault_and_trap_publish_exact_flags() {
     backing.put32(0, 0xb100'0400U); // adds x0, x0, #1
     backing.put32(4, 0xd420'0000U); // brk #0
     JitMapping mapping{generation, base, backing, 1};
-    uml::cpu::arm64::JitExecutor executor;
+    uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
     uml::memory::StaticGuestMemory memory;
     uml::cpu::arm64::CpuState cpu{};
     cpu.pc = base;
@@ -188,7 +188,7 @@ void system_register_read_and_write_synchronize_lazy_flags() {
   backing.put32(12, 0x9a87'40c5U); // csel x5, x6, x7, mi
   backing.put32(16, 0xd400'0001U); // svc #0
   JitMapping mapping{generation, base, backing, 1};
-  uml::cpu::arm64::JitExecutor executor;
+  uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState cpu{};
   cpu.pc = base;
@@ -217,7 +217,7 @@ void internal_control_test_does_not_replace_guest_flags() {
   backing.put32(8, 0x9a86'00a4U);  // csel x4, x5, x6, eq
   backing.put32(12, 0xd400'0001U); // svc #0
   JitMapping mapping{generation, base, backing, 1};
-  uml::cpu::arm64::JitExecutor executor;
+  uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState cpu{};
   cpu.pc = base;
@@ -252,7 +252,7 @@ void linked_helper_and_invalidation_keep_guest_flags() {
   backing.put64(page, first);
   backing.put64(2 * page, second);
   JitMapping mapping{generation, base, backing, 3};
-  uml::cpu::arm64::JitExecutor executor;
+  uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState cpu{};
   cpu.registers[0] = base + page;
@@ -330,7 +330,7 @@ void fairness_exit_publishes_last_iteration_flags() {
   backing.put32(0, 0xb100'0400U); // adds x0, x0, #1
   backing.put32(4, 0x17ff'ffffU); // b -4
   JitMapping mapping{generation, base, backing, 1};
-  uml::cpu::arm64::JitExecutor executor;
+  uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState cpu{};
   const auto chain_limit =

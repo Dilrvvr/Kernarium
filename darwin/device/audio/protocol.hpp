@@ -16,13 +16,26 @@ constexpr std::uint32_t transmitQueue = 2;
 constexpr std::uint32_t receiveQueue = 3;
 constexpr std::size_t queueCount = 4;
 
-// The playback stream and the capture stream share function group 0, which
-// the guest driver exposes as the two directions of PCM device 0.
+// The playback streams and the capture stream share function group 0, which
+// the guest driver exposes as the two directions of PCM device 0: the driver
+// numbers a direction's substreams in stream order, so playback substream 0 is
+// stream 0, the capture substream is stream 1, and playback substream 1 is
+// stream 2. A guest that opens the playback device twice gets stream 0 and then
+// stream 2; one that knows only the first two streams never sees the third. The
+// ids of the first two never move.
 constexpr std::uint32_t streamId = 0;
 constexpr std::uint32_t channelMapId = 0;
 constexpr std::uint32_t inputStreamId = 1;
 constexpr std::uint32_t inputChannelMapId = 1;
-constexpr std::uint32_t streamCount = 2;
+constexpr std::uint32_t secondStreamId = 2;
+constexpr std::uint32_t streamCount = 3;
+// One channel map per direction: the playback map serves both playback
+// streams.
+constexpr std::uint32_t channelMapCount = 2;
+// The playback streams, in the order of their ids.
+constexpr std::size_t playbackStreamCount = 2;
+constexpr std::array<std::uint32_t, playbackStreamCount> playbackStreamIds {
+    streamId, secondStreamId};
 constexpr std::uint32_t sampleRate = 48'000;
 constexpr std::uint8_t channelCount = 2;
 constexpr std::uint8_t bytesPerSample = 2;

@@ -1,5 +1,63 @@
 [
   {
+    "build": 19,
+    "version": "1.2 (19)",
+    "entries": [
+      {
+        "id": "screen-area",
+        "title": "Screen area",
+        "text": "Android now fills the whole screen by default. Choose how much under Screen area on Home.",
+        "symbol": "rectangle.inset.filled",
+        "requirement": {
+          "feature": "screenArea"
+        }
+      },
+      {
+        "id": "jit",
+        "title": "JIT",
+        "text": "JIT now turns on by itself when StikDebug attaches: on iPhone and iPad, tap Turn on JIT in Performance on Home. JIT improves CPU performance by more than 100% while reducing host load by about 5%. 32-bit apps run much slower with JIT, so leave JIT off if you use them.",
+        "symbol": "bolt.fill"
+      },
+      {
+        "id": "keep-media-playing",
+        "title": "Keep media playing",
+        "text": "Music and podcasts now keep playing after you leave Andarium, with controls on the Lock Screen and in the Dynamic Island. It is the default choice under Background on Home.",
+        "symbol": "music.note"
+      },
+      {
+        "id": "picture-in-picture",
+        "title": "Picture in Picture",
+        "text": "On iPhone and iPad, Android can now keep running in a small window while you use other apps. Choose Picture in Picture under Background on Home.",
+        "symbol": "pip.fill"
+      },
+      {
+        "id": "send-feedback",
+        "title": "Send feedback",
+        "text": "Email the developer from the Info menu on Home, or from Settings while the virtual machine runs, with screenshots and a bug report if you like.",
+        "symbol": "envelope.fill",
+        "requirement": {
+          "feature": "sendFeedback"
+        }
+      },
+      {
+        "id": "build-19-fixes",
+        "title": "Fixes and improvements",
+        "points": [
+          "Android starts faster",
+          "The side keys now fade when idle, and Settings sets how much",
+          "When Android asks for the location while Location is off, a notice offers to turn it on",
+          "Home now warns when Andarium was installed without the Increased Memory Limit capability",
+          "With root on, Home can start Android in safe mode and reinstall the Magisk app",
+          "A terminal app on this device can now connect to ADB over network",
+          "Fixed Android failing to start on some devices with iOS 26",
+          "Fixed some 32-bit apps closing as soon as they open",
+          "Fixed Android losing the location while this device stays still"
+        ],
+        "symbol": "wrench.and.screwdriver.fill"
+      }
+    ]
+  },
+  {
     "build": 16,
     "version": "1.1 (16)",
     "entries": [
@@ -12,7 +70,7 @@
       {
         "id": "aot",
         "title": "AOT",
-        "text": "Android’s system libraries now run from code translated ahead of time, so Android runs faster. It is on by default, in Performance on Home.",
+        "text": "Android’s system libraries now run from code translated ahead of time, so Android runs faster.",
         "symbol": "books.vertical.fill"
       },
       {

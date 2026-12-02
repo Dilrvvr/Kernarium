@@ -28,7 +28,7 @@ import sys
 PAGE = 4096
 STT_OBJECT, STT_FUNC = 1, 2
 TEXT = 0x1000
-TEXT_PAGES = 4
+TEXT_PAGES = 7
 EH_FRAME = TEXT + TEXT_PAGES * PAGE
 
 
@@ -697,6 +697,370 @@ def reserved_functions() -> tuple[tuple[int, int], ...]:
                  for index in range(len(reserved_rows())))
 
 
+# ---- loads and stores that cross a page -----------------------------------
+# One load or store and a RET per row, in a page of their own: every
+# addressing mode and width the rewritten code probes inline, with a plain, a
+# virtual (x18, x25) or the stack pointer as the base, plain and virtual data
+# registers, and the pairs. The differential test starts a case at every row
+# with the base a few bytes below a page boundary (x1, x18 and x25; x4 and x24
+# are the index registers, SP is 16 bytes below it), so each access crosses
+# into the next page, whose state the case varies.
+CROSS_AT = TEXT + 4 * PAGE
+CROSS_STEP = 8
+
+
+def load_store(size: int, vector: int, opc: int, rn: int, rt: int, *,
+               imm12: int | None = None, imm9: int = 0, mode: int = 0,
+               rm: int | None = None, option: int = 3,
+               scaled: int = 0) -> int:
+    """A scalar load or store: `imm12` selects the unsigned offset, `rm` the
+    register offset and otherwise `imm9` with mode 0 (unscaled), 1 (post-index)
+    or 3 (pre-index). opc 0 and 1 are a store and a load; 2 and 3 are a load
+    that sign-extends to 64 or 32 bits (a general register) and the 128-bit
+    store and load (a vector register of size 0)."""
+    word = (size << 30) | (0b111 << 27) | (vector << 26) | (opc << 22) | \
+        (rn << 5) | rt
+    if imm12 is not None:
+        return word | (0b01 << 24) | (imm12 << 10)
+    if rm is not None:
+        return word | (1 << 21) | (rm << 16) | (option << 13) | \
+            (scaled << 12) | (0b10 << 10)
+    return word | ((imm9 & 0x1ff) << 12) | (mode << 10)
+
+
+def cross_rows() -> list[tuple[str, int]]:
+    rows: list[tuple[str, int]] = []
+    ls = load_store
+    # Unsigned offset: every width, general and vector, loads and stores.
+    for name, size, vector, opc in (
+            ("ldrh", 1, 0, 1), ("ldr_w", 2, 0, 1), ("ldr_x", 3, 0, 1),
+            ("ldrsh_w", 1, 0, 3), ("ldrsh_x", 1, 0, 2),
+            ("ldrsw", 2, 0, 2), ("strh", 1, 0, 0), ("str_w", 2, 0, 0),
+            ("str_x", 3, 0, 0), ("ldr_h", 1, 1, 1), ("ldr_s", 2, 1, 1),
+            ("ldr_d", 3, 1, 1), ("ldr_q", 0, 1, 3), ("str_h", 1, 1, 0),
+            ("str_s", 2, 1, 0), ("str_d", 3, 1, 0), ("str_q", 0, 1, 2)):
+        rows.append((name, ls(size, vector, opc, 1, 2, imm12=0)))
+    rows += [("ldr_x_8", ls(3, 0, 1, 1, 2, imm12=1)),
+             ("ldr_q_16", ls(0, 1, 3, 1, 2, imm12=1)),
+             ("str_x_16", ls(3, 0, 0, 1, 2, imm12=2))]
+    # Unscaled, post-index and pre-index offsets, with a negative one.
+    rows += [("ldur_x_m7", ls(3, 0, 1, 1, 2, imm9=-7)),
+             ("stur_q_5", ls(0, 1, 2, 1, 2, imm9=5)),
+             ("ldur_w_1", ls(2, 0, 1, 1, 2, imm9=1)),
+             ("ldursw_3", ls(2, 0, 2, 1, 2, imm9=3)),
+             ("ldurh_m1", ls(1, 0, 1, 1, 2, imm9=-1)),
+             ("ldr_x_post", ls(3, 0, 1, 1, 2, imm9=8, mode=1)),
+             ("str_x_pre", ls(3, 0, 0, 1, 2, imm9=-8, mode=3)),
+             ("str_w_post", ls(2, 0, 0, 1, 2, imm9=4, mode=1)),
+             ("ldr_w_pre", ls(2, 0, 1, 1, 2, imm9=4, mode=3)),
+             ("ldr_q_post", ls(0, 1, 3, 1, 2, imm9=16, mode=1)),
+             ("str_q_pre", ls(0, 1, 2, 1, 2, imm9=-16, mode=3)),
+             ("ldrsw_post", ls(2, 0, 2, 1, 2, imm9=4, mode=1)),
+             ("ldrsh_pre", ls(1, 0, 2, 1, 2, imm9=2, mode=3))]
+    # Register offsets: x4 (plain) and w4 (extended) index.
+    rows += [("ldr_x_lsl3", ls(3, 0, 1, 1, 2, rm=4, option=3, scaled=1)),
+             ("str_w_uxtw", ls(2, 0, 0, 1, 2, rm=4, option=2)),
+             ("ldr_q_lsl4", ls(0, 1, 3, 1, 2, rm=4, option=3, scaled=1)),
+             ("str_d_x", ls(3, 1, 0, 1, 2, rm=4, option=3)),
+             ("ldr_x_vi", ls(3, 0, 1, 1, 2, rm=24, option=3))]
+    # Virtual registers (base, data and both) and the stack pointer.
+    rows += [("ldr_vv", ls(3, 0, 1, 25, 24, imm12=0)),
+             ("str_vt", ls(3, 0, 0, 1, 24, imm12=0)),
+             ("ldr_vb_w", ls(2, 0, 1, 25, 2, imm12=0)),
+             ("str_vb18_8", ls(3, 0, 0, 18, 28, imm12=1)),
+             ("ldur_q_sp_8", ls(0, 1, 3, 31, 2, imm9=8)),
+             ("stur_q_sp_8", ls(0, 1, 2, 31, 2, imm9=8)),
+             ("ldur_x_sp_12", ls(3, 0, 1, 31, 2, imm9=12)),
+             ("str_x_sp_pre", ls(3, 0, 0, 31, 2, imm9=8, mode=3))]
+    # Pairs: offset, post-index and pre-index, every width, general and
+    # vector, a sign-extending load, virtual and stack-pointer bases.
+    for load in (True, False):
+        tag = "ldp" if load else "stp"
+        rows += [(f"{tag}_x", pair(load, "off", 2, 0, 0, 2, 3, 1)),
+                 (f"{tag}_w", pair(load, "off", 0, 0, 0, 2, 3, 1)),
+                 (f"{tag}_s", pair(load, "off", 0, 1, 0, 0, 1, 1)),
+                 (f"{tag}_d", pair(load, "off", 1, 1, 0, 0, 1, 1)),
+                 (f"{tag}_q", pair(load, "off", 2, 1, 0, 0, 1, 1)),
+                 (f"{tag}_x_post", pair(load, "post", 2, 0, 16, 2, 3, 1)),
+                 (f"{tag}_x_pre", pair(load, "pre", 2, 0, 16, 2, 3, 1)),
+                 (f"{tag}_q_pre", pair(load, "pre", 2, 1, -32, 0, 1, 1)),
+                 (f"{tag}_vb", pair(load, "off", 2, 0, 0, 2, 3, 25)),
+                 (f"{tag}_sp_8", pair(load, "off", 2, 0, 8, 2, 3, 31))]
+    rows.append(("ldpsw", 0x69400000 | (3 << 10) | (1 << 5) | 2))
+    rows.append(("ldpsw_post",
+                 0x68c00000 | (2 << 15) | (3 << 10) | (1 << 5) | 2))
+    return rows
+
+
+def cross_code() -> dict[int, int]:
+    code: dict[int, int] = {}
+    for index, (_, word) in enumerate(cross_rows()):
+        base = CROSS_AT + index * CROSS_STEP
+        code[base] = word
+        code[base + 4] = RET
+    return code
+
+
+def cross_functions() -> tuple[tuple[int, int], ...]:
+    return tuple((CROSS_AT + index * CROSS_STEP, CROSS_STEP)
+                 for index in range(len(cross_rows())))
+
+
+# ---- a run of instructions the engine runs ---------------------------------
+# A function of consecutive Advanced SIMD structure loads off the stack
+# pointer, which rewritten code leaves to the engine, and a RET. An entry at
+# a load ends at once and retires nothing; the engine runs the load and the
+# next entry is the next load, so one dispatch makes an entry for each load
+# of the run. The differential test checks that a series of entries is cut
+# off at its cap, not left to run to the end of the function.
+SERIES_AT = TEXT + 0x2200
+SERIES_STEPS = 40
+
+
+def series_code() -> dict[int, int]:
+    word = simd_multi(True, 1, 7, 0, 31, 0)
+    code = {SERIES_AT + 4 * index: word for index in range(SERIES_STEPS)}
+    code[SERIES_AT + 4 * SERIES_STEPS] = RET
+    return code
+
+
+def series_functions() -> tuple[tuple[int, int], ...]:
+    return ((SERIES_AT, 4 * (SERIES_STEPS + 1)),)
+
+
+# ---- exits that the executor's own boundary decides --------------------------
+# A system call between two additions, and a write of the FPCR followed by a
+# floating-point addition: the first leaves rewritten code by an exit of its
+# own and the executor reports the call, the second changes what the next
+# instruction may trap on. The differential starts cases at both, and the
+# JIT host's rows (the retired count at the call, the trap enables read again
+# after a step) at their addresses.
+SVC_STEP_AT = TEXT + 0x2400
+FPCR_AT = TEXT + 0x2440
+ADD_X0_X0_1 = 0x91000400
+ADD_X0_X0_2 = 0x91000800
+MSR_FPCR_X1 = 0xd51b4401
+FADD_D0_D0_D1 = 0x1e612800
+
+
+def boundary_code() -> dict[int, int]:
+    code: dict[int, int] = {}
+    for at, words in ((SVC_STEP_AT, (ADD_X0_X0_1, SVC, ADD_X0_X0_2, RET)),
+                      (FPCR_AT, (MSR_FPCR_X1, FADD_D0_D0_D1, RET))):
+        for index, word in enumerate(words):
+            code[at + 4 * index] = word
+    return code
+
+
+def boundary_functions() -> tuple[tuple[int, int], ...]:
+    return ((SVC_STEP_AT, 16), (FPCR_AT, 12))
+
+
+# A covered addition, and then words that rewritten code leaves to the engine
+# (structure loads off the stack pointer): an entry at the addition retires it
+# and leaves at the first load, which the host then has to run as a block of
+# its own. The block is as long as one can be (64 words with the addition), so
+# that its compilation outgrows the arena and allocates; the differential test
+# fails each of those allocations, and a stack pointer that maps nothing makes
+# the block fault when it does run.
+STEPFAIL_AT = TEXT + 0x2500
+STEPFAIL_LOADS = 62
+
+
+def stepfail_code() -> dict[int, int]:
+    word = simd_multi(True, 1, 7, 0, 31, 0)
+    code = {STEPFAIL_AT: ADD_X0_X0_1}
+    for index in range(STEPFAIL_LOADS):
+        code[STEPFAIL_AT + 4 * (1 + index)] = word
+    code[STEPFAIL_AT + 4 * (1 + STEPFAIL_LOADS)] = RET
+    return code
+
+
+def stepfail_functions() -> tuple[tuple[int, int], ...]:
+    return ((STEPFAIL_AT, 4 * (2 + STEPFAIL_LOADS)),)
+
+
+# A step that ends in a direct branch to a block the JIT may have linked it to:
+# a covered addition, a structure load off the stack pointer (left to the
+# engine) and a branch to LINK_NEXT, a function of its own that adds and loads
+# the same way and returns. A call that resolves the step runs the block at
+# the load and ends at LINK_NEXT, whatever the block's link to it says.
+LINK_AT = TEXT + 0x2700
+LINK_NEXT = TEXT + 0x2720
+LINK_CODE = {LINK_AT: ADD_X0_X0_1,
+             LINK_AT + 4: simd_multi(True, 1, 7, 0, 31, 0),
+             LINK_AT + 8: b(LINK_AT + 8, LINK_NEXT),
+             LINK_AT + 12: RET,
+             LINK_NEXT: 0x91000800,             # add x0, x0, #2
+             LINK_NEXT + 4: simd_multi(True, 1, 7, 0, 31, 0),
+             LINK_NEXT + 8: RET}
+LINK_FUNCTIONS = ((LINK_AT, 16), (LINK_NEXT, 12))
+
+
+# An exclusive pair the JIT does not fuse (ldxr w3, [x2]; csel; stxr w4, w5,
+# [x2]: the engine opens a software reservation and the pair's store checks
+# it) and a plain 64-bit store through x2 that rewritten code does inline. The
+# differential test holds the first open between its words, stores with the
+# second from another vCPU and reads w4 at the end.
+EXCL_AT = TEXT + 0x2620
+EXCL_UNFUSED = EXCL_AT
+EXCL_STORE = EXCL_AT + 0x20
+EXCL_CODE = {EXCL_UNFUSED: 0x885f7c43,          # ldxr w3, [x2]
+             EXCL_UNFUSED + 4: 0x1a830065,      # csel w5, w3, w3, eq
+             EXCL_UNFUSED + 8: 0x88047c45,      # stxr w4, w5, [x2]
+             EXCL_UNFUSED + 12: RET,
+             EXCL_STORE: 0xf9000041,            # str x1, [x2]
+             EXCL_STORE + 4: RET}
+EXCL_FUNCTIONS = ((EXCL_UNFUSED, 16), (EXCL_STORE, 8))
+
+
+# A counted loop (x0 iterations of `sub; cbz; b`, 3 * x0 - 1 instructions) that
+# ends at a structure load off the stack pointer, which rewritten code leaves
+# to the engine, followed by a nop and 63 additions to x1 and a return. The
+# loop, the load and the additions are three functions with a word between
+# each (functions whose unwind ranges touch are one), so that each pass of the
+# loop pays 3 and the load pays 1: a charge point pays the run up to the next
+# one, and a branch to a charge point does not pay what follows it. With x0
+# set so that the loop uses up an entry's budget, the JIT host's step is the
+# block at the load: the load and the 63 instructions after it are the longest
+# block the JIT builds (64), and they run after the budget is spent. The
+# differential test counts what one dispatch ran against the stated bound.
+LATE_AT = TEXT + 0x2800
+LATE_LOAD = LATE_AT + 16
+LATE_ADDS = 63
+LATE_AFTER = LATE_LOAD + 8
+LATE_CODE = {LATE_AT: 0xd1000400,                  # sub x0, x0, #1
+             LATE_AT + 4: 0xb4000060,              # cbz x0, LATE_LOAD
+             LATE_AT + 8: b(LATE_AT + 8, LATE_AT),
+             LATE_AT + 12: NOP,
+             LATE_LOAD: simd_multi(True, 1, 7, 0, 31, 0),
+             LATE_LOAD + 4: NOP}
+for _index in range(LATE_ADDS):
+    LATE_CODE[LATE_AFTER + 4 * _index] = 0x91000421    # add x1, x1, #1
+LATE_CODE[LATE_AFTER + 4 * LATE_ADDS] = RET
+LATE_FUNCTIONS = ((LATE_AT, 12), (LATE_LOAD, 4),
+                  (LATE_AFTER, 4 * (LATE_ADDS + 1)))
+
+
+# A crossing load on the last word of a text page, whose next instruction is
+# the first word of the next page: the host refuses to perform it, so that
+# page's own state is seen (the differential maps that page with other bytes
+# and without it).
+LASTWORD_AT = TEXT + 6 * PAGE - 8
+LASTWORD_CODE = {LASTWORD_AT: 0x91000400,      # add x0, x0, #1
+                 LASTWORD_AT + 4: 0xf9400022,  # ldr x2, [x1]
+                 LASTWORD_AT + 8: 0x91001000,  # add x0, x0, #4 (next page)
+                 LASTWORD_AT + 12: RET}
+
+
+# System calls inside rewritten code. SVC_ONE is a function of one word, the
+# system call itself. SVC_PATH is four instructions to the call: `bl` to
+# SVC_CALLEE, whose `add x0, x0, #1` and `ret` come back to the `svc`.
+# SVC_TWICE is two system calls in a row, the second of them at a word that no
+# branch reaches. The three after it are the paths on which the count a
+# product build reports is the budget an entry spent and differs from the
+# engine's retired count: SVC_HOP is entered at its second word, a call into
+# SVC_ONE that no charge point pays for; SVC_EDGE is a load on the last word
+# of its page, followed by a system call no function covers; SVC_DOT is a
+# reserved DOT (an illegal instruction for the engine) and a system call.
+SVC_AT = TEXT + 5 * PAGE + 0x100
+SVC_ONE = SVC_AT
+SVC_PATH = SVC_AT + 0x10
+SVC_CALLEE = SVC_AT + 0x20
+SVC_TWICE = SVC_AT + 0x30
+SVC_HOP = SVC_AT + 0x40
+SVC_DOT = SVC_AT + 0x50
+SVC_EDGE = TEXT + 5 * PAGE - 4
+SVC = 0xd4000001                                # svc #0
+SVC_CODE = {SVC_ONE: SVC,
+            SVC_PATH: bl(SVC_PATH, SVC_CALLEE),
+            SVC_PATH + 4: SVC,
+            SVC_CALLEE: 0x91000400,             # add x0, x0, #1
+            SVC_CALLEE + 4: RET,
+            SVC_TWICE: SVC,
+            SVC_TWICE + 4: SVC,
+            SVC_HOP: NOP,
+            SVC_HOP + 4: bl(SVC_HOP + 4, SVC_ONE),
+            SVC_DOT: 0x4e009400,                # reserved DOT
+            SVC_DOT + 4: SVC,
+            SVC_EDGE: 0xf9400022,               # ldr x2, [x1]
+            SVC_EDGE + 4: SVC}                  # in no function
+SVC_FUNCTIONS = ((SVC_ONE, 4), (SVC_PATH, 8), (SVC_CALLEE, 8),
+                 (SVC_TWICE, 8), (SVC_HOP, 8), (SVC_DOT, 8), (SVC_EDGE, 4))
+
+# Two unpaid prefixes and a loop, for the bound on what a series of entries
+# runs between polls. BOUND_A (entered at its second word) runs 23 adds to x3
+# and a direct branch into BOUND_B's second word, BOUND_OFFSET away: a
+# differential that maps the image again at that distance reaches it by an
+# exit, so that it is a second entry, and where nothing is mapped there the
+# branch is the exit of an uncovered target. BOUND_B runs 24 adds to x3 and
+# then a loop of four instructions, which counts x2 and takes x0 to zero: the
+# run its charge point pays for is the loop and nothing else.
+BOUND_A = TEXT + 5 * PAGE + 0x400
+BOUND_B = TEXT + 6 * PAGE + 0x200
+BOUND_OFFSET = 0x100000
+BOUND_ADD = 0x91000463                          # add x3, x3, #1
+BOUND_CODE = {BOUND_A: NOP,
+              BOUND_A + 4 * 24: b(BOUND_A + 4 * 24,
+                                  BOUND_B + 4 + BOUND_OFFSET),
+              BOUND_B: NOP,
+              BOUND_B + 4 * 25: 0x91000442,     # add x2, x2, #1
+              BOUND_B + 4 * 26: 0xd1000400,     # sub x0, x0, #1
+              BOUND_B + 4 * 27: cbz(0, BOUND_B + 4 * 27, BOUND_B + 4 * 29),
+              BOUND_B + 4 * 28: b(BOUND_B + 4 * 28, BOUND_B + 4 * 25),
+              BOUND_B + 4 * 29: RET}
+for _at in range(1, 24):
+    BOUND_CODE[BOUND_A + 4 * _at] = BOUND_ADD
+for _at in range(1, 25):
+    BOUND_CODE[BOUND_B + 4 * _at] = BOUND_ADD
+BOUND_FUNCTIONS = ((BOUND_A, 4 * 25), (BOUND_B, 4 * 30))
+
+# Two unpaid paths of 32 instructions that branch to each other, for a series
+# of entries that comes back to where it began with nothing reported.
+# CYCLE_A (entered at its second word) adds 31 times to x3 and branches into
+# CYCLE_B's second word, CYCLE_OFFSET away; CYCLE_B adds to x2 and branches
+# back to CYCLE_A's second word in the first mapping, so that the image mapped
+# at CYCLE_OFFSET above is the other half of the cycle. The offset puts the
+# two entries a multiple of 16 KiB apart, where they share a short-entry slot
+# (the slot is the word address modulo 4096) and neither is skipped as short.
+CYCLE_A = TEXT + 5 * PAGE + 0x600
+CYCLE_B = TEXT + 6 * PAGE + 0x600
+CYCLE_OFFSET = 0xff000
+CYCLE_ADD = 0x91000463                          # add x3, x3, #1
+CYCLE_ADD_B = 0x91000442                        # add x2, x2, #1
+CYCLE_CODE = {CYCLE_A: NOP,
+              CYCLE_A + 4 * 32: b(CYCLE_A + 4 * 32,
+                                  CYCLE_B + 4 + CYCLE_OFFSET),
+              CYCLE_B: NOP,
+              CYCLE_B + 4 * 32: b(CYCLE_B + 4 * 32,
+                                  CYCLE_A + 4 - CYCLE_OFFSET)}
+for _at in range(1, 32):
+    CYCLE_CODE[CYCLE_A + 4 * _at] = CYCLE_ADD
+    CYCLE_CODE[CYCLE_B + 4 * _at] = CYCLE_ADD_B
+CYCLE_FUNCTIONS = ((CYCLE_A, 4 * 33), (CYCLE_B, 4 * 33))
+
+# Loads off x1 (a tagged pointer) and x4 (an untagged one), then a system
+# call, for the layouts that count runs and tagged accesses: each access is
+# counted once, however the TLB answers it.
+COUNT_AT = SVC_AT + 0x100
+LDR_X1_0 = 0xf9400022       # ldr x2, [x1]
+LDR_X1_8 = 0xf9400423       # ldr x3, [x1, #8]
+LDR_X4_0 = 0xf9400083       # ldr x3, [x4]
+LDR_X1_0_X5 = 0xf9400025    # ldr x5, [x1]
+COUNT_PAIR = COUNT_AT
+COUNT_ALTERNATING = COUNT_AT + 0x10
+COUNT_UNTAGGED_FIRST = COUNT_AT + 0x30
+COUNT_CODE = {COUNT_PAIR: LDR_X1_0, COUNT_PAIR + 4: LDR_X1_8,
+              COUNT_PAIR + 8: SVC,
+              COUNT_ALTERNATING: LDR_X1_0, COUNT_ALTERNATING + 4: LDR_X4_0,
+              COUNT_ALTERNATING + 8: LDR_X1_0_X5, COUNT_ALTERNATING + 12: SVC,
+              COUNT_UNTAGGED_FIRST: LDR_X4_0,
+              COUNT_UNTAGGED_FIRST + 4: LDR_X1_0,
+              COUNT_UNTAGGED_FIRST + 8: SVC}
+COUNT_FUNCTIONS = ((COUNT_PAIR, 12), (COUNT_ALTERNATING, 16),
+                   (COUNT_UNTAGGED_FIRST, 12))
+
+
 def eh_frame() -> bytes:
     # CIE: version 1, "zR", code alignment 4, data alignment -8, return
     # address x30, pointers are pc-relative signed 32-bit.
@@ -707,7 +1071,13 @@ def eh_frame() -> bytes:
     for start, size in (FUNCTIONS + form_functions() + edge_functions() +
                         hammer_functions() + mops_functions() +
                         simd_functions() + pair_functions() +
-                        reserved_functions()):
+                        reserved_functions() + cross_functions() +
+                        series_functions() + boundary_functions() +
+                        stepfail_functions() + EXCL_FUNCTIONS + LINK_FUNCTIONS +
+                        LATE_FUNCTIONS +
+                        ((LASTWORD_AT, 16),) + SVC_FUNCTIONS +
+                        COUNT_FUNCTIONS + BOUND_FUNCTIONS +
+                        CYCLE_FUNCTIONS):
         position = len(out)
         field = EH_FRAME + position + 8
         body = struct.pack("<Iii", position + 4, start - field, size)
@@ -747,6 +1117,25 @@ def build() -> bytes:
     if PAIRS_AT + len(pair_forms()) * PAIR_SIZE > RESERVED_AT:
         raise ValueError("the pair forms run into the reserved forms")
     for address, word in reserved_code().items():
+        struct.pack_into("<I", text, address - TEXT, word)
+    if CROSS_AT + len(cross_rows()) * CROSS_STEP > TEXT + TEXT_PAGES * PAGE:
+        raise ValueError("the page-crossing rows run out of their page")
+    for address, word in cross_code().items():
+        struct.pack_into("<I", text, address - TEXT, word)
+    if SERIES_AT + 4 * (SERIES_STEPS + 1) > EDGES["fall"]:
+        raise ValueError("the series of steps runs into the edges")
+    for address, word in series_code().items():
+        struct.pack_into("<I", text, address - TEXT, word)
+    for address, word in boundary_code().items():
+        struct.pack_into("<I", text, address - TEXT, word)
+    for address, word in {**stepfail_code(), **EXCL_CODE, **LINK_CODE, **LATE_CODE}.items():
+        struct.pack_into("<I", text, address - TEXT, word)
+    for address, word in LASTWORD_CODE.items():
+        struct.pack_into("<I", text, address - TEXT, word)
+    if CROSS_AT + len(cross_rows()) * CROSS_STEP > SVC_EDGE:
+        raise ValueError("the page-crossing rows run into the system calls")
+    for address, word in {**SVC_CODE, **COUNT_CODE, **BOUND_CODE,
+                          **CYCLE_CODE}.items():
         struct.pack_into("<I", text, address - TEXT, word)
     for index, word in enumerate(PLT_CODE):
         struct.pack_into("<I", text, PLT - TEXT + 4 * index, word)

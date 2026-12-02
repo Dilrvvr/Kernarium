@@ -4,11 +4,13 @@
 #include "context_memory_ledger.hpp"
 #include "display.hpp"
 #include "shared_memory_regions.hpp"
+#include "../vhost_user/request_gate.hpp"
 
 #include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -142,6 +144,18 @@ public:
      * runs none, until startNextConnection(). */
     [[nodiscard]] bool holdRequests(
         std::chrono::milliseconds budget) noexcept;
+    /* The same hold, taken once the guest's requests have been quiet for
+     * `quiet`, or at `deadline` whichever comes first, and reported as which
+     * (RequestGate::holdWhenQuiet). The gate stays open until then, so the
+     * work the guest is finishing finishes; "quiet" is no request running, no
+     * request deferred behind a fence and not yet answered, and none begun or
+     * ended for the quiet time. The decision and the closing are one step.
+     * `drain` is the wait for a running request that a hold at the limit
+     * makes, as `budget` is for holdRequests(). */
+    [[nodiscard]] RequestGate::QuietHold holdRequestsWhenQuiet(
+        std::chrono::milliseconds quiet,
+        RequestGate::Clock::time_point deadline,
+        std::chrono::milliseconds drain) noexcept;
     void releaseRequests() noexcept;
     [[nodiscard]] bool requestsHeld() const noexcept;
 
@@ -201,6 +215,17 @@ public:
         std::size_t maximumHolders,
         std::chrono::milliseconds minimumIdle,
         std::uint64_t minimumBytes) const;
+
+    /* The guest processes that have a request waiting behind the closed gate:
+     * the owners the ledger knows of the contexts the gate names (the
+     * transport notes a context when the device leaves one of its requests
+     * unanswered, and forgets it when the context is destroyed), each process
+     * once. Writes up to `out.size()` of them and returns how many; none while
+     * the gate is open, and when no process can be named (a guest kernel
+     * without the process naming). It reads counters, waits for no request
+     * and may be called from any thread, whether or not requests are held. */
+    [[nodiscard]] std::size_t heldWaiters(
+        std::span<ProcessIdentity> out) const noexcept;
 
     /* The port a VNC display listens on, or nothing for any other display. */
     [[nodiscard]] std::optional<std::uint16_t> vncPort() const noexcept;

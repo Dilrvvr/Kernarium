@@ -270,6 +270,26 @@ list(APPEND ACCEPTED
     "engine_factory\\.cpp: CPU source includes"
     "x86_gadget_fixture\\.cpp: CPU source includes")
 
+# The ahead-of-time component is shared arm64 CPU code: each arm64 engine may
+# include it, and it includes neither engine.
+uml_write_audit_fixture(darwin/cpu/arm64/aot/aot_gadget_fixture.cpp
+    "#include \"cpu/arm64/gadgets/fixture.hpp\"")
+uml_write_audit_fixture(darwin/cpu/arm64/aot/aot_jit_fixture.cpp
+    "#include \"cpu/arm64/jit/fixture.hpp\"")
+uml_write_audit_fixture(darwin/cpu/arm64/aot/aot_shared_fixture.cpp
+    "#include \"cpu/arm64/detail/fixture.hpp\"")
+uml_write_audit_fixture(darwin/cpu/arm64/gadgets/gadget_aot_fixture.cpp
+    "#include \"cpu/arm64/aot/fixture.hpp\"")
+uml_write_audit_fixture(darwin/cpu/arm64/jit/jit_aot_fixture.cpp
+    "#include \"cpu/arm64/aot/fixture.hpp\"")
+list(APPEND REJECTED
+    "aot_gadget_fixture\\.cpp: CPU source includes an engine implementation"
+    "aot_jit_fixture\\.cpp: CPU source includes an engine implementation")
+list(APPEND ACCEPTED
+    "aot_shared_fixture\\.cpp: CPU source includes"
+    "gadget_aot_fixture\\.cpp: CPU source includes"
+    "jit_aot_fixture\\.cpp: CPU source includes")
+
 # The x86-64 JIT includes the shared x86 code and neither gadget engine, no
 # gadget engine or shared x86 source includes it, and outside the engine only
 # the macOS runtime seam does.

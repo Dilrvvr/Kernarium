@@ -3,11 +3,11 @@
 """Andarium opens the files a person picks as copies (Andarium/scripts/check-document-pickers.py).
 
 The application's sources must hold no SwiftUI fileImporter, no document picker
-made without `asCopy: true` outside Shared/CopyDocumentPicker.swift, and both
-call sites (Install APK and the file browser's Import) must present the
-copy-mode picker. The first case reads this tree's sources; the others change
-one thing in a fixture copy of the two call sites and the presenter, and expect
-the check to refuse it.
+made without `asCopy: true` outside Shared/CopyDocumentPicker.swift, and the
+three call sites (Install APK, the file browser's Import and Send feedback's
+Files) must present the copy-mode picker. The first case reads this tree's
+sources; the others change one thing in a fixture copy of the call sites and the
+presenter, and expect the check to refuse it.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ SOURCES = Path("Andarium/Andarium")
 FILES = (
     "Shared/Settings.swift",
     "Shared/FileBrowserBar.swift",
+    "Shared/Feedback/SendFeedbackSheet.swift",
     "Shared/CopyDocumentPicker.swift",
 )
 
@@ -165,6 +166,15 @@ class CallSites(Tree):
     def test_the_file_browser_without_the_copy_picker_fails(self) -> None:
         self.edit("Shared/FileBrowserBar.swift", ".documentCopyPicker(", ".somethingElse(")
         self.refused("Shared/FileBrowserBar.swift", "presents no documentCopyPicker")
+
+    def test_send_feedback_without_the_copy_picker_fails(self) -> None:
+        self.edit("Shared/Feedback/SendFeedbackSheet.swift", ".documentCopyPicker(", ".somethingElse(")
+        self.refused("Shared/Feedback/SendFeedbackSheet.swift", "presents no documentCopyPicker")
+
+    def test_send_feedback_opening_files_in_place_fails(self) -> None:
+        self.add("Shared/Feedback/SendFeedbackFilePicker.swift",
+                 "let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)\n")
+        self.refused("Shared/Feedback/SendFeedbackFilePicker.swift:1", "asCopy")
 
     def test_a_call_site_that_only_mentions_the_modifier_fails(self) -> None:
         self.edit("Shared/Settings.swift", ".documentCopyPicker(", "// .documentCopyPicker(\n        .somethingElse(")

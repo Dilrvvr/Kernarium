@@ -143,14 +143,18 @@ struct SessionDiagnosticsTests {
         let entries = try TestZip.entries(of: file)
         #expect(entries.map(\.name) == [
             "bugreport-test.txt", "andarium/session-previous.txt", "andarium/session-current.txt",
-            "andarium/metrickit/20261108T101010Z-metrics.json",
+            "andarium/location.txt", "andarium/entitlements.txt", "andarium/metrickit/20261108T101010Z-metrics.json",
         ])
         // Android's own entry is untouched.
         #expect(entries.first?.data == Data(android.utf8))
         let text = entries.dropFirst().map { String(decoding: $0.data, as: UTF8.self) }
         #expect(text[0].contains("end guest-panic") && text[0].contains("Not locking \"<container>/"))
         #expect(text[1].contains("state running") && text[1].contains("available 3221225472"))
-        #expect(text[2].contains("cumulativeMemoryResourceLimitExitCount") && text[2].contains("<container>/Library/x"))
+        #expect(text[2].contains("location switch: off"))
+        #expect(
+            text[3] == "Memory capabilities: Increased Memory Limit not applicable, "
+                + "Extended Virtual Addressing not applicable\n")
+        #expect(text[4].contains("cumulativeMemoryResourceLimitExitCount") && text[4].contains("<container>/Library/x"))
         for entry in text {
             #expect(!entry.contains(NSHomeDirectory()) && !entry.contains(directory.path))
         }
@@ -244,7 +248,7 @@ struct SessionDiagnosticsTests {
         foreground.adoptDiagnostics(in: directory, containers: [], endedOutOfForeground: false)
         #expect(foreground.notice == .sessionEnded(SessionEndNotice(
             title: "iOS ended Andarium",
-            text: "Android was using almost all the memory iOS allows Andarium. A smaller memory size is safer.")))
+            text: "Android used almost all the memory iOS allows. A smaller size is safer.")))
 
         // Ended paused out of the foreground: the pause marker's notice stays.
         try write(nearLimit, to: current)

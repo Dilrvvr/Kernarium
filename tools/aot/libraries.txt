@@ -57,5 +57,38 @@ library /apex/com.android.art/lib64/liblz4.so
 library /system/lib64/liblz4.so
 library /apex/com.android.media.swcodec/lib64/libvpx.so
 library /apex/com.android.media.swcodec/lib64/libcodec2_soft_avcdec.so
+library /system/framework/oat/arm64/services.odex
+
+# Native libraries the guest runs in every boot and app start, and the compiled
+# Java of one system app; each unit is at most 10 MiB.
+library /apex/com.android.i18n/lib64/libicuuc.so
+library /apex/com.android.i18n/lib64/libicui18n.so
+library /apex/com.android.art/lib64/libopenjdk.so
+library /apex/com.android.art/lib64/libnativeloader.so
+library /system/lib64/libext2fs.so
+library /system/lib64/libvintf.so
+library /system/lib64/libbpf.so
+library /system/lib64/libmedia_codeclist_capabilities.so
+library /system/lib64/libtinyxml2.so
+library /system/lib64/libharfbuzz_ng.so
+library /system/lib64/libbase.so
+library /system/lib64/libartpalette-system.so
+library /system/lib64/libstagefright.so
+library /system/lib64/libstagefright_foundation.so
+library /system/lib64/libsfplugin_ccodec.so
+library /system/lib64/libstagefright_aidl_bufferpool2.so
+library /system/lib64/libEGL.so
+library /vendor/lib64/egl/libEGL_kernarium.so
+library /vendor/lib64/egl/libGLESv2_kernarium.so
+library /system/lib64/libprocessgroup.so
+library /vendor/lib64/hw/mapper.minigbm.so
+library /system/lib64/libperfetto.so
+library /system/lib64/libdebugstore_cxx.so
+library /system/lib64/libidmap2.so
+library /system/lib64/android.hardware.media.c2-V2-ndk.so
+library /system/lib64/libcodec2_vndk.so
+library /system/lib64/libcodec2_aidl_client.so
+library /system/bin/sh
+library /system/priv-app/SettingsProvider/oat/arm64/SettingsProvider.odex
 
 boot /system/framework/arm64/boot*.oat

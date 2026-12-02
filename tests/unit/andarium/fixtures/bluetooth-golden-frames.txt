@@ -1,0 +1,125 @@
+# Golden frames of the Bluetooth stream (vsock 5561), the contract between the
+# guest's Bluetooth HAL (android/lineage-24/overlay/bluetooth) and the host
+# (Andarium/AndariumCore Bluetooth/BluetoothWire.swift).
+#
+# One frame per line: `name: <hex bytes>`. A line that starts with `#` is a
+# comment, and the comment above a frame says what it means. Every number is
+# little endian.
+#
+# Each direction starts with the 8-byte hello. Then every frame is a type byte
+# and: for a command (0x01) a u16 opcode, a u8 length and the parameters; for ACL
+# data (0x02) a u16 handle with the packet boundary flags (bits 12-13) and
+# broadcast flags (bits 14-15), a u16 length of at most 251 and the data; for an
+# event (0x04, host to guest) a u8 code, a u8 length and the parameters; for a
+# control frame (0x80) a u8 kind (1 open, 2 ready, 3 closed), a u8 length of at
+# most 32 and the body.
+#
+# The guest's encoder produces every `guest-` frame, and its decoder reads every
+# `host-` frame. The host's decoder reads every `guest-` frame as described,
+# encodes every `host-` frame, and closes the stream on every `reject-` frame
+# (the guest's encoder never produces one). A `reject-hello-` line is the
+# guest's hello, and each other `reject-` line is sent after a good hello.
+
+# --- Both directions
+
+# The hello: "KBLE", version 1, flags 0.
+hello: 4b 42 4c 45 01 00 00 00
+
+# --- Guest to host
+
+# COMMAND Reset (opcode 0x0c03), no parameters.
+guest-command-reset: 01 03 0c 00
+
+# COMMAND LE Set Scan Parameters (0x200b), 7 parameters: active, interval 0x0010, window 0x0010, own address public, accept every advertiser.
+guest-command-le-set-scan-parameters: 01 0b 20 07 01 10 00 10 00 00 00
+
+# COMMAND LE Set Scan Enable (0x200c), 2 parameters: enable, filter duplicates.
+guest-command-le-set-scan-enable: 01 0c 20 02 01 00
+
+# ACL data on handle 1 with a first packet boundary flag (0): 7 bytes, an L2CAP header (length 3, channel 4) and an ATT read request for handle 3.
+guest-acl: 02 01 00 07 00 03 00 04 00 0a 03 00
+
+# ACL data on handle 1 with the continuing flag (0b01): 2 bytes.
+guest-acl-continuing: 02 01 10 02 00 aa bb
+
+# CONTROL open: the guest's stack was started. No body.
+guest-control-open: 80 01 00
+
+# CONTROL open with a body of 2 bytes, which the host ignores.
+guest-control-open-body: 80 01 02 aa bb
+
+# CONTROL closed: the guest's stack was stopped.
+guest-control-closed: 80 03 00
+
+# --- Host to guest
+
+# EVENT Command Complete (0x0e) for Reset: one command may be sent, opcode 0x0c03, status 0.
+host-event-command-complete-reset: 04 0e 04 01 03 0c 00
+
+# EVENT Command Status (0x0f) for LE Create Connection (0x200d): status 0, one command may be sent.
+host-event-command-status-le-create-connection: 04 0f 04 00 01 0d 20
+
+# EVENT Number Of Completed Packets (0x13): one handle, 1, with 2 packets.
+host-event-number-of-completed-packets: 04 13 05 01 01 00 02 00
+
+# EVENT Number Of Completed Packets (0x13): two handles, each handle immediately followed by its count: handle 1 with 4 packets, then handle 2 with 1.
+host-event-number-of-completed-packets-two-handles: 04 13 09 02 01 00 04 00 02 00 01 00
+
+# EVENT Disconnection Complete (0x05): status 0, handle 1, reason 0x16.
+host-event-disconnection-complete: 04 05 04 00 01 00 16
+
+# EVENT LE Meta (0x3e), LE Advertising Report: one connectable report from the static random address c6:05:04:03:02:01, flags data (02 01 06), RSSI -50.
+host-event-le-advertising-report: 04 3e 0f 02 01 00 01 01 02 03 04 05 c6 03 02 01 06 ce
+
+# EVENT LE Meta (0x3e), LE Advertising Report, active scan: a connectable advertisement (type 0x00, data 02 01 06) from c6:05:04:03:02:01 and, as the second report of the same event, its scan response (type 0x04, data 03 09 41 42).
+host-event-le-advertising-report-active-connectable-with-response: 04 3e 1d 02 02 00 01 01 02 03 04 05 c6 03 02 01 06 ce 04 01 01 02 03 04 05 c6 04 03 09 41 42 ce
+
+# EVENT LE Meta (0x3e), LE Advertising Report, active scan: a connectable advertisement with no scan response bytes is still followed by its scan response, with data length 0.
+host-event-le-advertising-report-active-connectable-without-response: 04 3e 19 02 02 00 01 01 02 03 04 05 c6 03 02 01 06 ce 04 01 01 02 03 04 05 c6 00 ce
+
+# EVENT LE Meta (0x3e), LE Advertising Report, active scan: a non-connectable advertisement that has scan response bytes is scannable (type 0x02) and is followed by its scan response (type 0x04).
+host-event-le-advertising-report-active-scannable: 04 3e 1d 02 02 02 01 01 02 03 04 05 c6 03 02 01 06 ce 04 01 01 02 03 04 05 c6 04 03 09 41 42 ce
+
+# EVENT LE Meta (0x3e), LE Advertising Report, active scan: a non-connectable advertisement without scan response bytes (type 0x03) has no scan response: one report.
+host-event-le-advertising-report-active-nonconnectable: 04 3e 0f 02 01 03 01 01 02 03 04 05 c6 03 02 01 06 ce
+
+# EVENT LE Meta (0x3e), LE Connection Complete: status 0, handle 1, central, random peer c6:05:04:03:02:01, interval 0x0018, latency 0, timeout 0x01f4.
+host-event-le-connection-complete: 04 3e 13 01 00 01 00 00 01 01 02 03 04 05 c6 18 00 00 00 f4 01 00
+
+# ACL data on handle 1 with the first automatically flushable flag (0b10): 5 bytes, an L2CAP header (length 1, channel 4) and an ATT notification opcode.
+host-acl: 02 01 20 05 00 01 00 04 00 1b
+
+# CONTROL ready: the controller was reset and is ready. No body.
+host-control-ready: 80 02 00
+
+# --- Frames that close the stream
+
+# The hello's last magic byte is "F", not "E".
+reject-hello-magic: 4b 42 4c 46 01 00 00 00
+
+# Version 2.
+reject-hello-version: 4b 42 4c 45 02 00 00 00
+
+# Flags 1.
+reject-hello-flags: 4b 42 4c 45 01 00 01 00
+
+# An event is the host's frame, never the guest's.
+reject-type-event: 04 0e 04 01 03 0c 00
+
+# Voice data (0x03) is not carried.
+reject-type-sco: 03 01 00 00 00
+
+# Isochronous data (0x05) is not carried.
+reject-type-iso: 05 01 00 00 00
+
+# An ACL length of 252 is over the limit of 251; the header alone decides.
+reject-acl-length: 02 01 00 fc 00
+
+# A control body of 33 bytes is over the limit of 32; the header alone decides.
+reject-control-length: 80 01 21
+
+# Ready is the host's control kind, never the guest's.
+reject-control-ready: 80 02 00
+
+# Kind 4 is no control kind.
+reject-control-kind: 80 04 00

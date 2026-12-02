@@ -110,7 +110,7 @@ index 2839fb35f7ebd2f921f2e3d318d71694e74fdcb0..5e1fa330a9212010b3c33dd6e0a4b76a
        struct kk_view_layout view_layout = {
           .view_type = kk_image_view_metal_type(image, view),
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 76c613fa4b392c41dcef031ec3dc727e490fb127..388628cb754022a955d779cda7b11fcbd25311a5 100644
+index 5f41943785753ac3b25df372267c7dd25fae10c1..7d71dd22b383a7e1d89c9bd7c5d15293300f355d 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -403,6 +403,7 @@ if with_tests

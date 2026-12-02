@@ -399,6 +399,12 @@ PRODUCT_PACKAGES=" $(get_build_var PRODUCT_PACKAGES) "
 	fail "the Andarium GNSS service is absent"
 [[ "$PRODUCT_PACKAGES" == *" android.hardware.thermal-service.andarium "* ]] ||
 	fail "the Andarium thermal service is absent"
+[[ "$PRODUCT_PACKAGES" == *" android.hardware.bluetooth-service.andarium "* ]] ||
+	fail "the Andarium Bluetooth service is absent"
+[[ "$PRODUCT_PACKAGES" == *" kernarium_bluetooth.rc "* ]] ||
+	fail "the init file that sets the stack to Low Energy GATT alone for a host that offers Bluetooth is absent"
+[[ "$PRODUCT_PACKAGES" == *" kernarium_bluetooth_settings.xml "* ]] ||
+	fail "the component overrides that enable the Settings pages of a host that offers Bluetooth are absent"
 [[ "$(get_build_var ODM_MANIFEST_SKUS)" == haptics ]] ||
 	fail "ODM_MANIFEST_SKUS must be exactly haptics: the vibrator HAL exists only in that SKU's manifest"
 for package in \
@@ -477,12 +483,16 @@ fi
 	fail "the script that applies the host's time zone is absent"
 [[ "$PRODUCT_PACKAGES" == *" kernarium_keyboard_default_script "* ]] ||
 	fail "the script that moves an older guest to the on-screen keyboard default is absent"
+[[ "$PRODUCT_PACKAGES" == *" kernarium_safe_mode.rc "* ]] ||
+	fail "the init file that turns the host's safe-mode argument into Android's safe mode is absent"
 [[ "$PRODUCT_PACKAGES" == *" kernarium_oldapp "* ]] ||
 	fail "the shell command that lists and switches Old app compatibility is absent"
 [[ "$PRODUCT_PACKAGES" == *" kernarium_apps "* ]] ||
 	fail "the shell command that lists the launcher applications with their icons and starts one is absent"
 [[ "$PRODUCT_PACKAGES" == *" KernariumIcons "* ]] ||
 	fail "the application that draws the launcher applications' icons for that command is absent"
+[[ "$PRODUCT_PACKAGES" == *" kernarium_media "* ]] ||
+	fail "the shell command that reads Android's media session for the host is absent"
 [[ "$PRODUCT_PACKAGES" == *" com.android.hardware.wifi "* ]] ||
 	fail "the Wi-Fi HAL that the virtual Wi-Fi needs is absent"
 [[ "$PRODUCT_PACKAGES" == *" com.google.cf.wpa_supplicant "* ]] ||

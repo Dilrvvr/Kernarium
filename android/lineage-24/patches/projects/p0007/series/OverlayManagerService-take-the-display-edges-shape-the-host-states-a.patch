@@ -1,0 +1,342 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 20:02:58 +0000
+Subject: [PATCH] OverlayManagerService: take the display edges shape the host
+ states at boot
+
+The host that starts the guest may state the shape of its screen with
+the kernel argument androidboot.kernarium.edges (the property
+ro.boot.kernarium.edges): the cutout, the bottom strip and the rounded
+corners of its display. The overlay manager applies it while it
+initialises the system user, after it has brought that user's overlays
+up to date and before it hands them to the package manager for the
+first time, so that the shape is in force before SystemUI and the
+launcher draw anything.
+
+The value is read and checked by the library kernarium-edges-shape,
+which the display edges helper links as well: it must state the default
+display's own size, and a shape that the helper's rules allow on that
+display. It becomes the fabricated overlay edges_a of the package
+android.kernarium.edges with the five resources that the helper writes
+for the same shape, and edges_b is turned off. Without a value, with
+one the display does not take, or one the guard refuses, no shape is
+told and both slots are turned off, so a shape that an earlier boot
+left does not stay. The result is the property
+sys.kernarium.edges.boot. A failure is logged and leaves nothing
+enabled.
+
+A shape that crashes system_server is applied once: its digest is
+written to /data/system/kernarium_edges_boot before the shape is
+enabled and removed when boot completes, and the restarted
+system_server finds its own digest there and applies nothing. The write
+counts only when the digest is on storage: AtomicFile.finishWrite only
+logs a failed sync or rename, so the stream is synced before it, the
+file is read back after it and its directory is synced; a write that
+cannot be confirmed applies nothing (invalid:error) and leaves no file.
+A guard that cannot be deleted at boot completion is emptied.
+
+services.core links the library statically.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ services/core/Android.bp                      |   1 +
+ .../android/server/om/KernariumEdgesBoot.java | 243 ++++++++++++++++++
+ .../server/om/OverlayManagerService.java      |  16 +-
+ 3 files changed, 259 insertions(+), 1 deletion(-)
+ create mode 100644 services/core/java/com/android/server/om/KernariumEdgesBoot.java
+
+diff --git a/services/core/Android.bp b/services/core/Android.bp
+index 7ce5d205b8911ed77d0abb053a71ebabd9645ba7..d25565e32e01edc2c6ae7f317b71508e6bdffead 100644
+--- a/services/core/Android.bp
++++ b/services/core/Android.bp
+@@ -274,6 +274,7 @@ java_library_static {
+         "android.content.flags-aconfig-java",
+         "trust_token",
+         "ambientcontext_flags_lib",
++        "kernarium-edges-shape",
+     ],
+     javac_shard_size: 50,
+     javacflags: [
+diff --git a/services/core/java/com/android/server/om/KernariumEdgesBoot.java b/services/core/java/com/android/server/om/KernariumEdgesBoot.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..d92de679d555ca3830850bfe5ffa9847a9d76ad3
+--- /dev/null
++++ b/services/core/java/com/android/server/om/KernariumEdgesBoot.java
+@@ -0,0 +1,243 @@
++// SPDX-License-Identifier: Apache-2.0
++package com.android.server.om;
++
++import android.content.om.FabricatedOverlay;
++import android.content.om.OverlayIdentifier;
++import android.content.om.OverlayInfo;
++import android.content.pm.UserPackage;
++import android.hardware.display.DisplayManagerInternal;
++import android.kernarium.edges.EdgesBoot;
++import android.os.Environment;
++import android.os.SystemProperties;
++import android.system.ErrnoException;
++import android.system.Os;
++import android.system.OsConstants;
++import android.util.ArraySet;
++import android.util.AtomicFile;
++import android.util.Slog;
++import android.util.TypedValue;
++import android.view.Display;
++import android.view.DisplayInfo;
++
++import com.android.server.LocalServices;
++import com.android.server.om.OverlayManagerServiceImpl.OperationFailedException;
++
++import java.io.File;
++import java.io.FileDescriptor;
++import java.io.FileNotFoundException;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++import java.util.Collections;
++import java.util.Set;
++
++/**
++ * The shape of the host's screen, taken at boot. The host that starts the guest states it with the kernel argument
++ * androidboot.kernarium.edges (ro.boot.kernarium.edges in the guest): the cutout, the bottom strip and the rounded
++ * corners of its display, which the display edges helper (android.kernarium.edges) otherwise tells Android after boot.
++ * The overlay manager applies it while it initialises the system user, before it hands that user's enabled overlays
++ * to the package manager for the first time, so that the shape is in force before SystemUI and the launcher draw.
++ *
++ * <p>The reading of the value, its check against the display and the boot-loop guard are the library
++ * kernarium-edges-shape's ({@link EdgesBoot}), which the helper links as well: the shape becomes the overlay
++ * {@code edges_a} of the package {@code android.kernarium.edges} with the five resources the helper writes for the same
++ * body, and the other slot is turned off. Without a value, with one the display does not take, or one the guard
++ * refuses, no shape is told and both slots are off, so a shape that an earlier boot left does not stay.
++ *
++ * <p>The result is the property {@code sys.kernarium.edges.boot}: {@code applied:<digest>}, {@code none} or
++ * {@code invalid:<size|syntax|range|loop|error>}. A feature never fails a boot: whatever goes wrong here is logged and
++ * leaves nothing enabled.
++ */
++final class KernariumEdgesBoot {
++    private static final String TAG = "KernariumEdges";
++    private static final String OWNER = "android.kernarium.edges";
++    private static final String TARGET = "android";
++    static final String SLOT_A = "edges_a";
++    static final String SLOT_B = "edges_b";
++    /** The guard: the digest of a shape that a boot applied and that has not reached boot completion. */
++    static final String GUARD_FILE = "kernarium_edges_boot";
++
++    private KernariumEdgesBoot() {
++    }
++
++    /**
++     * The guard in /data/system. A write returns true only once the digest is on storage and in its file, so that a crash that follows
++     * leaves it: {@link AtomicFile#finishWrite} only logs a failed sync and a failed rename, so the sync is made here, where a failure
++     * throws, the file is read back after the rename, and the directory that holds it is synced.
++     */
++    private static final class FileGuard implements EdgesBoot.Guard {
++        private final File base = new File(Environment.getDataSystemDirectory(), GUARD_FILE);
++        private final AtomicFile file = new AtomicFile(base);
++
++        @Override
++        public String read() {
++            try {
++                return new String(file.readFully(), StandardCharsets.UTF_8).trim();
++            } catch (FileNotFoundException none) {
++                return null;
++            } catch (IOException | RuntimeException unreadable) {
++                // A file that cannot be read is not a digest; the write that follows fails as well when the storage is at fault.
++                return null;
++            }
++        }
++
++        @Override
++        public boolean write(String digest) {
++            FileOutputStream out = null;
++            boolean renamed = false;
++            try {
++                out = file.startWrite();
++                out.write(digest.getBytes(StandardCharsets.UTF_8));
++                out.flush();
++                out.getFD().sync();
++                file.finishWrite(out);
++                renamed = true;
++                if (!digest.equals(read())) {
++                    // The rename did not happen (finishWrite logs it and returns): what the file holds is not this boot's digest.
++                    Slog.w(TAG, "the guard of the screen's shape at boot is not in its file after the write");
++                    return false;
++                }
++                syncDirectory(base.getParentFile());
++                return true;
++            } catch (IOException | ErrnoException | RuntimeException e) {
++                Slog.w(TAG, "the guard of the screen's shape at boot could not be written", e);
++                if (!renamed) {
++                    if (out != null) {
++                        file.failWrite(out);
++                    }
++                } else if (digest.equals(read())) {
++                    // The digest is in the file but not known to be on storage: a guard that is reported as not written must not stay,
++                    // or a boot that applies nothing would find its own digest and refuse the value as a loop.
++                    file.delete();
++                }
++                return false;
++            }
++        }
++
++        @Override
++        public void clear() {
++            file.delete();
++            if (base.exists()) {
++                // A deletion that did not happen leaves a digest, which would refuse the value at the next boot as a loop: the file is
++                // emptied instead, and an empty guard holds no digest.
++                Slog.w(TAG, "the guard of the screen's shape at boot could not be deleted; it is emptied");
++                write("");
++            }
++        }
++
++        private static void syncDirectory(File directory) throws ErrnoException {
++            final FileDescriptor descriptor = Os.open(directory.getPath(), OsConstants.O_RDONLY, 0);
++            try {
++                Os.fsync(descriptor);
++            } finally {
++                Os.close(descriptor);
++            }
++        }
++    }
++
++    /**
++     * What the host stated, judged for the default display's own mode and density. A value that is empty is judged with no
++     * read of the display. Throws when the display cannot be read: the caller reports it as an error.
++     */
++    private static EdgesBoot.Decision decide(String value) {
++        if (value.isEmpty()) {
++            return EdgesBoot.decide(value, 0, 0, 0, 0, 0, null);
++        }
++        final DisplayManagerInternal displays = LocalServices.getService(DisplayManagerInternal.class);
++        final DisplayInfo info = displays == null ? null : displays.getDisplayInfo(Display.DEFAULT_DISPLAY);
++        final Display.Mode current = info == null ? null : info.getMode();
++        if (current == null) {
++            throw new IllegalStateException("the default display cannot be read");
++        }
++        // As the helper reads the largest mode (EdgesApplier.mode): the first mode of the greatest width.
++        Display.Mode largest = current;
++        int greatest = 0;
++        if (info.supportedModes != null) {
++            for (Display.Mode mode : info.supportedModes) {
++                if (mode.getPhysicalWidth() > greatest) {
++                    greatest = mode.getPhysicalWidth();
++                    largest = mode;
++                }
++            }
++        }
++        return EdgesBoot.decide(value, current.getPhysicalWidth(), current.getPhysicalHeight(), info.logicalDensityDpi,
++                largest.getPhysicalWidth(), largest.getPhysicalHeight(), new FileGuard());
++    }
++
++    /**
++     * Applies the boot's value for the user, with the overlay manager's lock held and after it has brought the user's
++     * overlays up to date: edges_b is turned off, and edges_a is registered and enabled with the shape or turned off.
++     * Sets the result property and returns the targets whose overlay paths changed, for the caller to hand to the
++     * package manager together with its own.
++     */
++    static Set<UserPackage> apply(OverlayManagerServiceImpl impl, int userId) {
++        final ArraySet<UserPackage> changed = new ArraySet<>();
++        String state;
++        try {
++            final EdgesBoot.Decision decision = decide(SystemProperties.get(EdgesBoot.PROPERTY, ""));
++            state = decision.state;
++            disable(impl, userId, SLOT_B, changed);
++            if (!decision.applies()) {
++                disable(impl, userId, SLOT_A, changed);
++                Slog.i(TAG, "Andarium: the screen's shape at boot: " + state);
++            } else {
++                final OverlayIdentifier slot = new OverlayIdentifier(OWNER, SLOT_A);
++                // The five resources and their order are the helper's (EdgesApplier.register).
++                final FabricatedOverlay overlay = new FabricatedOverlay(SLOT_A, TARGET);
++                overlay.setOwningPackage(OWNER);
++                overlay.setResourceValue("android:string/config_mainBuiltInDisplayCutout", TypedValue.TYPE_STRING,
++                        decision.cutout, null);
++                overlay.setResourceValue("android:string/config_mainBuiltInDisplayCutoutRectApproximation",
++                        TypedValue.TYPE_STRING, decision.cutout, null);
++                overlay.setResourceValue("android:dimen/rounded_corner_radius_top", (float) decision.radiusTop,
++                        TypedValue.COMPLEX_UNIT_PX, null);
++                overlay.setResourceValue("android:dimen/rounded_corner_radius_bottom", (float) decision.radiusBottom,
++                        TypedValue.COMPLEX_UNIT_PX, null);
++                overlay.setResourceValue("android:dimen/rounded_corner_content_padding", (float) decision.padding,
++                        TypedValue.COMPLEX_UNIT_PX, null);
++                changed.addAll(impl.registerFabricatedOverlay(overlay.getInternal()));
++                changed.addAll(impl.setEnabled(slot, true, userId, Collections.emptyList()));
++                changed.addAll(impl.setHighestPriority(slot, userId));
++                Slog.i(TAG, "Andarium: Android is told the screen's shape at boot (" + decision.digest + ")");
++            }
++        } catch (OperationFailedException | RuntimeException e) {
++            Slog.w(TAG, "the screen's shape could not be applied at boot", e);
++            state = EdgesBoot.INVALID + EdgesBoot.ERROR;
++            try {
++                disable(impl, userId, SLOT_A, changed);
++                disable(impl, userId, SLOT_B, changed);
++            } catch (OperationFailedException | RuntimeException again) {
++                Slog.w(TAG, "the screen's shape could not be turned off", again);
++            }
++        }
++        try {
++            SystemProperties.set(EdgesBoot.RESULT_PROPERTY, state);
++        } catch (RuntimeException e) {
++            Slog.w(TAG, "the result of the boot could not be set", e);
++        }
++        return changed;
++    }
++
++    /**
++     * The boot reached completion (PHASE_BOOT_COMPLETED): a boot that got this far did not loop, so what the guard held is
++     * given up and the value applies again at the next boot.
++     */
++    static void bootCompleted() {
++        try {
++            EdgesBoot.completed(new FileGuard());
++        } catch (RuntimeException e) {
++            Slog.w(TAG, "the guard of the screen's shape at boot could not be cleared", e);
++        }
++    }
++
++    private static void disable(OverlayManagerServiceImpl impl, int userId, String slot, Set<UserPackage> changed)
++            throws OperationFailedException {
++        for (OverlayInfo info : impl.getOverlayInfosForTarget(TARGET, userId)) {
++            if (info.isFabricated && OWNER.equals(info.packageName) && slot.equals(info.overlayName)
++                    && info.isEnabled()) {
++                changed.addAll(impl.setEnabled(new OverlayIdentifier(OWNER, slot), false, userId,
++                        Collections.emptyList()));
++            }
++        }
++    }
++}
+diff --git a/services/core/java/com/android/server/om/OverlayManagerService.java b/services/core/java/com/android/server/om/OverlayManagerService.java
+index 1af17a8e55688aefbc7bd92350fd8c0da2d47784..036bf6b83ae030b6ed0860ff5d082c479f0303db 100644
+--- a/services/core/java/com/android/server/om/OverlayManagerService.java
++++ b/services/core/java/com/android/server/om/OverlayManagerService.java
+@@ -328,6 +328,14 @@ public final class OverlayManagerService extends SystemService {
+         // Intentionally left empty.
+     }
+ 
++    @Override
++    public void onBootPhase(int phase) {
++        if (phase == PHASE_BOOT_COMPLETED) {
++            // A boot that reached completion did not loop on the screen's shape that the host stated.
++            KernariumEdgesBoot.bootCompleted();
++        }
++    }
++
+     private void initIfNeeded() {
+         final UserManager um = getContext().getSystemService(UserManager.class);
+         final List<UserInfo> users = um.getAliveUsers();
+@@ -361,7 +369,13 @@ public final class OverlayManagerService extends SystemService {
+             // ensure overlays in the settings are up-to-date, and propagate
+             // any asset changes to the rest of the system
+             synchronized (mLock) {
+-                updateTargetPackagesLocked(mImpl.updateOverlaysForUser(newUserId));
++                final ArraySet<UserPackage> updated = mImpl.updateOverlaysForUser(newUserId);
++                if (newUserId == UserHandle.USER_SYSTEM) {
++                    // The shape of the host's screen, which it states at boot, goes in with the
++                    // first hand-over of the system user's overlays to the package manager.
++                    updated.addAll(KernariumEdgesBoot.apply(mImpl, newUserId));
++                }
++                updateTargetPackagesLocked(updated);
+             }
+         } finally {
+             traceEnd(TRACE_TAG_RRO);

@@ -23,6 +23,7 @@ target_link_libraries(uml_audio_device
         UML::Descriptor
         UML::MicrophoneAuthorization
     PRIVATE
+        UML::PublishedFigures
         UML::VhostUserTransport
     "-framework AVFAudio"
     "-framework Foundation")

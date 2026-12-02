@@ -4,7 +4,7 @@
 
 A checkout that built an earlier Andarium holds ignored `*.local.xcconfig` files
 beside the tracked configuration, with values that must never reach the history.
-The rule has to keep them ignored: the names an earlier build read, the one the
+The rule has to keep them ignored: the names an earlier build read, the ones the
 build reads now and a name nothing reads yet, while the tracked `.example` files
 stay visible to Git. The check runs on a scratch repository that holds this
 tree's .gitignore and asks `git check-ignore --no-index` about names alone; it
@@ -25,12 +25,12 @@ from pathlib import Path
 
 ROOT = Path(".")
 
-# Names an earlier build read, the name the build reads now, and one that
+# Names an earlier build read, the names the build reads now, and one that
 # nothing reads.
 IGNORED = (
-    "Andarium/Config/Feedback.local.xcconfig",
     "Andarium/Config/TipJar.local.xcconfig",
     "Andarium/Config/Review.local.xcconfig",
+    "Andarium/Config/Feedback.local.xcconfig",
     "Andarium/Config/Developer.local.xcconfig",
     "Andarium/Config/Arbitrary.local.xcconfig",
     "GuestHost/Config/Signing.local.xcconfig",

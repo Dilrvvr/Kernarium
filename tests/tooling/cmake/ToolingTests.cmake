@@ -140,6 +140,19 @@ uml_add_tooling_test(
     LABELS audit;package
     TIMEOUT 120)
 
+# The null audio output is the Simulator's runtimes' alone. The framework
+# packaging asks this check for its setting's name in the host code of every
+# packaged runtime; the fixtures show the guest's own section is no host code,
+# in either layout of a universal file, and that a file it cannot read, or that
+# is no Mach-O, fails whatever it holds.
+uml_add_tooling_test(
+    NAME host-name-is-simulator-only
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_check_host_name.py
+        --checker ${PROJECT_SOURCE_DIR}/scripts/check-host-name.py
+    LABELS audit;package
+    TIMEOUT 120)
+
 # A bundle's privacy manifest declares every required-reason API the bundle
 # uses. The framework packaging runs this check; the fixtures show it finds a C symbol, an Objective-C class, a
 # selector with no symbol, a missing or malformed manifest and an

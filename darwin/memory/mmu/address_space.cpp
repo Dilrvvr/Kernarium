@@ -996,9 +996,14 @@ public:
 		    active.state &&
 		    !active.state->retired.load(std::memory_order_acquire))
 			return 0;
+		/* state_for() can throw (the allocation of a new generation's state).
+		 * Resolve it first and install the three together, so that a failed
+		 * activation leaves the thread's previous one whole and a repeat of
+		 * it does not find the new generation recorded with the old state. */
+		auto state = state_for(generation);
 		active.address_space = this;
 		active.generation = generation;
-		active.state = state_for(generation);
+		active.state = std::move(state);
 		return 0;
 	}
 

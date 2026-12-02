@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "jit_compile_arena.hpp"
 #include "jit_runtime_contract.hpp"
 
 #include <cstddef>
@@ -60,16 +61,20 @@ public:
     std::size_t word;
     std::uint64_t value;
     unsigned destination;
-    /* Set only for executor-owned link pointers, which a reusing executor
-     * must rewrite. See JitRelocation in jit_runtime_contract.hpp.
+    /* Set only for executor-owned link pointers, which the arena rewrites
+     * as it stores the code. See JitRelocation in jit_runtime_contract.hpp.
      */
     bool relocatable{};
     JitRelocationKind kind{};
     std::uint64_t key{};
   };
 
-  explicit Arm64Emitter(
-      std::size_t literal_range_words = std::size_t{1} << 18U) noexcept;
+  /* `arena`, when set, holds the emitter's containers (jit_compile_arena.hpp).
+   * The finished words and relocations are valid while the emitter lives (a
+   * container that outgrew the arena frees its heap buffer when the emitter
+   * is destroyed) and never past the arena's next reset(). */
+  explicit Arm64Emitter(std::size_t literal_range_words = std::size_t{1} << 18U,
+                        jit::CompileArena *arena = nullptr) noexcept;
 
   [[nodiscard]] Label make_label();
   void bind(Label label);
@@ -141,20 +146,13 @@ public:
   [[nodiscard]] std::span<const std::uint32_t> finish();
 
   /* Valid after finish(). Empty when the translation embedded no executor
-   * owned pointer; see relocatable() for the case where one could not be
-   * recorded.
+   * owned pointer. A pointer that a cold MOV-wide stub materializes (a
+   * translation large enough to put the literal pool outside imm19 reach)
+   * records none: it spans instruction immediates, not one slot.
    */
   [[nodiscard]] std::span<const JitRelocation> relocations() const noexcept {
     return relocations_;
   }
-
-  /* False when a link pointer had to be materialized by a cold MOV-wide stub
-   * instead of a literal pool slot, which happens only for translations large
-   * enough to put the pool outside imm19 reach. Those cannot be reused by
-   * another executor, because the pointer is spread across instruction
-   * immediates rather than sitting in one relocatable slot.
-   */
-  [[nodiscard]] bool relocatable() const noexcept { return relocatable_; }
 
   /* Valid after finish(): the words before the literal pool's padding and
    * data, which no branch reaches. */
@@ -170,12 +168,12 @@ private:
   /* Calls a jit_sme_transition.S routine, which preserves NZCV. */
   void call_transition(const void *routine);
 
-  std::vector<std::uint32_t> words_;
-  std::vector<std::size_t> labels_;
-  std::vector<Patch> patches_;
-  std::vector<StablePointerPatch> literal_patches_;
-  std::vector<JitRelocation> relocations_;
-  bool relocatable_{true};
+  jit::CompileArena *arena_{};
+  jit::ArenaVector<std::uint32_t> words_;
+  jit::ArenaVector<std::size_t> labels_;
+  jit::ArenaVector<Patch> patches_;
+  jit::ArenaVector<StablePointerPatch> literal_patches_;
+  jit::ArenaVector<JitRelocation> relocations_;
   std::size_t executable_words_{};
   std::size_t literal_range_words_{};
   bool valid_{true};
@@ -185,6 +183,8 @@ private:
   FlagClobber flag_clobber_{};
   std::uint8_t sme_host_mode_{};
   bool extended_frame_{};
+  /* The one copy of the epilogue, once an exit has emitted it. */
+  Label epilogue_label_{unbound};
 };
 
 [[nodiscard]] constexpr std::size_t

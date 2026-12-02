@@ -48,7 +48,9 @@ struct SettingsOrderTests {
     }
 
     /// An accessibility element as Settings draws it.
-    private typealias Element = (label: String, value: String?, frame: CGRect, button: Bool)
+    private typealias Element = (
+        label: String, value: String?, frame: CGRect, button: Bool, element: Bool, node: NSObject
+    )
 
     private static func elements(in root: UIView) -> [Element] {
         var found: [Element] = []
@@ -56,7 +58,9 @@ struct SettingsOrderTests {
         func walk(_ node: NSObject, depth: Int) {
             guard depth < 64, seen.insert(ObjectIdentifier(node)).inserted else { return }
             if let label = node.accessibilityLabel, !label.isEmpty {
-                found.append((label, node.accessibilityValue, node.accessibilityFrame, node.accessibilityTraits.contains(.button)))
+                found.append((
+                    label, node.accessibilityValue, node.accessibilityFrame, node.accessibilityTraits.contains(.button),
+                    node.isAccessibilityElement, node))
             }
             var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
             if let view = node as? UIView { children += view.subviews }
@@ -66,10 +70,11 @@ struct SettingsOrderTests {
         return found
     }
 
-    /// What Settings draws once it has settled, in a view tall enough to draw
-    /// every section: each accessibility element with its label, frame and
-    /// whether it is a button, top to bottom.
-    private func settled(of model: AppModel) async throws -> [Element] {
+    /// Settings drawn in a view tall enough to draw every section, for as long
+    /// as `body` runs.
+    private func hosted<Result>(
+        _ model: AppModel, _ body: (UIView) async throws -> Result
+    ) async throws -> Result {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let container = UIViewController()
@@ -84,19 +89,30 @@ struct SettingsOrderTests {
             settings.view.removeFromSuperview()
             settings.removeFromParent()
         }
+        return try await body(settings.view)
+    }
+
+    /// What `view` draws once it has settled: each accessibility element with
+    /// its label, frame and whether it is a button, top to bottom.
+    private func settledElements(of view: UIView, within seconds: Int = 10) async throws -> [Element] {
         var found: [Element] = []
         var steady = 0
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(seconds)
         while ContinuousClock.now < deadline, steady < 4 {
             try await Task.sleep(for: .milliseconds(250))
-            settings.view.setNeedsLayout()
-            settings.view.layoutIfNeeded()
-            let elements = Self.elements(in: settings.view).sorted { $0.frame.minY < $1.frame.minY }
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+            let elements = Self.elements(in: view).sorted { $0.frame.minY < $1.frame.minY }
             // The view has settled when it draws the same elements four times running.
             steady = !elements.isEmpty && elements.map(\.label) == found.map(\.label) ? steady + 1 : 0
             found = elements
         }
         return found
+    }
+
+    /// What Settings draws once it has settled.
+    private func settled(of model: AppModel) async throws -> [Element] {
+        try await hosted(model) { try await settledElements(of: $0) }
     }
 
     /// The rows Settings draws, top to bottom.
@@ -130,6 +146,72 @@ struct SettingsOrderTests {
         #expect(try await rows(of: model(capabilities: neither)) == [.stats, .performance, .developer, .diagnostics])
     }
 
+    /// ADB over network, on, shows the command for an app on the device itself
+    /// whether or not the device has a Wi-Fi address; the computer's command
+    /// needs the address, and with none the row says so.
+    @Test func theCommandForAnAppOnTheDeviceShowsWheneverTheSwitchIsOn() async throws {
+        func labels(adb: Bool, address: String?) async throws -> [String] {
+            let model = model()
+            let driver = try #require(model.driver as? StubDriver)
+            driver.address = address
+            model.session.adb = adb
+            model.session.adbAddress = adb ? address : nil
+            return try await settled(of: model).map(\.label)
+        }
+        func has(_ labels: [String], _ text: String) -> Bool { labels.contains { $0.contains(text) } }
+        for address in ["192.0.2.23", nil] {
+            let on = try await labels(adb: true, address: address)
+            #expect(has(on, "In an app on this device, run:"), "address \(address ?? "none"): \(on)")
+            #expect(has(on, "adb connect 127.0.0.1:5555"), "address \(address ?? "none"): \(on)")
+            #expect(has(on, "On a computer on the same network, run:") == (address != nil))
+            #expect(has(on, "adb connect \(address ?? "-"):5555") == (address != nil))
+            #expect(has(on, "Only apps on this device can connect") == (address == nil))
+        }
+        let off = try await labels(adb: false, address: "192.0.2.23")
+        #expect(!has(off, "adb connect"), "the commands are shown only while the switch is on: \(off)")
+        #expect(!has(off, "In an app on this device, run:"))
+    }
+
+    /// Each command row has its own copy button: pressing one shows Copied on
+    /// that row alone, and the other still offers Copy command. The buttons
+    /// are told apart by the command each carries as its value.
+    @Test func copyingOneCommandShowsCopiedOnThatRowOnly() async throws {
+        let model = model()
+        let driver = try #require(model.driver as? StubDriver)
+        driver.address = "192.0.2.23"
+        model.session.adb = true
+        model.session.adbAddress = "192.0.2.23"
+        let onDevice = "adb connect 127.0.0.1:5555"
+        let computer = "adb connect 192.0.2.23:5555"
+        try await hosted(model) { view in
+            // Read at once: the feedback lasts 1.6 seconds, and settling takes about one.
+            @MainActor func buttons() -> [Element] {
+                Self.elements(in: view).filter { $0.button && [onDevice, computer].contains($0.value ?? "") }
+            }
+            func labels(_ buttons: [Element]) -> [String: String] {
+                Dictionary(buttons.map { ($0.value ?? "", $0.label) }, uniquingKeysWith: { _, last in last })
+            }
+            _ = try await settledElements(of: view)
+            let before = buttons()
+            #expect(labels(before) == [onDevice: "Copy command", computer: "Copy command"], "\(labels(before))")
+            let device = try #require(before.first { $0.value == onDevice })
+            #expect(device.node.accessibilityActivate(), "the press did nothing")
+            try await Task.sleep(for: .milliseconds(300))
+            let after = labels(buttons())
+            #expect(after == [onDevice: "Copied", computer: "Copy command"], "\(after)")
+            // Pressing the other one moves the feedback; it does not show on both.
+            let other = try #require(buttons().first { $0.value == computer })
+            #expect(other.node.accessibilityActivate())
+            try await Task.sleep(for: .milliseconds(300))
+            let moved = labels(buttons())
+            #expect(moved == [onDevice: "Copy command", computer: "Copied"], "\(moved)")
+            // And it ends by itself.
+            try await Task.sleep(for: .seconds(2))
+            let ended = labels(buttons())
+            #expect(ended == [onDevice: "Copy command", computer: "Copy command"], "\(ended)")
+        }
+    }
+
     /// Recovery runs no adb: neither section, nor the developer options and
     /// the diagnostics, are offered, as before.
     @Test func recoveryOffersNoneOfThem() async throws {
@@ -139,9 +221,9 @@ struct SettingsOrderTests {
 
     // MARK: Performance
 
-    private let cools = "While this device is hot, games run at a lower frame rate so it can cool down."
+    private let cools = "Games run at a lower frame rate while this device is hot."
     private let warning =
-        "This device gets hotter and the battery drains faster. iOS may dim the screen, slow everything down or close Andarium."
+        "This device gets hotter, the battery drains faster, and iOS may close Andarium."
     private let hotLimited = "This device is hot. The frame rate is limited until it cools."
     private let hotUnlimited = "This device is hot. The frame rate is not limited."
 
@@ -190,6 +272,40 @@ struct SettingsOrderTests {
             #expect(
                 !labels.contains { $0.hasPrefix("120 Hz") || $0.contains("Smoother motion") },
                 "Settings still has the 120 Hz row at \(maximum) Hz: \(labels)")
+        }
+    }
+
+    /// The Location switch is on Home, between runs and in a run alike: the
+    /// session's Settings has no row of it, not while Android asks for the
+    /// location either (the notice over the session has the Turn On).
+    @Test func settingsHasNoLocationRowEvenWhileAndroidAsksForTheLocation() async throws {
+        let model = model()
+        model.locationReceiverChanged(true)
+        #expect(model.locationBanner == .off, "Android is asking and the host does not answer")
+        let labels = try await settled(of: model).map(\.label)
+        #expect(labels.contains("When hot"), "Settings is drawn: \(labels)")
+        #expect(
+            !labels.contains { $0.hasPrefix("Location") || $0 == "Capabilities" || $0.contains("asking for the location") },
+            "Settings has a Location row: \(labels)")
+    }
+
+    /// The side keys' row is one stop for VoiceOver: the slider, which carries
+    /// the row's title and its value; the line above it adds no second stop.
+    /// Settings is hosted twice, because a hide that holds the first time must
+    /// hold when the sheet is hosted again, as it is every time Settings opens.
+    @Test func theSideKeysRowIsOneStopThatCarriesItsTitleAndValue() async throws {
+        let title = "Side keys opacity when idle"
+        let model = model()
+        model.sideKeysIdleOpacity = 0.4
+        for hosting in 1...2 {
+            let elements = try await settled(of: model)
+            let named = elements.filter { $0.label == title }
+            let stops = named.filter(\.element)
+            #expect(stops.count == 1, "hosting \(hosting): the row has \(stops.count) stops: \(named)")
+            #expect(stops.first?.value == "40%", "hosting \(hosting)")
+            #expect(
+                !elements.contains { $0.element && $0.label == "40%" },
+                "hosting \(hosting): the value is a stop of its own: \(elements)")
         }
     }
 

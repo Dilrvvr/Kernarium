@@ -124,6 +124,14 @@ struct LaunchOverridesTests {
         #expect(!launch([.followsOrientation: "1"]).isEmpty)
     }
 
+    @Test func aLaunchMayStateTheScreenAreaItStartsWith() {
+        #expect(launch([:]).screenArea == nil)
+        for area in ScreenArea.allCases { #expect(launch([.screenArea: area.rawValue]).screenArea == area) }
+        for text in ["", "Whole", "3", "yes"] { #expect(launch([.screenArea: text]).screenArea == nil, "\(text)") }
+        // A launch that states it is a harness's, which keeps nothing.
+        #expect(!launch([.screenArea: "safeArea"]).isEmpty)
+    }
+
     @Test func isolatedInstanceNamesCannotEscapeTheirDirectory() {
         #expect(launch([.instance: "armeabi-legacy_1"]).instance == "armeabi-legacy_1")
         for name in ["", ".", "..", "../Guest", "/tmp/guest", "a/b", "a b", "游戏", String(repeating: "a", count: 65)] {
@@ -204,6 +212,9 @@ private final class FakeEffects: PauseEffects {
     private var reads = 0
     /// Runs when a suspension is asked, so a test can end the pause under it.
     var atSuspend: (@MainActor () -> Void)?
+    /// The marker's directory when `makeController` made one: it goes with
+    /// the controller, which holds these effects.
+    var scratch: ScratchDirectory?
     /// Whether a resume finishes at once, as the runtime's queue does.
     var resumesAtOnce = false
     /// How long the hold takes, as it does when it waits for the guest to stop
@@ -244,11 +255,10 @@ private final class FakeEffects: PauseEffects {
 
 @MainActor
 private func makeController(runClock: GuestRunClock? = nil) throws -> (PauseController, FakeEffects, PauseMarker) {
-    let directory = FileManager.default.temporaryDirectory
-        .appendingPathComponent("andarium-pause-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    let marker = PauseMarker(url: directory.appendingPathComponent("pause.json"))
+    let scratch = try ScratchDirectory("andarium-pause-")
+    let marker = PauseMarker(url: scratch.url.appendingPathComponent("pause.json"))
     let effects = FakeEffects()
+    effects.scratch = scratch
     let controller = PauseController(
         effects: effects, marker: marker, runClock: runClock, spaceWait: { _ in })
     return (controller, effects, marker)
@@ -289,6 +299,68 @@ struct PauseControllerTests {
         #expect(!controller.guestIsAwake)
         effects.pendingResume?()
         #expect(controller.guestIsAwake)
+    }
+
+    @Test func theGuestSaysItIsAwakeOnlyOnceItsResumeHasFinished() throws {
+        let (controller, effects, _) = try makeController()
+        var awakeWhenTold: [Bool] = []
+        controller.onGuestAwake = { awakeWhenTold.append(controller.guestIsAwake) }
+        controller.guestDidStart()
+        controller.didEnterBackground()
+        controller.willEnterForeground()
+        // The application is back and the guest is not: work that waits for
+        // the guest waits for this, not for the application.
+        #expect(!controller.guestIsAwake && awakeWhenTold.isEmpty)
+        effects.pendingResume?()
+        #expect(awakeWhenTold == [true])
+    }
+
+    @Test func aResumeThatFinishesAfterTheApplicationLeftAgainSaysNothing() throws {
+        let (controller, effects, _) = try makeController()
+        var told = 0
+        controller.onGuestAwake = { told += 1 }
+        controller.guestDidStart()
+        controller.didEnterBackground()
+        controller.willEnterForeground()
+        controller.didEnterBackground()
+        effects.pendingResume?()
+        #expect(!controller.guestIsAwake && told == 0)
+        controller.willEnterForeground()
+        effects.pendingResume?()
+        #expect(controller.guestIsAwake && told == 1)
+    }
+
+    /// The old guest's resume returns after the guest that replaced it started
+    /// awake in front: the machine refuses the completion, and the guest that
+    /// is awake did not just wake, so nobody is told.
+    @Test func anOldGuestsResumeThatReturnsAfterTheNewGuestStartedAwakeSaysNothing() throws {
+        let (controller, effects, _) = try makeController()
+        var told = 0
+        controller.onGuestAwake = { told += 1 }
+        controller.guestDidStart()
+        controller.didEnterBackground()
+        controller.willEnterForeground()
+        let oldResume = effects.pendingResume
+        controller.guestDidEnd()
+        controller.guestDidStart()
+        #expect(controller.guestIsAwake)
+        oldResume?()
+        #expect(controller.guestIsAwake && told == 0, "the new guest was announced awake by the old guest's resume")
+    }
+
+    /// A resume that finishes inside the call that asked for it (the runtime's
+    /// queue may run it at once) is processed behind the edge that asked for
+    /// it, and the guest it leaves awake is announced then, once.
+    @Test func aResumeThatFinishesAtOnceSaysTheGuestIsAwakeOnce() throws {
+        let (controller, effects, _) = try makeController()
+        effects.resumesAtOnce = true
+        var awakeWhenTold: [Bool] = []
+        controller.onGuestAwake = { awakeWhenTold.append(controller.guestIsAwake) }
+        controller.guestDidStart()
+        controller.didEnterBackground()
+        controller.willEnterForeground()
+        #expect(controller.guestIsAwake)
+        #expect(awakeWhenTold == [true], "the guest woke inside the edge and nobody was told")
     }
 
     @Test func nothingHappensWithoutAGuest() throws {
@@ -378,7 +450,7 @@ struct PauseControllerTests {
         #expect(!clock.isPaused)
     }
 
-    @Test func aQuickReturnKeepsTheClockStoppedUntilTheLastResume() throws {
+    @Test func aQuickReturnKeepsTheClockStoppedUntilTheResumeHasFinished() throws {
         let clock = GuestRunClock()
         let (controller, effects, _) = try makeController(runClock: clock)
         controller.guestDidStart()
@@ -387,11 +459,64 @@ struct PauseControllerTests {
         let first = effects.pendingResume
         controller.didEnterBackground()
         controller.willEnterForeground()
-        let second = effects.pendingResume
-        first?()
+        // The guest is not back until the resume has finished.
         #expect(clock.isPaused)
-        second?()
+        #expect(!controller.guestIsAwake)
+        first?()
         #expect(!clock.isPaused)
+        #expect(controller.guestIsAwake)
+    }
+
+    @Test func repeatedEdgesBeforeTheResumeFinishesAskForNoMoreWork() throws {
+        // D8: the edge that finds a resume outstanding owes its quiesce, and
+        // the return that finds a quiesce owed owes no resume, so the runtime's
+        // queue holds one resume however often the person goes and comes back.
+        let (controller, effects, _) = try makeController()
+        controller.guestDidStart()
+        controller.didEnterBackground()
+        controller.willEnterForeground()
+        for _ in 0..<20 {
+            controller.didEnterBackground()
+            controller.willEnterForeground()
+        }
+        #expect(effects.calls.filter { $0 == "resume" }.count == 1)
+        #expect(effects.calls.filter { $0.hasPrefix("quiesce") }.count == 1)
+        effects.pendingResume?()
+        #expect(controller.guestIsAwake)
+        #expect(effects.calls.filter { $0.hasPrefix("quiesce") }.count == 1)
+    }
+
+    @Test func aQuiesceOwedForAnOutstandingResumeIsAskedWhenItReturns() throws {
+        let clock = GuestRunClock()
+        let (controller, effects, marker) = try makeController(runClock: clock)
+        controller.guestDidStart()
+        controller.didEnterBackground()
+        controller.willEnterForeground()
+        effects.calls.removeAll()
+        // Out again while the guest is still coming back.
+        controller.didEnterBackground()
+        #expect(effects.calls == ["hold"])
+        #expect(controller.phase == .paused)
+        effects.pendingResume?()
+        // It is quiesced behind the resume, still inside the application's
+        // edge, and the clock and the marker say it is paused.
+        #expect(effects.calls == ["hold", "quiesce(background,wait)"])
+        #expect(clock.isPaused)
+        #expect(FileManager.default.fileExists(atPath: marker.url.path))
+        // The return then resumes it as ever.
+        controller.willEnterForeground()
+        #expect(effects.calls.suffix(2) == ["release", "resume"])
+    }
+
+    @Test func aQuiesceOwedWhenTheApplicationTerminatesIsAskedAtOnce() throws {
+        let (controller, effects, _) = try makeController()
+        controller.guestDidStart()
+        controller.didEnterBackground()
+        controller.willEnterForeground()
+        controller.didEnterBackground()
+        effects.calls.removeAll()
+        controller.willTerminate()
+        #expect(effects.calls == ["quiesce(terminating,wait)"])
     }
 
     @Test func terminatingAlsoStopsTheClock() throws {
@@ -572,6 +697,34 @@ struct PauseControllerTests {
         #expect(effects.calls == ["resume", "flush"])
     }
 
+    @Test func theGuestSaysItIsAwakeWhenTheSpacePauseEnds() async throws {
+        let (controller, effects, _) = try makeController()
+        effects.readings = Self.still
+        var awakeWhenTold: [Bool] = []
+        controller.onGuestAwake = { awakeWhenTold.append(controller.guestIsAwake) }
+        controller.guestDidStart()
+        controller.beginSpacePause()
+        _ = await controller.settleSpacePause()
+        #expect(controller.resumeFromSpacePause {})
+        #expect(!controller.guestIsAwake && awakeWhenTold.isEmpty)
+        effects.pendingResume?()
+        #expect(awakeWhenTold == [true])
+    }
+
+    @Test func aSpaceResumeThatFinishesAtOnceSaysTheGuestIsAwakeOnce() async throws {
+        let (controller, effects, _) = try makeController()
+        effects.readings = Self.still
+        var awakeWhenTold: [Bool] = []
+        controller.onGuestAwake = { awakeWhenTold.append(controller.guestIsAwake) }
+        controller.guestDidStart()
+        controller.beginSpacePause()
+        _ = await controller.settleSpacePause()
+        effects.resumesAtOnce = true
+        #expect(controller.resumeFromSpacePause {})
+        #expect(controller.guestIsAwake)
+        #expect(awakeWhenTold == [true], "the guest woke inside the person's resume and nobody was told")
+    }
+
     @Test func aSpacePauseIsResumedOnlyOnce() async throws {
         let (controller, effects, _) = try makeController()
         effects.readings = Self.still
@@ -650,6 +803,7 @@ struct PauseMarkerTests {
     @Test func consumeReportsOnce() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("andarium-marker-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
         let marker = PauseMarker(url: directory.appendingPathComponent("nested/pause.json"))
         #expect(!marker.consume())
         #expect(marker.arm())
@@ -660,6 +814,7 @@ struct PauseMarkerTests {
     @Test func unreadableFileStillCounts() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("andarium-marker-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent("pause.json")
         try Data("not json".utf8).write(to: url)

@@ -10,6 +10,8 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace kernarium::identity {
 
@@ -76,15 +78,30 @@ struct Request {
 /* What the runtime asks of the installation (uml::android::prepareInstallation,
  * which locks it, prepares the data disk and resolves the identity): the
  * request's stated values, or else the file beside `dataDisk`, which a new data
- * disk replaces. The host's own messages never contain the values: the outcome
- * is what the caller may say. */
+ * disk replaces. `images` are the files the run gives the guest besides the data
+ * disk (the release's system disk and root boot image): the identity file and
+ * its Bluetooth file may be none of them, and the run is refused otherwise. The
+ * host's own messages never contain the values: the outcome is what the caller
+ * may say. */
 [[nodiscard]] inline uml::android::IdentityRequest identityRequest(
-    const Request& request, const std::filesystem::path& dataDisk)
+    const Request& request, const std::filesystem::path& dataDisk,
+    std::vector<std::filesystem::path> images = {})
 {
     return {
         .file = uml::android::identityFile(dataDisk),
         .stated = request.stated,
+        .images = std::move(images),
     };
+}
+
+/* What the guest is given of what the installation resolved: its serial number
+ * and the address of eth0, and nothing else. The Bluetooth values are the
+ * application's controller's: no argument, no guest request and no message of
+ * the runtime carries them. */
+[[nodiscard]] inline uml::android::InstallationIdentity guestIdentity(
+    const uml::android::ResolvedIdentity& resolved)
+{
+    return {resolved.identity.serial, resolved.identity.ethernetMac};
 }
 
 } // namespace kernarium::identity

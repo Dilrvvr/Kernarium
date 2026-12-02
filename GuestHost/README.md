@@ -31,6 +31,10 @@ Core/                                  GuestHostCore, a Swift package both
                                        StopSettle: the guest's write-back before
                                        it, bounded), and a monotonic clock that is
                                        not a required-reason API (MonotonicClock), and
+                                       whether the installation was signed with Increased
+                                       Memory Limit and, optionally, Extended Virtual
+                                       Addressing, as the loader reads it
+                                       (MemoryEntitlements), and
                                        the update notice of a sideloaded application
                                        (Update/: the version file's reading and rules,
                                        the daily read, the record and its model, the
@@ -57,7 +61,6 @@ Sources/GuestStopDelivery.swift        how an application delivers a run's host 
                                        its runtime calls, again until the run ends, the
                                        guest's write-back first
 Sources/LinuxKeyboard.swift            characters to Linux key codes
-Sources/ZstdUtil.swift                 streamed, sparse zstd decode
 Sources/MicrophonePermission.swift     the system microphone permission, read and requested
 Sources/MetalShaderCache.swift         the bound on Metal's per-application shader cache
 Sources/MesaShaderCache.swift          the place and size limit of Mesa's disk shader cache
@@ -176,12 +179,16 @@ Kernarium passes none.
   beginning to its end, and the system pointer is hidden over the display
   alone. Leaving the front, a sheet taking the keys, the window losing key and
   the pointer leaving lift every key and button the guest was told is down.
-- A file here depends only on the system frameworks, the runtime header, and
-  the prebuilt `LibZstd` XCFramework. It names neither application's views,
-  settings or product text; an application supplies those.
+- A file here depends only on the system frameworks and the runtime header. It
+  names neither application's views, settings or product text; an application
+  supplies those.
 - The applications build with the same Swift settings (Swift 5 language mode,
   main-actor default isolation, approachable concurrency), because these
   sources rely on them.
-- Background running, picture in picture and the console are Kernarium's, and
-  stay in `Kernarium/Kernarium/`.
+- The Picture in Picture window (`GuestPictureInPicture`) is here; each
+  application gives it its log prefix, whether its audio session mixes, and the
+  policy it reports to. The window hears a controller's callbacks only for the
+  run and the controller they were made for, and closes a window its policy does
+  not take. The background policy and the console are Kernarium's, and stay in
+  `Kernarium/Kernarium/`.
 - A change here is a change to both applications: build and test both.

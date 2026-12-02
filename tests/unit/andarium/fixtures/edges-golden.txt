@@ -1,0 +1,757 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Golden vectors of the display edges protocol: the contract between the host (Andarium/AndariumCore
+# EdgesProtocol.swift) and the guest's helper (android/lineage-24/overlay/edges: EdgesRequest). The host's
+# protocol tests and the helper's JVM test (tests/tooling/android/test_edges_helper.py) read this file.
+#
+# One vector per line; fields are separated by one tab, and a field that is `-` is empty. A line that starts
+# with `#` is a comment, and the comment above a group says what it means. Kinds:
+#   display <name> <width> <height> <dpi>
+#       a guest display: physical pixels of its only mode, and its density in dpi.
+#   canon <name> <body> <canonical body> <digest>
+#       a body as the host may send it and the canonical body the helper re-serializes: no leading zeros, no
+#       `-0`, and the default anchor `c:` omitted. The digest is the first 8 lower case hex digits of SHA-256
+#       over the canonical body's ASCII bytes. `off` is its own canonical body.
+#   shape <name> <display> <body> <canonical body> <digest> <cutout string> <rt,rb,pad>
+#       a body the helper accepts on that display, the string it gives android:string/
+#       config_mainBuiltInDisplayCutout (and ...RectApproximation) in whole pixels with no `@dp`, and the
+#       values of android:dimen/rounded_corner_radius_top, rounded_corner_radius_bottom and
+#       rounded_corner_content_padding in pixels. `-` for both: no cutout string (empty) and no values.
+#   range <name> <display> <body> <canonical body> <digest> refused:range
+#       a body that parses and that the helper refuses on that display.
+#   syntax <name> <request line> <answer line>
+#       a request line the helper refuses, and the exact answer it writes.
+#   request <name> <request line> <id> <generation> <mode> <canonical body> <digest>
+#       a request line that parses, with its fields. The host encodes exactly that line from the fields.
+#   answer <name> <id> <generation> <digest> <state> <answer line>
+#       the exact bytes of one answer; every field is `-` where the answer has `-`.
+#   boot <name> <display> <value> <width> <height> <canonical body> <digest> <verdict>
+#       a boot value, the text of the kernel argument that tells Android the shape at boot, and what every reader
+#       says of it; the section `boot values` below says what the fields are.
+#
+# Units: guest display pixels. x is measured from the display's centre for a centred piece (`c`), from the
+# left edge for `l:` and from the right edge for `r:`; y from the top edge. A centred piece or the band whose
+# width differs from the display's by an odd number of pixels is one pixel wider in the string, so that every
+# edge falls on a whole pixel. Numbers in the string are whole or end in `.5`.
+#
+display	phone	804	1748	320
+display	phone-odd	393	852	160
+display	cover	932	1356	320
+display	notch	780	1688	320
+display	ipad	1668	2420	320
+display	inner	1338	1902	320
+display	laptop	1338	911	320
+display	landscape	1748	804	320
+
+# --- canonical bodies ---
+# A body already canonical, and the forms that are not.
+canon	canon-island	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	0a829a34
+canon	canon-cover	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	010502d8
+canon	canon-corners	top=- bottom=- rt=64 rb=64 pad=19	top=- bottom=- rt=64 rb=64 pad=19	a2961108
+canon	canon-off	off	off	b4dc66dd
+canon	canon-left-anchor	top=l:12,0,324,67 bottom=- rt=0 rb=0 pad=0	top=l:12,0,324,67 bottom=- rt=0 rb=0 pad=0	1186423a
+canon	canon-explicit-centre	top=c:0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	0a829a34
+canon	canon-leading-zeros	top=000,028,00189,073 bottom=0322,068 rt=0124 rb=00124 pad=037	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	0a829a34
+canon	canon-negative-zero	top=-0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	0a829a34
+canon	canon-negative-x	top=-1,28,251,73 bottom=322,68 rt=124 rb=124 pad=37	top=-1,28,251,73 bottom=322,68 rt=124 rb=124 pad=37	a81a05ea
+canon	canon-explicit-centre-negative	top=c:-00012,028,251,73 bottom=- rt=124 rb=124 pad=37	top=-12,28,251,73 bottom=- rt=124 rb=124 pad=37	488e186c
+canon	canon-right-zeros	top=r:00,057,0135,078 bottom=00372,068 rt=118 rb=118 pad=35	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	010502d8
+canon	canon-five-digits	top=-99999,99999,99999,99999 bottom=99999,99999 rt=99999 rb=99999 pad=99999	top=-99999,99999,99999,99999 bottom=99999,99999 rt=99999 rb=99999 pad=99999	5bb2a01d
+canon	canon-zeros	top=0,0,0,0 bottom=0,0 rt=0 rb=0 pad=0	top=0,0,0,0 bottom=0,0 rt=0 rb=0 pad=0	9a66234a
+canon	canon-all-zero-digits	top=c:00000,00000,00000,00000 bottom=00000,00000 rt=00000 rb=00000 pad=00000	top=0,0,0,0 bottom=0,0 rt=0 rb=0 pad=0	9a66234a
+canon	canon-band-only	top=- bottom=322,68 rt=124 rb=124 pad=37	top=- bottom=322,68 rt=124 rb=124 pad=37	ed789f9e
+canon	canon-top-only	top=0,28,189,73 bottom=- rt=124 rb=124 pad=37	top=0,28,189,73 bottom=- rt=124 rb=124 pad=37	2f32610e
+
+# --- the forms of the protocol (section 2.2) ---
+# An island, 2 px per point: the width is 189 and the display's 804, so the string's piece is 190 wide.
+shape	island-iphone-18-pro	phone	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	0a829a34	M -58.5,28 H 58.5 A 36.5,36.5 0 0 1 58.5,101 H -58.5 A 36.5,36.5 0 0 1 -58.5,28 Z @bottom M -161,-68 H 161 V 0 H -161 Z	124,124,37
+# The notch: a rectangle at y = 0, from the table.
+shape	notch-iphone-13	notch	top=0,0,324,67 bottom=312,68 rt=95 rb=95 pad=28	top=0,0,324,67 bottom=312,68 rt=95 rb=95 pad=28	ffbce973	M -162,0 H 162 V 67 H -162 Z @bottom M -156,-68 H 156 V 0 H -156 Z	95,95,28
+# The cover's camera, anchored to the right edge and run to it; the band; the cover's radius.
+shape	cover-camera-right	cover	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	010502d8	M -96,57 H -39 A 39,39 0 0 1 -39,135 H -96 A 39,39 0 0 1 -96,57 Z @right @bottom M -186,-68 H 186 V 0 H -186 Z	118,118,35
+# The same piece anchored to the left edge.
+shape	cover-camera-left	cover	top=l:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	top=l:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	518c793f	M 39,57 H 96 A 39,39 0 0 1 96,135 H 39 A 39,39 0 0 1 39,57 Z @left @bottom M -186,-68 H 186 V 0 H -186 Z	118,118,35
+# A rectangle anchored to an edge, at y = 0.
+shape	rectangle-right	cover	top=r:0,0,135,67 bottom=- rt=118 rb=118 pad=35	top=r:0,0,135,67 bottom=- rt=118 rb=118 pad=35	b4b2d26c	M -135,0 H 0 V 67 H -135 Z @right	118,118,35
+shape	rectangle-left-offset	cover	top=l:160,0,135,67 bottom=- rt=118 rb=118 pad=35	top=l:160,0,135,67 bottom=- rt=118 rb=118 pad=35	fe6e1d90	M 160,0 H 295 V 67 H 160 Z @left	118,118,35
+# A centred piece a few pixels off centre, each way.
+shape	island-off-centre-left	phone	top=-1,28,251,73 bottom=322,68 rt=124 rb=124 pad=37	top=-1,28,251,73 bottom=322,68 rt=124 rb=124 pad=37	a81a05ea	M -90.5,28 H 88.5 A 36.5,36.5 0 0 1 88.5,101 H -90.5 A 36.5,36.5 0 0 1 -90.5,28 Z @bottom M -161,-68 H 161 V 0 H -161 Z	124,124,37
+shape	island-off-centre-right	phone	top=3,28,251,73 bottom=322,68 rt=124 rb=124 pad=37	top=3,28,251,73 bottom=322,68 rt=124 rb=124 pad=37	17525e21	M -86.5,28 H 92.5 A 36.5,36.5 0 0 1 92.5,101 H -86.5 A 36.5,36.5 0 0 1 -86.5,28 Z @bottom M -161,-68 H 161 V 0 H -161 Z	124,124,37
+# Odd display width: the piece and the band widen to even differences; 1 px per point.
+shape	island-odd-width	phone-odd	top=0,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	top=0,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	d732f8c2	M -29,14 H 29 A 18.5,18.5 0 0 1 29,51 H -29 A 18.5,18.5 0 0 1 -29,14 Z @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	62,62,19
+shape	island-odd-width-wide	phone-odd	top=0,14,96,37 bottom=158,34 rt=62 rb=62 pad=19	top=0,14,96,37 bottom=158,34 rt=62 rb=62 pad=19	5678e2ba	M -30,14 H 30 A 18.5,18.5 0 0 1 30,51 H -30 A 18.5,18.5 0 0 1 -30,14 Z @bottom M -79.5,-34 H 79.5 V 0 H -79.5 Z	62,62,19
+# A piece with an odd height has a radius that ends in .5.
+shape	island-odd-height	phone	top=0,28,189,73 bottom=322,67 rt=124 rb=124 pad=37	top=0,28,189,73 bottom=322,67 rt=124 rb=124 pad=37	7336d7fb	M -58.5,28 H 58.5 A 36.5,36.5 0 0 1 58.5,101 H -58.5 A 36.5,36.5 0 0 1 -58.5,28 Z @bottom M -161,-67 H 161 V 0 H -161 Z	124,124,37
+# Top piece only, band only.
+shape	top-only	phone	top=0,28,189,73 bottom=- rt=124 rb=124 pad=37	top=0,28,189,73 bottom=- rt=124 rb=124 pad=37	2f32610e	M -58.5,28 H 58.5 A 36.5,36.5 0 0 1 58.5,101 H -58.5 A 36.5,36.5 0 0 1 -58.5,28 Z	124,124,37
+shape	band-only	phone	top=- bottom=322,68 rt=124 rb=124 pad=37	top=- bottom=322,68 rt=124 rb=124 pad=37	ed789f9e	@bottom M -161,-68 H 161 V 0 H -161 Z	124,124,37
+# Corners only: the iPad, the folding phone's inner display, its laptop pose. No cutout string.
+shape	corners-ipad	ipad	top=- bottom=- rt=64 rb=64 pad=19	top=- bottom=- rt=64 rb=64 pad=19	a2961108	-	64,64,19
+shape	corners-inner	inner	top=- bottom=- rt=110 rb=110 pad=33	top=- bottom=- rt=110 rb=110 pad=33	15ef3220	-	110,110,33
+shape	corners-laptop	laptop	top=- bottom=- rt=110 rb=0 pad=33	top=- bottom=- rt=110 rb=0 pad=33	1eb610f5	-	110,0,33
+shape	corners-phone-sized	phone	top=- bottom=- rt=124 rb=124 pad=37	top=- bottom=- rt=124 rb=124 pad=37	c73cfa35	-	124,124,37
+shape	no-radius	phone	top=- bottom=- rt=0 rb=0 pad=0	top=- bottom=- rt=0 rb=0 pad=0	beca4146	-	0,0,0
+# Off: no body, no string and no values; the helper disables what is enabled.
+shape	off	phone	off	off	b4dc66dd	-	-
+
+# --- the extremes of each range, at three display sizes ---
+# For each display: every field's smallest and largest legal value with the others at the display's base shape,
+# each as `<field>-min` and `<field>-max`, and the value just outside each end as `<field>-below` and
+# `<field>-above` (refused:range). The ends come from the rules of the design's section 1.6 step 4: the piece
+# inside the display, a quarter of the height for the top piece and a sixteenth for the band, the radii inside half
+# the short side, the padding inside the larger radius, the room kept for the status bar's sides and the
+# navigation bar, and pieces on a portrait phone-sized display only.
+# phone: 804 x 1748 px at 320 dpi, base top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37
+shape	phone-x-min	phone	top=-170,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=-170,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	a1bcf069	M -228.5,28 H -111.5 A 36.5,36.5 0 0 1 -111.5,101 H -228.5 A 36.5,36.5 0 0 1 -228.5,28 Z @bottom M -161,-68 H 161 V 0 H -161 Z	124,124,37
+shape	phone-x-max	phone	top=170,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=170,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	6d5c0152	M 111.5,28 H 228.5 A 36.5,36.5 0 0 1 228.5,101 H 111.5 A 36.5,36.5 0 0 1 111.5,28 Z @bottom M -161,-68 H 161 V 0 H -161 Z	124,124,37
+range	phone-x-below	phone	top=-171,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=-171,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	fed1d794	refused:range
+range	phone-x-above	phone	top=171,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=171,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	87fffba9	refused:range
+shape	phone-y-min	phone	top=0,0,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=0,0,189,73 bottom=322,68 rt=124 rb=124 pad=37	094b5049	M -95,0 H 95 V 73 H -95 Z @bottom M -161,-68 H 161 V 0 H -161 Z	124,124,37
+shape	phone-y-max	phone	top=0,296,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=0,296,189,73 bottom=322,68 rt=124 rb=124 pad=37	c1a1b062	M -58.5,296 H 58.5 A 36.5,36.5 0 0 1 58.5,369 H -58.5 A 36.5,36.5 0 0 1 -58.5,296 Z @bottom M -161,-68 H 161 V 0 H -161 Z	124,124,37
+range	phone-y-above	phone	top=0,297,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=0,297,189,73 bottom=322,68 rt=124 rb=124 pad=37	5e361f1e	refused:range
+shape	phone-w-min	phone	top=0,28,73,73 bottom=322,68 rt=124 rb=124 pad=37	top=0,28,73,73 bottom=322,68 rt=124 rb=124 pad=37	9e3d3c65	M -0.5,28 H 0.5 A 36.5,36.5 0 0 1 0.5,101 H -0.5 A 36.5,36.5 0 0 1 -0.5,28 Z @bottom M -161,-68 H 161 V 0 H -161 Z	124,124,37
+shape	phone-w-max	phone	top=0,28,529,73 bottom=322,68 rt=124 rb=124 pad=37	top=0,28,529,73 bottom=322,68 rt=124 rb=124 pad=37	8d7e7852	M -228.5,28 H 228.5 A 36.5,36.5 0 0 1 228.5,101 H -228.5 A 36.5,36.5 0 0 1 -228.5,28 Z @bottom M -161,-68 H 161 V 0 H -161 Z	124,124,37
+range	phone-w-below	phone	top=0,28,72,73 bottom=322,68 rt=124 rb=124 pad=37	top=0,28,72,73 bottom=322,68 rt=124 rb=124 pad=37	3473dbbc	refused:range
+range	phone-w-above	phone	top=0,28,530,73 bottom=322,68 rt=124 rb=124 pad=37	top=0,28,530,73 bottom=322,68 rt=124 rb=124 pad=37	49183fa8	refused:range
+shape	phone-h-min	phone	top=0,28,189,1 bottom=322,68 rt=124 rb=124 pad=37	top=0,28,189,1 bottom=322,68 rt=124 rb=124 pad=37	6db6c605	M -94.5,28 H 94.5 A 0.5,0.5 0 0 1 94.5,29 H -94.5 A 0.5,0.5 0 0 1 -94.5,28 Z @bottom M -161,-68 H 161 V 0 H -161 Z	124,124,37
+shape	phone-h-max	phone	top=0,28,189,189 bottom=322,68 rt=124 rb=124 pad=37	top=0,28,189,189 bottom=322,68 rt=124 rb=124 pad=37	eea9bcdc	M -0.5,28 H 0.5 A 94.5,94.5 0 0 1 0.5,217 H -0.5 A 94.5,94.5 0 0 1 -0.5,28 Z @bottom M -161,-68 H 161 V 0 H -161 Z	124,124,37
+range	phone-h-below	phone	top=0,28,189,0 bottom=322,68 rt=124 rb=124 pad=37	top=0,28,189,0 bottom=322,68 rt=124 rb=124 pad=37	6a8c201c	refused:range
+range	phone-h-above	phone	top=0,28,189,190 bottom=322,68 rt=124 rb=124 pad=37	top=0,28,189,190 bottom=322,68 rt=124 rb=124 pad=37	ee2f4b61	refused:range
+shape	phone-band-w-min	phone	top=0,28,189,73 bottom=1,68 rt=124 rb=124 pad=37	top=0,28,189,73 bottom=1,68 rt=124 rb=124 pad=37	b97fc2b0	M -58.5,28 H 58.5 A 36.5,36.5 0 0 1 58.5,101 H -58.5 A 36.5,36.5 0 0 1 -58.5,28 Z @bottom M -1,-68 H 1 V 0 H -1 Z	124,124,37
+shape	phone-band-w-max	phone	top=0,28,189,73 bottom=804,68 rt=124 rb=124 pad=37	top=0,28,189,73 bottom=804,68 rt=124 rb=124 pad=37	5d8933ed	M -58.5,28 H 58.5 A 36.5,36.5 0 0 1 58.5,101 H -58.5 A 36.5,36.5 0 0 1 -58.5,28 Z @bottom M -402,-68 H 402 V 0 H -402 Z	124,124,37
+range	phone-band-w-below	phone	top=0,28,189,73 bottom=0,68 rt=124 rb=124 pad=37	top=0,28,189,73 bottom=0,68 rt=124 rb=124 pad=37	ba8322f7	refused:range
+range	phone-band-w-above	phone	top=0,28,189,73 bottom=805,68 rt=124 rb=124 pad=37	top=0,28,189,73 bottom=805,68 rt=124 rb=124 pad=37	6984314c	refused:range
+shape	phone-band-h-min	phone	top=0,28,189,73 bottom=322,1 rt=124 rb=124 pad=37	top=0,28,189,73 bottom=322,1 rt=124 rb=124 pad=37	02cfc19d	M -58.5,28 H 58.5 A 36.5,36.5 0 0 1 58.5,101 H -58.5 A 36.5,36.5 0 0 1 -58.5,28 Z @bottom M -161,-1 H 161 V 0 H -161 Z	124,124,37
+shape	phone-band-h-max	phone	top=0,28,189,73 bottom=322,109 rt=124 rb=124 pad=37	top=0,28,189,73 bottom=322,109 rt=124 rb=124 pad=37	3667a006	M -58.5,28 H 58.5 A 36.5,36.5 0 0 1 58.5,101 H -58.5 A 36.5,36.5 0 0 1 -58.5,28 Z @bottom M -161,-109 H 161 V 0 H -161 Z	124,124,37
+range	phone-band-h-below	phone	top=0,28,189,73 bottom=322,0 rt=124 rb=124 pad=37	top=0,28,189,73 bottom=322,0 rt=124 rb=124 pad=37	aa146a47	refused:range
+range	phone-band-h-above	phone	top=0,28,189,73 bottom=322,110 rt=124 rb=124 pad=37	top=0,28,189,73 bottom=322,110 rt=124 rb=124 pad=37	97764023	refused:range
+shape	phone-rt-min	phone	top=0,28,189,73 bottom=322,68 rt=0 rb=124 pad=37	top=0,28,189,73 bottom=322,68 rt=0 rb=124 pad=37	b19d1c54	M -58.5,28 H 58.5 A 36.5,36.5 0 0 1 58.5,101 H -58.5 A 36.5,36.5 0 0 1 -58.5,28 Z @bottom M -161,-68 H 161 V 0 H -161 Z	0,124,37
+shape	phone-rt-max	phone	top=0,28,189,73 bottom=322,68 rt=402 rb=124 pad=37	top=0,28,189,73 bottom=322,68 rt=402 rb=124 pad=37	eddbef61	M -58.5,28 H 58.5 A 36.5,36.5 0 0 1 58.5,101 H -58.5 A 36.5,36.5 0 0 1 -58.5,28 Z @bottom M -161,-68 H 161 V 0 H -161 Z	402,124,37
+range	phone-rt-above	phone	top=0,28,189,73 bottom=322,68 rt=403 rb=124 pad=37	top=0,28,189,73 bottom=322,68 rt=403 rb=124 pad=37	057d48c8	refused:range
+shape	phone-rb-min	phone	top=0,28,189,73 bottom=322,68 rt=124 rb=0 pad=37	top=0,28,189,73 bottom=322,68 rt=124 rb=0 pad=37	19ff8b44	M -58.5,28 H 58.5 A 36.5,36.5 0 0 1 58.5,101 H -58.5 A 36.5,36.5 0 0 1 -58.5,28 Z @bottom M -161,-68 H 161 V 0 H -161 Z	124,0,37
+shape	phone-rb-max	phone	top=0,28,189,73 bottom=322,68 rt=124 rb=402 pad=37	top=0,28,189,73 bottom=322,68 rt=124 rb=402 pad=37	ddb787dd	M -58.5,28 H 58.5 A 36.5,36.5 0 0 1 58.5,101 H -58.5 A 36.5,36.5 0 0 1 -58.5,28 Z @bottom M -161,-68 H 161 V 0 H -161 Z	124,402,37
+range	phone-rb-above	phone	top=0,28,189,73 bottom=322,68 rt=124 rb=403 pad=37	top=0,28,189,73 bottom=322,68 rt=124 rb=403 pad=37	7437beff	refused:range
+shape	phone-pad-min	phone	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=0	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=0	86bc87ec	M -58.5,28 H 58.5 A 36.5,36.5 0 0 1 58.5,101 H -58.5 A 36.5,36.5 0 0 1 -58.5,28 Z @bottom M -161,-68 H 161 V 0 H -161 Z	124,124,0
+shape	phone-pad-max	phone	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=124	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=124	14646172	M -58.5,28 H 58.5 A 36.5,36.5 0 0 1 58.5,101 H -58.5 A 36.5,36.5 0 0 1 -58.5,28 Z @bottom M -161,-68 H 161 V 0 H -161 Z	124,124,124
+range	phone-pad-above	phone	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=125	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=125	cac90ec7	refused:range
+shape	phone-l-x-min	phone	top=l:0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=l:0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	9c17a9bf	M 36.5,28 H 152.5 A 36.5,36.5 0 0 1 152.5,101 H 36.5 A 36.5,36.5 0 0 1 36.5,28 Z @left @bottom M -161,-68 H 161 V 0 H -161 Z	124,124,37
+shape	phone-l-x-max	phone	top=l:615,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=l:615,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	f16a4644	M 651.5,28 H 767.5 A 36.5,36.5 0 0 1 767.5,101 H 651.5 A 36.5,36.5 0 0 1 651.5,28 Z @left @bottom M -161,-68 H 161 V 0 H -161 Z	124,124,37
+range	phone-l-x-above	phone	top=l:616,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=l:616,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	2da009e8	refused:range
+shape	phone-r-x-min	phone	top=r:0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=r:0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	b75287ac	M -152.5,28 H -36.5 A 36.5,36.5 0 0 1 -36.5,101 H -152.5 A 36.5,36.5 0 0 1 -152.5,28 Z @right @bottom M -161,-68 H 161 V 0 H -161 Z	124,124,37
+shape	phone-r-x-max	phone	top=r:615,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=r:615,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	bbfaa2c6	M -767.5,28 H -651.5 A 36.5,36.5 0 0 1 -651.5,101 H -767.5 A 36.5,36.5 0 0 1 -767.5,28 Z @right @bottom M -161,-68 H 161 V 0 H -161 Z	124,124,37
+range	phone-r-x-above	phone	top=r:616,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=r:616,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	ebe35a13	refused:range
+
+# phone-odd: 393 x 852 px at 160 dpi, base top=0,14,95,37 bottom=157,34 rt=62 rb=62 pad=19
+shape	phone-odd-x-min	phone-odd	top=-149,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	top=-149,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	1012f7d1	M -178,14 H -120 A 18.5,18.5 0 0 1 -120,51 H -178 A 18.5,18.5 0 0 1 -178,14 Z @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	62,62,19
+shape	phone-odd-x-max	phone-odd	top=149,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	top=149,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	c761b669	M 120,14 H 178 A 18.5,18.5 0 0 1 178,51 H 120 A 18.5,18.5 0 0 1 120,14 Z @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	62,62,19
+range	phone-odd-x-below	phone-odd	top=-150,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	top=-150,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	eb4a1243	refused:range
+range	phone-odd-x-above	phone-odd	top=150,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	top=150,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	4334b40f	refused:range
+shape	phone-odd-y-min	phone-odd	top=0,0,95,37 bottom=157,34 rt=62 rb=62 pad=19	top=0,0,95,37 bottom=157,34 rt=62 rb=62 pad=19	06f42c65	M -47.5,0 H 47.5 V 37 H -47.5 Z @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	62,62,19
+shape	phone-odd-y-max	phone-odd	top=0,142,95,37 bottom=157,34 rt=62 rb=62 pad=19	top=0,142,95,37 bottom=157,34 rt=62 rb=62 pad=19	911acd35	M -29,142 H 29 A 18.5,18.5 0 0 1 29,179 H -29 A 18.5,18.5 0 0 1 -29,142 Z @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	62,62,19
+range	phone-odd-y-above	phone-odd	top=0,143,95,37 bottom=157,34 rt=62 rb=62 pad=19	top=0,143,95,37 bottom=157,34 rt=62 rb=62 pad=19	a2d00e92	refused:range
+shape	phone-odd-w-min	phone-odd	top=0,14,37,37 bottom=157,34 rt=62 rb=62 pad=19	top=0,14,37,37 bottom=157,34 rt=62 rb=62 pad=19	9df8b39e	M 0,14 H 0 A 18.5,18.5 0 0 1 0,51 H 0 A 18.5,18.5 0 0 1 0,14 Z @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	62,62,19
+shape	phone-odd-w-max	phone-odd	top=0,14,256,37 bottom=157,34 rt=62 rb=62 pad=19	top=0,14,256,37 bottom=157,34 rt=62 rb=62 pad=19	dd965247	M -110,14 H 110 A 18.5,18.5 0 0 1 110,51 H -110 A 18.5,18.5 0 0 1 -110,14 Z @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	62,62,19
+range	phone-odd-w-below	phone-odd	top=0,14,36,37 bottom=157,34 rt=62 rb=62 pad=19	top=0,14,36,37 bottom=157,34 rt=62 rb=62 pad=19	1e0f41c1	refused:range
+range	phone-odd-w-above	phone-odd	top=0,14,257,37 bottom=157,34 rt=62 rb=62 pad=19	top=0,14,257,37 bottom=157,34 rt=62 rb=62 pad=19	969c53d8	refused:range
+shape	phone-odd-h-min	phone-odd	top=0,14,95,1 bottom=157,34 rt=62 rb=62 pad=19	top=0,14,95,1 bottom=157,34 rt=62 rb=62 pad=19	33a1dd94	M -47,14 H 47 A 0.5,0.5 0 0 1 47,15 H -47 A 0.5,0.5 0 0 1 -47,14 Z @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	62,62,19
+shape	phone-odd-h-max	phone-odd	top=0,14,95,95 bottom=157,34 rt=62 rb=62 pad=19	top=0,14,95,95 bottom=157,34 rt=62 rb=62 pad=19	501950bf	M 0,14 H 0 A 47.5,47.5 0 0 1 0,109 H 0 A 47.5,47.5 0 0 1 0,14 Z @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	62,62,19
+range	phone-odd-h-below	phone-odd	top=0,14,95,0 bottom=157,34 rt=62 rb=62 pad=19	top=0,14,95,0 bottom=157,34 rt=62 rb=62 pad=19	6da5606b	refused:range
+range	phone-odd-h-above	phone-odd	top=0,14,95,96 bottom=157,34 rt=62 rb=62 pad=19	top=0,14,95,96 bottom=157,34 rt=62 rb=62 pad=19	293f5678	refused:range
+shape	phone-odd-band-w-min	phone-odd	top=0,14,95,37 bottom=1,34 rt=62 rb=62 pad=19	top=0,14,95,37 bottom=1,34 rt=62 rb=62 pad=19	2ce17b25	M -29,14 H 29 A 18.5,18.5 0 0 1 29,51 H -29 A 18.5,18.5 0 0 1 -29,14 Z @bottom M -0.5,-34 H 0.5 V 0 H -0.5 Z	62,62,19
+shape	phone-odd-band-w-max	phone-odd	top=0,14,95,37 bottom=393,34 rt=62 rb=62 pad=19	top=0,14,95,37 bottom=393,34 rt=62 rb=62 pad=19	0e8ea120	M -29,14 H 29 A 18.5,18.5 0 0 1 29,51 H -29 A 18.5,18.5 0 0 1 -29,14 Z @bottom M -196.5,-34 H 196.5 V 0 H -196.5 Z	62,62,19
+range	phone-odd-band-w-below	phone-odd	top=0,14,95,37 bottom=0,34 rt=62 rb=62 pad=19	top=0,14,95,37 bottom=0,34 rt=62 rb=62 pad=19	d05cb110	refused:range
+range	phone-odd-band-w-above	phone-odd	top=0,14,95,37 bottom=394,34 rt=62 rb=62 pad=19	top=0,14,95,37 bottom=394,34 rt=62 rb=62 pad=19	24efb4ac	refused:range
+shape	phone-odd-band-h-min	phone-odd	top=0,14,95,37 bottom=157,1 rt=62 rb=62 pad=19	top=0,14,95,37 bottom=157,1 rt=62 rb=62 pad=19	f82f038d	M -29,14 H 29 A 18.5,18.5 0 0 1 29,51 H -29 A 18.5,18.5 0 0 1 -29,14 Z @bottom M -78.5,-1 H 78.5 V 0 H -78.5 Z	62,62,19
+shape	phone-odd-band-h-max	phone-odd	top=0,14,95,37 bottom=157,53 rt=62 rb=62 pad=19	top=0,14,95,37 bottom=157,53 rt=62 rb=62 pad=19	59cfedd4	M -29,14 H 29 A 18.5,18.5 0 0 1 29,51 H -29 A 18.5,18.5 0 0 1 -29,14 Z @bottom M -78.5,-53 H 78.5 V 0 H -78.5 Z	62,62,19
+range	phone-odd-band-h-below	phone-odd	top=0,14,95,37 bottom=157,0 rt=62 rb=62 pad=19	top=0,14,95,37 bottom=157,0 rt=62 rb=62 pad=19	a36a593a	refused:range
+range	phone-odd-band-h-above	phone-odd	top=0,14,95,37 bottom=157,54 rt=62 rb=62 pad=19	top=0,14,95,37 bottom=157,54 rt=62 rb=62 pad=19	f7d55b26	refused:range
+shape	phone-odd-rt-min	phone-odd	top=0,14,95,37 bottom=157,34 rt=0 rb=62 pad=19	top=0,14,95,37 bottom=157,34 rt=0 rb=62 pad=19	15c0c944	M -29,14 H 29 A 18.5,18.5 0 0 1 29,51 H -29 A 18.5,18.5 0 0 1 -29,14 Z @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	0,62,19
+shape	phone-odd-rt-max	phone-odd	top=0,14,95,37 bottom=157,34 rt=196 rb=62 pad=19	top=0,14,95,37 bottom=157,34 rt=196 rb=62 pad=19	7487a8b5	M -29,14 H 29 A 18.5,18.5 0 0 1 29,51 H -29 A 18.5,18.5 0 0 1 -29,14 Z @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	196,62,19
+range	phone-odd-rt-above	phone-odd	top=0,14,95,37 bottom=157,34 rt=197 rb=62 pad=19	top=0,14,95,37 bottom=157,34 rt=197 rb=62 pad=19	26cebd3b	refused:range
+shape	phone-odd-rb-min	phone-odd	top=0,14,95,37 bottom=157,34 rt=62 rb=0 pad=19	top=0,14,95,37 bottom=157,34 rt=62 rb=0 pad=19	dab58716	M -29,14 H 29 A 18.5,18.5 0 0 1 29,51 H -29 A 18.5,18.5 0 0 1 -29,14 Z @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	62,0,19
+shape	phone-odd-rb-max	phone-odd	top=0,14,95,37 bottom=157,34 rt=62 rb=196 pad=19	top=0,14,95,37 bottom=157,34 rt=62 rb=196 pad=19	2726f504	M -29,14 H 29 A 18.5,18.5 0 0 1 29,51 H -29 A 18.5,18.5 0 0 1 -29,14 Z @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	62,196,19
+range	phone-odd-rb-above	phone-odd	top=0,14,95,37 bottom=157,34 rt=62 rb=197 pad=19	top=0,14,95,37 bottom=157,34 rt=62 rb=197 pad=19	b7bb8577	refused:range
+shape	phone-odd-pad-min	phone-odd	top=0,14,95,37 bottom=157,34 rt=62 rb=62 pad=0	top=0,14,95,37 bottom=157,34 rt=62 rb=62 pad=0	4dba82c7	M -29,14 H 29 A 18.5,18.5 0 0 1 29,51 H -29 A 18.5,18.5 0 0 1 -29,14 Z @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	62,62,0
+shape	phone-odd-pad-max	phone-odd	top=0,14,95,37 bottom=157,34 rt=62 rb=62 pad=62	top=0,14,95,37 bottom=157,34 rt=62 rb=62 pad=62	bc58bc07	M -29,14 H 29 A 18.5,18.5 0 0 1 29,51 H -29 A 18.5,18.5 0 0 1 -29,14 Z @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	62,62,62
+range	phone-odd-pad-above	phone-odd	top=0,14,95,37 bottom=157,34 rt=62 rb=62 pad=63	top=0,14,95,37 bottom=157,34 rt=62 rb=62 pad=63	9e6c7a83	refused:range
+shape	phone-odd-l-x-min	phone-odd	top=l:0,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	top=l:0,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	b173fc72	M 18.5,14 H 76.5 A 18.5,18.5 0 0 1 76.5,51 H 18.5 A 18.5,18.5 0 0 1 18.5,14 Z @left @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	62,62,19
+shape	phone-odd-l-x-max	phone-odd	top=l:298,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	top=l:298,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	7310da23	M 316.5,14 H 374.5 A 18.5,18.5 0 0 1 374.5,51 H 316.5 A 18.5,18.5 0 0 1 316.5,14 Z @left @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	62,62,19
+range	phone-odd-l-x-above	phone-odd	top=l:299,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	top=l:299,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	2dbe8f89	refused:range
+shape	phone-odd-r-x-min	phone-odd	top=r:0,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	top=r:0,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	9a58e817	M -76.5,14 H -18.5 A 18.5,18.5 0 0 1 -18.5,51 H -76.5 A 18.5,18.5 0 0 1 -76.5,14 Z @right @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	62,62,19
+shape	phone-odd-r-x-max	phone-odd	top=r:298,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	top=r:298,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	6448276d	M -374.5,14 H -316.5 A 18.5,18.5 0 0 1 -316.5,51 H -374.5 A 18.5,18.5 0 0 1 -374.5,14 Z @right @bottom M -78.5,-34 H 78.5 V 0 H -78.5 Z	62,62,19
+range	phone-odd-r-x-above	phone-odd	top=r:299,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	top=r:299,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	cd551669	refused:range
+
+# cover: 932 x 1356 px at 320 dpi, base top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35
+shape	cover-x-min	cover	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	010502d8	M -96,57 H -39 A 39,39 0 0 1 -39,135 H -96 A 39,39 0 0 1 -96,57 Z @right @bottom M -186,-68 H 186 V 0 H -186 Z	118,118,35
+shape	cover-x-max	cover	top=r:797,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	top=r:797,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	be1b631a	M -893,57 H -836 A 39,39 0 0 1 -836,135 H -893 A 39,39 0 0 1 -893,57 Z @right @bottom M -186,-68 H 186 V 0 H -186 Z	118,118,35
+range	cover-x-above	cover	top=r:798,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	top=r:798,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	3a00c94b	refused:range
+shape	cover-y-min	cover	top=r:0,0,135,78 bottom=372,68 rt=118 rb=118 pad=35	top=r:0,0,135,78 bottom=372,68 rt=118 rb=118 pad=35	9794c20e	M -135,0 H 0 V 78 H -135 Z @right @bottom M -186,-68 H 186 V 0 H -186 Z	118,118,35
+shape	cover-y-max	cover	top=r:0,193,135,78 bottom=372,68 rt=118 rb=118 pad=35	top=r:0,193,135,78 bottom=372,68 rt=118 rb=118 pad=35	1f176c58	M -96,193 H -39 A 39,39 0 0 1 -39,271 H -96 A 39,39 0 0 1 -96,193 Z @right @bottom M -186,-68 H 186 V 0 H -186 Z	118,118,35
+range	cover-y-above	cover	top=r:0,194,135,78 bottom=372,68 rt=118 rb=118 pad=35	top=r:0,194,135,78 bottom=372,68 rt=118 rb=118 pad=35	65d961ac	refused:range
+shape	cover-w-min	cover	top=r:0,57,78,78 bottom=372,68 rt=118 rb=118 pad=35	top=r:0,57,78,78 bottom=372,68 rt=118 rb=118 pad=35	1aa84ec1	M -39,57 H -39 A 39,39 0 0 1 -39,135 H -39 A 39,39 0 0 1 -39,57 Z @right @bottom M -186,-68 H 186 V 0 H -186 Z	118,118,35
+shape	cover-w-max	cover	top=r:0,57,431,78 bottom=372,68 rt=118 rb=118 pad=35	top=r:0,57,431,78 bottom=372,68 rt=118 rb=118 pad=35	400cfa7e	M -392,57 H -39 A 39,39 0 0 1 -39,135 H -392 A 39,39 0 0 1 -392,57 Z @right @bottom M -186,-68 H 186 V 0 H -186 Z	118,118,35
+range	cover-w-below	cover	top=r:0,57,77,78 bottom=372,68 rt=118 rb=118 pad=35	top=r:0,57,77,78 bottom=372,68 rt=118 rb=118 pad=35	c71585df	refused:range
+range	cover-w-above	cover	top=r:0,57,432,78 bottom=372,68 rt=118 rb=118 pad=35	top=r:0,57,432,78 bottom=372,68 rt=118 rb=118 pad=35	ae7f26e4	refused:range
+shape	cover-h-min	cover	top=r:0,57,135,1 bottom=372,68 rt=118 rb=118 pad=35	top=r:0,57,135,1 bottom=372,68 rt=118 rb=118 pad=35	ef9819b2	M -134.5,57 H -0.5 A 0.5,0.5 0 0 1 -0.5,58 H -134.5 A 0.5,0.5 0 0 1 -134.5,57 Z @right @bottom M -186,-68 H 186 V 0 H -186 Z	118,118,35
+shape	cover-h-max	cover	top=r:0,57,135,135 bottom=372,68 rt=118 rb=118 pad=35	top=r:0,57,135,135 bottom=372,68 rt=118 rb=118 pad=35	b1153df2	M -67.5,57 H -67.5 A 67.5,67.5 0 0 1 -67.5,192 H -67.5 A 67.5,67.5 0 0 1 -67.5,57 Z @right @bottom M -186,-68 H 186 V 0 H -186 Z	118,118,35
+range	cover-h-below	cover	top=r:0,57,135,0 bottom=372,68 rt=118 rb=118 pad=35	top=r:0,57,135,0 bottom=372,68 rt=118 rb=118 pad=35	8e103f81	refused:range
+range	cover-h-above	cover	top=r:0,57,135,136 bottom=372,68 rt=118 rb=118 pad=35	top=r:0,57,135,136 bottom=372,68 rt=118 rb=118 pad=35	7f65bf5e	refused:range
+shape	cover-band-w-min	cover	top=r:0,57,135,78 bottom=1,68 rt=118 rb=118 pad=35	top=r:0,57,135,78 bottom=1,68 rt=118 rb=118 pad=35	91f84c45	M -96,57 H -39 A 39,39 0 0 1 -39,135 H -96 A 39,39 0 0 1 -96,57 Z @right @bottom M -1,-68 H 1 V 0 H -1 Z	118,118,35
+shape	cover-band-w-max	cover	top=r:0,57,135,78 bottom=932,68 rt=118 rb=118 pad=35	top=r:0,57,135,78 bottom=932,68 rt=118 rb=118 pad=35	f2987fc2	M -96,57 H -39 A 39,39 0 0 1 -39,135 H -96 A 39,39 0 0 1 -96,57 Z @right @bottom M -466,-68 H 466 V 0 H -466 Z	118,118,35
+range	cover-band-w-below	cover	top=r:0,57,135,78 bottom=0,68 rt=118 rb=118 pad=35	top=r:0,57,135,78 bottom=0,68 rt=118 rb=118 pad=35	88dc3b3c	refused:range
+range	cover-band-w-above	cover	top=r:0,57,135,78 bottom=933,68 rt=118 rb=118 pad=35	top=r:0,57,135,78 bottom=933,68 rt=118 rb=118 pad=35	0bccc5cc	refused:range
+shape	cover-band-h-min	cover	top=r:0,57,135,78 bottom=372,1 rt=118 rb=118 pad=35	top=r:0,57,135,78 bottom=372,1 rt=118 rb=118 pad=35	c1ca35ee	M -96,57 H -39 A 39,39 0 0 1 -39,135 H -96 A 39,39 0 0 1 -96,57 Z @right @bottom M -186,-1 H 186 V 0 H -186 Z	118,118,35
+shape	cover-band-h-max	cover	top=r:0,57,135,78 bottom=372,84 rt=118 rb=118 pad=35	top=r:0,57,135,78 bottom=372,84 rt=118 rb=118 pad=35	8e6e1f66	M -96,57 H -39 A 39,39 0 0 1 -39,135 H -96 A 39,39 0 0 1 -96,57 Z @right @bottom M -186,-84 H 186 V 0 H -186 Z	118,118,35
+range	cover-band-h-below	cover	top=r:0,57,135,78 bottom=372,0 rt=118 rb=118 pad=35	top=r:0,57,135,78 bottom=372,0 rt=118 rb=118 pad=35	709984cc	refused:range
+range	cover-band-h-above	cover	top=r:0,57,135,78 bottom=372,85 rt=118 rb=118 pad=35	top=r:0,57,135,78 bottom=372,85 rt=118 rb=118 pad=35	c7cf0836	refused:range
+shape	cover-rt-min	cover	top=r:0,57,135,78 bottom=372,68 rt=0 rb=118 pad=35	top=r:0,57,135,78 bottom=372,68 rt=0 rb=118 pad=35	42090960	M -96,57 H -39 A 39,39 0 0 1 -39,135 H -96 A 39,39 0 0 1 -96,57 Z @right @bottom M -186,-68 H 186 V 0 H -186 Z	0,118,35
+shape	cover-rt-max	cover	top=r:0,57,135,78 bottom=372,68 rt=466 rb=118 pad=35	top=r:0,57,135,78 bottom=372,68 rt=466 rb=118 pad=35	b03cb5ef	M -96,57 H -39 A 39,39 0 0 1 -39,135 H -96 A 39,39 0 0 1 -96,57 Z @right @bottom M -186,-68 H 186 V 0 H -186 Z	466,118,35
+range	cover-rt-above	cover	top=r:0,57,135,78 bottom=372,68 rt=467 rb=118 pad=35	top=r:0,57,135,78 bottom=372,68 rt=467 rb=118 pad=35	42470387	refused:range
+shape	cover-rb-min	cover	top=r:0,57,135,78 bottom=372,68 rt=118 rb=0 pad=35	top=r:0,57,135,78 bottom=372,68 rt=118 rb=0 pad=35	1725eac2	M -96,57 H -39 A 39,39 0 0 1 -39,135 H -96 A 39,39 0 0 1 -96,57 Z @right @bottom M -186,-68 H 186 V 0 H -186 Z	118,0,35
+shape	cover-rb-max	cover	top=r:0,57,135,78 bottom=372,68 rt=118 rb=466 pad=35	top=r:0,57,135,78 bottom=372,68 rt=118 rb=466 pad=35	72214025	M -96,57 H -39 A 39,39 0 0 1 -39,135 H -96 A 39,39 0 0 1 -96,57 Z @right @bottom M -186,-68 H 186 V 0 H -186 Z	118,466,35
+range	cover-rb-above	cover	top=r:0,57,135,78 bottom=372,68 rt=118 rb=467 pad=35	top=r:0,57,135,78 bottom=372,68 rt=118 rb=467 pad=35	abae9564	refused:range
+shape	cover-pad-min	cover	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=0	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=0	f9a7bf51	M -96,57 H -39 A 39,39 0 0 1 -39,135 H -96 A 39,39 0 0 1 -96,57 Z @right @bottom M -186,-68 H 186 V 0 H -186 Z	118,118,0
+shape	cover-pad-max	cover	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=118	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=118	b2a5a866	M -96,57 H -39 A 39,39 0 0 1 -39,135 H -96 A 39,39 0 0 1 -96,57 Z @right @bottom M -186,-68 H 186 V 0 H -186 Z	118,118,118
+range	cover-pad-above	cover	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=119	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=119	77eecfcf	refused:range
+shape	cover-c-x-min	cover	top=-247,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	top=-247,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	ca48aee9	M -276,57 H -218 A 39,39 0 0 1 -218,135 H -276 A 39,39 0 0 1 -276,57 Z @bottom M -186,-68 H 186 V 0 H -186 Z	118,118,35
+shape	cover-c-x-max	cover	top=247,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	top=247,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	ba0b7b26	M 218,57 H 276 A 39,39 0 0 1 276,135 H 218 A 39,39 0 0 1 218,57 Z @bottom M -186,-68 H 186 V 0 H -186 Z	118,118,35
+range	cover-c-x-below	cover	top=-248,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	top=-248,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	a02899a7	refused:range
+range	cover-c-x-above	cover	top=248,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	top=248,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	25d27cc5	refused:range
+shape	cover-l-x-min	cover	top=l:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	top=l:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	518c793f	M 39,57 H 96 A 39,39 0 0 1 96,135 H 39 A 39,39 0 0 1 39,57 Z @left @bottom M -186,-68 H 186 V 0 H -186 Z	118,118,35
+shape	cover-l-x-max	cover	top=l:797,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	top=l:797,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	32ba4569	M 836,57 H 893 A 39,39 0 0 1 893,135 H 836 A 39,39 0 0 1 836,57 Z @left @bottom M -186,-68 H 186 V 0 H -186 Z	118,118,35
+range	cover-l-x-below	cover	top=l:-1,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	top=l:-1,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	7f0ee6c2	refused:range
+range	cover-l-x-above	cover	top=l:798,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	top=l:798,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	5b5313a9	refused:range
+
+# The largest shapes: the piece at its widest, the band as wide as the display, the radii at half the short
+# side, with the padding at a quarter of the width, the most a status bar with no piece leaves half the width to.
+shape	phone-widest	phone	top=0,0,603,1 bottom=804,1 rt=0 rb=0 pad=0	top=0,0,603,1 bottom=804,1 rt=0 rb=0 pad=0	8be194ab	M -302,0 H 302 V 1 H -302 Z @bottom M -402,-1 H 402 V 0 H -402 Z	0,0,0
+shape	phone-round	phone	top=- bottom=- rt=402 rb=402 pad=201	top=- bottom=- rt=402 rb=402 pad=201	4fea9c52	-	402,402,201
+range	phone-round-above	phone	top=- bottom=- rt=403 rb=403 pad=201	top=- bottom=- rt=403 rb=403 pad=201	19f3a0b5	refused:range
+shape	phone-odd-widest	phone-odd	top=0,0,294,1 bottom=393,1 rt=0 rb=0 pad=0	top=0,0,294,1 bottom=393,1 rt=0 rb=0 pad=0	e616de43	M -147.5,0 H 147.5 V 1 H -147.5 Z @bottom M -196.5,-1 H 196.5 V 0 H -196.5 Z	0,0,0
+shape	phone-odd-round	phone-odd	top=- bottom=- rt=196 rb=196 pad=98	top=- bottom=- rt=196 rb=196 pad=98	f30d0bd1	-	196,196,98
+range	phone-odd-round-above	phone-odd	top=- bottom=- rt=197 rb=197 pad=98	top=- bottom=- rt=197 rb=197 pad=98	8cd62ee0	refused:range
+shape	cover-widest	cover	top=0,0,699,1 bottom=932,1 rt=0 rb=0 pad=0	top=0,0,699,1 bottom=932,1 rt=0 rb=0 pad=0	e125cb9e	M -350,0 H 350 V 1 H -350 Z @bottom M -466,-1 H 466 V 0 H -466 Z	0,0,0
+shape	cover-round	cover	top=- bottom=- rt=466 rb=466 pad=233	top=- bottom=- rt=466 rb=466 pad=233	b1315009	-	466,466,233
+range	cover-round-above	cover	top=- bottom=- rt=467 rb=467 pad=233	top=- bottom=- rt=467 rb=467 pad=233	d49f86c8	refused:range
+
+# --- bodies that parse and that the helper refuses at a display ---
+# A top piece or a band needs a portrait display below 600 dp of smallest width; the iPad, the inner display and
+# a wide display take corners only.
+range	large-screen-top	ipad	top=0,28,189,73 bottom=- rt=64 rb=64 pad=19	top=0,28,189,73 bottom=- rt=64 rb=64 pad=19	eb78ee2c	refused:range
+range	large-screen-band	ipad	top=- bottom=322,68 rt=64 rb=64 pad=19	top=- bottom=322,68 rt=64 rb=64 pad=19	e1a14210	refused:range
+range	inner-top	inner	top=r:0,57,135,78 bottom=- rt=110 rb=110 pad=33	top=r:0,57,135,78 bottom=- rt=110 rb=110 pad=33	c27745e2	refused:range
+range	landscape-top	landscape	top=0,28,189,73 bottom=- rt=124 rb=124 pad=37	top=0,28,189,73 bottom=- rt=124 rb=124 pad=37	2f32610e	refused:range
+range	landscape-band	landscape	top=- bottom=322,68 rt=124 rb=124 pad=37	top=- bottom=322,68 rt=124 rb=124 pad=37	ed789f9e	refused:range
+shape	landscape-corners	landscape	top=- bottom=- rt=124 rb=124 pad=37	top=- bottom=- rt=124 rb=124 pad=37	c73cfa35	-	124,124,37
+# Room for the status bar: a piece the display's whole width, a piece that touches both edges, a piece with
+# less than an eighth of the width left on a side, a piece on one edge that leaves less than half the width, and
+# with no piece a padding that leaves less than half the width between the corners.
+range	room-full-width	phone	top=0,28,804,73 bottom=- rt=124 rb=124 pad=37	top=0,28,804,73 bottom=- rt=124 rb=124 pad=37	fbc547a4	refused:range
+range	room-both-edges-anchored	phone	top=l:0,28,804,73 bottom=- rt=124 rb=124 pad=37	top=l:0,28,804,73 bottom=- rt=124 rb=124 pad=37	d99aef73	refused:range
+range	room-narrow-side	phone	top=0,28,580,73 bottom=- rt=124 rb=124 pad=37	top=0,28,580,73 bottom=- rt=124 rb=124 pad=37	2daab466	refused:range
+range	room-pad-eats-side	phone	top=0,28,400,73 bottom=- rt=402 rb=402 pad=400	top=0,28,400,73 bottom=- rt=402 rb=402 pad=400	4220759e	refused:range
+range	room-edge-piece-too-wide	cover	top=r:0,57,500,78 bottom=- rt=118 rb=118 pad=35	top=r:0,57,500,78 bottom=- rt=118 rb=118 pad=35	9313cd53	refused:range
+range	room-edge-piece-pad	cover	top=r:0,57,135,78 bottom=- rt=400 rb=400 pad=400	top=r:0,57,135,78 bottom=- rt=400 rb=400 pad=400	e2cff4b2	refused:range
+range	room-corners-pad-fills-bar	phone	top=- bottom=- rt=402 rb=402 pad=402	top=- bottom=- rt=402 rb=402 pad=402	aad3b788	refused:range
+range	room-corners-pad-just-over	phone	top=- bottom=- rt=402 rb=402 pad=202	top=- bottom=- rt=402 rb=402 pad=202	da0395c4	refused:range
+range	room-band-pad-fills-bar	phone	top=- bottom=322,68 rt=402 rb=402 pad=402	top=- bottom=322,68 rt=402 rb=402 pad=402	6c6d85bb	refused:range
+range	room-corners-odd-pad-fills-bar	phone-odd	top=- bottom=- rt=196 rb=196 pad=196	top=- bottom=- rt=196 rb=196 pad=196	e59e70e5	refused:range
+range	room-corners-cover-pad-fills-bar	cover	top=- bottom=- rt=466 rb=466 pad=466	top=- bottom=- rt=466 rb=466 pad=466	13730dbd	refused:range
+# A display wider than tall turns to a status bar as wide as its short side: the room is judged on that width.
+range	room-landscape-turned-fills-bar	landscape	top=- bottom=- rt=402 rb=402 pad=402	top=- bottom=- rt=402 rb=402 pad=402	aad3b788	refused:range
+shape	room-landscape-pad-max	landscape	top=- bottom=- rt=201 rb=201 pad=201	top=- bottom=- rt=201 rb=201 pad=201	287da84c	-	201,201,201
+range	room-landscape-pad-just-over	landscape	top=- bottom=- rt=202 rb=202 pad=202	top=- bottom=- rt=202 rb=202 pad=202	8e4f9cb7	refused:range
+# Vertical room: the piece and the band together keep a quarter of the height at most.
+range	room-vertical	phone	top=0,300,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=0,300,189,73 bottom=322,68 rt=124 rb=124 pad=37	0b00d20e	refused:range
+range	band-too-deep	phone	top=0,28,189,73 bottom=322,110 rt=124 rb=124 pad=37	top=0,28,189,73 bottom=322,110 rt=124 rb=124 pad=37	97764023	refused:range
+# Shape rules: a piece narrower than it is deep, a piece outside the display, an anchored piece with a negative x.
+range	piece-narrower-than-deep	phone	top=0,28,72,73 bottom=- rt=124 rb=124 pad=37	top=0,28,72,73 bottom=- rt=124 rb=124 pad=37	34b55f23	refused:range
+range	piece-zero-height	phone	top=0,28,189,0 bottom=- rt=124 rb=124 pad=37	top=0,28,189,0 bottom=- rt=124 rb=124 pad=37	a1691950	refused:range
+range	piece-outside-left	phone	top=-700,28,189,73 bottom=- rt=124 rb=124 pad=37	top=-700,28,189,73 bottom=- rt=124 rb=124 pad=37	87d417b5	refused:range
+range	piece-outside-right	phone	top=700,28,189,73 bottom=- rt=124 rb=124 pad=37	top=700,28,189,73 bottom=- rt=124 rb=124 pad=37	1761301f	refused:range
+range	anchored-negative	cover	top=r:-1,57,135,78 bottom=- rt=118 rb=118 pad=35	top=r:-1,57,135,78 bottom=- rt=118 rb=118 pad=35	ec4d0e15	refused:range
+range	anchored-outside	cover	top=r:900,57,135,78 bottom=- rt=118 rb=118 pad=35	top=r:900,57,135,78 bottom=- rt=118 rb=118 pad=35	209508c3	refused:range
+range	band-zero-width	phone	top=- bottom=0,68 rt=124 rb=124 pad=37	top=- bottom=0,68 rt=124 rb=124 pad=37	ef8dabab	refused:range
+range	band-zero-height	phone	top=- bottom=322,0 rt=124 rb=124 pad=37	top=- bottom=322,0 rt=124 rb=124 pad=37	4a687d05	refused:range
+range	band-wider-than-display	phone	top=- bottom=805,68 rt=124 rb=124 pad=37	top=- bottom=805,68 rt=124 rb=124 pad=37	6f2d38d1	refused:range
+range	radius-beyond-half	phone	top=- bottom=- rt=403 rb=0 pad=0	top=- bottom=- rt=403 rb=0 pad=0	95cf65fb	refused:range
+range	padding-beyond-radius	phone	top=- bottom=- rt=100 rb=124 pad=125	top=- bottom=- rt=100 rb=124 pad=125	67bf9f89	refused:range
+range	padding-without-radius	phone	top=- bottom=- rt=0 rb=0 pad=1	top=- bottom=- rt=0 rb=0 pad=1	88dc7d05	refused:range
+range	all-zero-top	phone	top=0,0,0,0 bottom=- rt=0 rb=0 pad=0	top=0,0,0,0 bottom=- rt=0 rb=0 pad=0	98ffdeca	refused:range
+
+# --- request lines (section 2.2) ---
+# A request that parses: v=1, an id of 8 lower case hex digits, a generation of 1 to 5 digits, the mode `a`
+# (apply) or `c` (check), then a body or `off`. The line is at most 116 bytes.
+request	apply-island	v=1 n=3f9a01c2 g=1 m=a top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	3f9a01c2	1	a	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	0a829a34
+request	check-island	v=1 n=00000000 g=7 m=c top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	00000000	7	c	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	0a829a34
+request	apply-cover	v=1 n=a1b2c3d4 g=65535 m=a top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	a1b2c3d4	65535	a	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	010502d8
+request	apply-corners	v=1 n=ffffffff g=99999 m=a top=- bottom=- rt=64 rb=64 pad=19	ffffffff	99999	a	top=- bottom=- rt=64 rb=64 pad=19	a2961108
+request	apply-off	v=1 n=0a0b0c0d g=2 m=a off	0a0b0c0d	2	a	off	b4dc66dd
+request	check-off	v=1 n=0a0b0c0e g=2 m=c off	0a0b0c0e	2	c	off	b4dc66dd
+request	apply-notch	v=1 n=12345678 g=3 m=a top=0,0,324,67 bottom=312,68 rt=95 rb=95 pad=28	12345678	3	a	top=0,0,324,67 bottom=312,68 rt=95 rb=95 pad=28	ffbce973
+request	apply-left	v=1 n=9abcdef0 g=4 m=a top=l:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	9abcdef0	4	a	top=l:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	518c793f
+request	apply-negative	v=1 n=11111111 g=5 m=a top=-1,28,251,73 bottom=322,68 rt=124 rb=124 pad=37	11111111	5	a	top=-1,28,251,73 bottom=322,68 rt=124 rb=124 pad=37	a81a05ea
+
+# --- request lines the helper refuses ---
+# An unknown version is refused before any other field is read: n and g are `-`. A line that fails the grammar
+# later answers with its own id and generation when they parsed, else `-`.
+syntax	version-2	v=2 n=3f9a01c2 g=1 m=a top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	v=1 n=- g=- d=- s=refused:version
+syntax	version-2-longer	v=2 n=3f9a01c2 g=1 m=a top=0,28,189,73 bottom=322,68 side=1,2,3 rt=124 rb=124 pad=37 extra=0123456789	v=1 n=- g=- d=- s=refused:version
+syntax	version-0	v=0 n=3f9a01c2 g=1 m=a off	v=1 n=- g=- d=- s=refused:version
+syntax	version-10	v=10 n=3f9a01c2 g=1 m=a off	v=1 n=- g=- d=- s=refused:version
+syntax	version-99999	v=99999 garbage	v=1 n=- g=- d=- s=refused:version
+syntax	not-a-request	hello	v=1 n=- g=- d=- s=refused:syntax
+syntax	version-missing	n=3f9a01c2 g=1 m=a off	v=1 n=- g=- d=- s=refused:syntax
+syntax	version-no-digits	v= n=3f9a01c2 g=1 m=a off	v=1 n=- g=- d=- s=refused:syntax
+syntax	version-sign	v=+1 n=3f9a01c2 g=1 m=a off	v=1 n=- g=- d=- s=refused:syntax
+syntax	version-leading-zero	v=01 n=3f9a01c2 g=1 m=a off	v=1 n=- g=- d=- s=refused:version
+syntax	version-six-digits	v=100000 n=3f9a01c2 g=1 m=a off	v=1 n=- g=- d=- s=refused:syntax
+syntax	id-uppercase	v=1 n=3F9A01C2 g=1 m=a off	v=1 n=- g=- d=- s=refused:syntax
+syntax	id-short	v=1 n=3f9a01c g=1 m=a off	v=1 n=- g=- d=- s=refused:syntax
+syntax	id-long	v=1 n=3f9a01c2d g=1 m=a off	v=1 n=- g=- d=- s=refused:syntax
+syntax	id-not-hex	v=1 n=3f9a01cz g=1 m=a off	v=1 n=- g=- d=- s=refused:syntax
+syntax	gen-missing	v=1 n=3f9a01c2 m=a off	v=1 n=3f9a01c2 g=- d=- s=refused:syntax
+syntax	gen-six-digits	v=1 n=3f9a01c2 g=100000 m=a off	v=1 n=3f9a01c2 g=- d=- s=refused:syntax
+syntax	gen-empty	v=1 n=3f9a01c2 g= m=a off	v=1 n=3f9a01c2 g=- d=- s=refused:syntax
+syntax	gen-negative	v=1 n=3f9a01c2 g=-1 m=a off	v=1 n=3f9a01c2 g=- d=- s=refused:syntax
+syntax	mode-unknown	v=1 n=3f9a01c2 g=1 m=x off	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	mode-uppercase	v=1 n=3f9a01c2 g=1 m=A off	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	mode-missing	v=1 n=3f9a01c2 g=1 off	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	order-mode-first	m=a v=1 n=3f9a01c2 g=1 off	v=1 n=- g=- d=- s=refused:syntax
+syntax	order-gen-first	v=1 g=1 n=3f9a01c2 m=a off	v=1 n=- g=- d=- s=refused:syntax
+syntax	double-space	v=1 n=3f9a01c2 g=1  m=a off	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	off-extra	v=1 n=3f9a01c2 g=1 m=a off x	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	off-uppercase	v=1 n=3f9a01c2 g=1 m=a OFF	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	top-missing	v=1 n=3f9a01c2 g=1 m=a bottom=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	order-bottom-first	v=1 n=3f9a01c2 g=1 m=a bottom=- top=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	rt-missing	v=1 n=3f9a01c2 g=1 m=a top=- bottom=- rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	extra-field	v=1 n=3f9a01c2 g=1 m=a top=- bottom=- rt=1 rb=1 pad=1 x=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	top-three-numbers	v=1 n=3f9a01c2 g=1 m=a top=0,28,189 bottom=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	top-five-numbers	v=1 n=3f9a01c2 g=1 m=a top=0,28,189,73,1 bottom=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	top-space-in-number	v=1 n=3f9a01c2 g=1 m=a top=0, 28,189,73 bottom=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	top-bad-anchor	v=1 n=3f9a01c2 g=1 m=a top=x:0,28,189,73 bottom=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	top-anchor-uppercase	v=1 n=3f9a01c2 g=1 m=a top=R:0,28,189,73 bottom=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	top-anchor-no-colon	v=1 n=3f9a01c2 g=1 m=a top=r0,28,189,73 bottom=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	top-two-anchors	v=1 n=3f9a01c2 g=1 m=a top=r:l:0,28,189,73 bottom=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	top-negative-y	v=1 n=3f9a01c2 g=1 m=a top=0,-28,189,73 bottom=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	top-negative-w	v=1 n=3f9a01c2 g=1 m=a top=0,28,-189,73 bottom=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	top-six-digits	v=1 n=3f9a01c2 g=1 m=a top=0,28,100000,73 bottom=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	top-x-six-digits	v=1 n=3f9a01c2 g=1 m=a top=-100000,28,189,73 bottom=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	top-plus	v=1 n=3f9a01c2 g=1 m=a top=+1,28,189,73 bottom=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	top-double-minus	v=1 n=3f9a01c2 g=1 m=a top=--1,28,189,73 bottom=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	top-dash-only-number	v=1 n=3f9a01c2 g=1 m=a top=-,28,189,73 bottom=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	top-decimal	v=1 n=3f9a01c2 g=1 m=a top=0,28.5,189,73 bottom=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	top-hex	v=1 n=3f9a01c2 g=1 m=a top=0x1,28,189,73 bottom=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	top-empty-number	v=1 n=3f9a01c2 g=1 m=a top=0,,189,73 bottom=- rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	bottom-one-number	v=1 n=3f9a01c2 g=1 m=a top=- bottom=322 rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	bottom-three-numbers	v=1 n=3f9a01c2 g=1 m=a top=- bottom=322,68,1 rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	bottom-negative	v=1 n=3f9a01c2 g=1 m=a top=- bottom=-322,68 rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	bottom-anchor	v=1 n=3f9a01c2 g=1 m=a top=- bottom=c:322,68 rt=1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	rt-negative	v=1 n=3f9a01c2 g=1 m=a top=- bottom=- rt=-1 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	rt-six-digits	v=1 n=3f9a01c2 g=1 m=a top=- bottom=- rt=100000 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	rt-empty	v=1 n=3f9a01c2 g=1 m=a top=- bottom=- rt= rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+syntax	pad-letters	v=1 n=3f9a01c2 g=1 m=a top=- bottom=- rt=1 rb=1 pad=x	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+# The length cap: a line over 116 bytes is refused whatever it holds, with nothing echoed. No line of the grammar is
+# longer than 104 bytes, so the cap only stops a line that is not one.
+syntax	too-long	v=1 n=3f9a01c2 g=1 m=a top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37 x=00000000000000000000000000000000000000000	v=1 n=- g=- d=- s=refused:syntax
+
+# --- answers (section 2.4) ---
+# `v=1 n=<id|boot|-> g=<generation|-> d=<digest|off|-> s=<state>`, at most 64 bytes.
+answer	pending	3f9a01c2	1	0a829a34	pending	v=1 n=3f9a01c2 g=1 d=0a829a34 s=pending
+answer	applied	3f9a01c2	1	0a829a34	applied	v=1 n=3f9a01c2 g=1 d=0a829a34 s=applied
+answer	lost	3f9a01c2	1	0a829a34	lost	v=1 n=3f9a01c2 g=1 d=0a829a34 s=lost
+answer	off	0a0b0c0d	2	off	off	v=1 n=0a0b0c0d g=2 d=off s=off
+answer	pending-off	0a0b0c0d	2	off	pending	v=1 n=0a0b0c0d g=2 d=off s=pending
+answer	refused-syntax	3f9a01c2	1	-	refused:syntax	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
+answer	refused-syntax-no-id	-	-	-	refused:syntax	v=1 n=- g=- d=- s=refused:syntax
+answer	refused-version	-	-	-	refused:version	v=1 n=- g=- d=- s=refused:version
+answer	refused-range	3f9a01c2	1	0a829a34	refused:range	v=1 n=3f9a01c2 g=1 d=0a829a34 s=refused:range
+answer	refused-busy	3f9a01c2	1	0a829a34	refused:busy	v=1 n=3f9a01c2 g=1 d=0a829a34 s=refused:busy
+answer	refused-quarantined	3f9a01c2	99999	0a829a34	refused:quarantined	v=1 n=3f9a01c2 g=99999 d=0a829a34 s=refused:quarantined
+answer	error-commit	3f9a01c2	1	0a829a34	error:commit	v=1 n=3f9a01c2 g=1 d=0a829a34 s=error:commit
+answer	error-verify	3f9a01c2	1	0a829a34	error:verify	v=1 n=3f9a01c2 g=1 d=0a829a34 s=error:verify
+answer	boot-applied	boot	-	0a829a34	applied	v=1 n=boot g=- d=0a829a34 s=applied
+answer	boot-off	boot	-	off	off	v=1 n=boot g=- d=off s=off
+
+# --- boot values (section 1, "Boot form") ---
+# The text after `androidboot.kernarium.edges=` on the guest's kernel command line.
+# A value is `1/<W>x<H>/<top>/<bottom>/<rt>/<rb>/<pad>`: W and H are the guest display's pixels at
+# rotation 0, exactly the size the launch gives it; `top` is `-` or `[anchor:]x,y,w,h` (the anchor is c, l or
+# r; x may have a leading `-`); `bottom` is `-` or `w,h`. Every number is 1 to 5 ASCII digits, and leading
+# zeros and `-0` read as the number. There is no `off` form. The host makes at most 70 bytes, which is the
+# longest value of the grammar; every reader refuses what is longer than 80 bytes before it reads it.
+# A reader judges in this order: more than 80 bytes is refused:size; the grammar is refused:syntax; a W or an
+# H below 1 or above 16384 is refused:range. With a display the value is also refused:range when its W and H are
+# not the display's own width and height, or when the helper refuses its body on that display (the `range`
+# rows above); without a display (`-`) only the grammar, the size and the range of W and H are judged.
+# A body that is legal on no display (an anchored negative x, say) still parses: it is the helper's `legal`
+# that refuses it, as for a request.
+# Fields of a `boot` row, in order: the name; the display, or `-`; the value (`-` for an empty one); the W and the
+# H the value states, or `-` where it does not parse that far; the canonical body, with the leading zeros, the
+# `-0` and the centre anchor gone (the digest below is the helper's, over these bytes: the first answer after the
+# boot is recognised as the shape already held); the digest; and the verdict: `made` (accepted, and exactly
+# the text the host makes from the canonical body and the size), `accepted` (accepted, a form the host does not
+# make), `refused:size`, `refused:syntax` or `refused:range`.
+# The rows that name a display say what each shape and each refusal above comes to as a boot value. What is not
+# ASCII is not in this file: the readers' own tests give them a byte that is not, and a value of 41 two-byte
+# characters, which is 82 bytes and so is refused:size, where 40 are 80 bytes and refused:syntax.
+
+# --- boot values: the grammar, the size and the length (no display) ---
+boot	boot-island-simulator	-	1/804x1748/0,28,250,73/322,68/124/124/37	804	1748	top=0,28,250,73 bottom=322,68 rt=124 rb=124 pad=37	05a92ada	made
+boot	boot-island-golden	-	1/804x1748/0,28,189,73/322,68/124/124/37	804	1748	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	0a829a34	made
+boot	boot-notch	-	1/780x1688/0,0,324,67/312,68/95/95/28	780	1688	top=0,0,324,67 bottom=312,68 rt=95 rb=95 pad=28	ffbce973	made
+boot	boot-cover-right-anchor	-	1/932x1356/r:0,57,135,78/372,68/118/118/35	932	1356	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	010502d8	made
+boot	boot-cover-left-anchor	-	1/932x1356/l:0,57,135,78/372,68/118/118/35	932	1356	top=l:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	518c793f	made
+boot	boot-left-anchor-offset	-	1/932x1356/l:160,0,135,67/-/118/118/35	932	1356	top=l:160,0,135,67 bottom=- rt=118 rb=118 pad=35	fe6e1d90	made
+boot	boot-corners-only	-	1/1668x2420/-/-/64/64/19	1668	2420	top=- bottom=- rt=64 rb=64 pad=19	a2961108	made
+boot	boot-top-only-grammar	-	1/804x1748/0,28,189,73/-/124/124/37	804	1748	top=0,28,189,73 bottom=- rt=124 rb=124 pad=37	2f32610e	made
+boot	boot-band-only-grammar	-	1/804x1748/-/322,68/124/124/37	804	1748	top=- bottom=322,68 rt=124 rb=124 pad=37	ed789f9e	made
+boot	boot-negative-x	-	1/804x1748/-1,28,251,73/322,68/124/124/37	804	1748	top=-1,28,251,73 bottom=322,68 rt=124 rb=124 pad=37	a81a05ea	made
+boot	boot-negative-x-five-digits	-	1/804x1748/-99999,28,251,73/322,68/124/124/37	804	1748	top=-99999,28,251,73 bottom=322,68 rt=124 rb=124 pad=37	e38bcacf	made
+boot	boot-no-radius-grammar	-	1/804x1748/-/-/0/0/0	804	1748	top=- bottom=- rt=0 rb=0 pad=0	beca4146	made
+boot	boot-smallest-display	-	1/1x1/-/-/0/0/0	1	1	top=- bottom=- rt=0 rb=0 pad=0	beca4146	made
+boot	boot-largest-display	-	1/16384x16384/-/-/0/0/0	16384	16384	top=- bottom=- rt=0 rb=0 pad=0	beca4146	made
+boot	boot-landscape-display	-	1/1748x804/-/-/110/110/33	1748	804	top=- bottom=- rt=110 rb=110 pad=33	15ef3220	made
+boot	boot-longest-value	-	1/16384x16384/r:-99999,99999,99999,99999/99999,99999/99999/99999/99999	16384	16384	top=r:-99999,99999,99999,99999 bottom=99999,99999 rt=99999 rb=99999 pad=99999	ee8dcae6	made
+boot	boot-longest-value-centre	-	1/16384x16384/-99999,99999,99999,99999/99999,99999/99999/99999/99999	16384	16384	top=-99999,99999,99999,99999 bottom=99999,99999 rt=99999 rb=99999 pad=99999	5bb2a01d	made
+boot	boot-explicit-centre-anchor	-	1/804x1748/c:0,28,189,73/322,68/124/124/37	804	1748	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	0a829a34	accepted
+boot	boot-explicit-centre-negative-leading-zeros	-	1/804x1748/c:-00012,028,251,73/-/124/124/37	804	1748	top=-12,28,251,73 bottom=- rt=124 rb=124 pad=37	488e186c	accepted
+boot	boot-leading-zeros	-	1/00804x01748/000,028,00189,073/0322,068/0124/00124/037	804	1748	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	0a829a34	accepted
+boot	boot-leading-zeros-size	-	1/0804x01748/-/-/0/0/0	804	1748	top=- bottom=- rt=0 rb=0 pad=0	beca4146	accepted
+boot	boot-negative-zero	-	1/804x1748/-0,28,189,73/322,68/124/124/37	804	1748	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	0a829a34	accepted
+boot	boot-negative-zero-anchored	-	1/932x1356/r:-0,57,135,78/-/118/118/35	932	1356	top=r:0,57,135,78 bottom=- rt=118 rb=118 pad=35	ca6cb4ef	accepted
+boot	boot-all-zero-digits	-	1/00001x00001/c:00000,00000,00000,00000/00000,00000/00000/00000/00000	1	1	top=0,0,0,0 bottom=0,0 rt=0 rb=0 pad=0	9a66234a	accepted
+boot	boot-anchored-negative-x-grammar	-	1/932x1356/r:-1,57,135,78/-/118/118/35	932	1356	top=r:-1,57,135,78 bottom=- rt=118 rb=118 pad=35	ec4d0e15	made
+boot	boot-left-anchored-negative-x-grammar	-	1/932x1356/l:-1,57,135,78/-/118/118/35	932	1356	top=l:-1,57,135,78 bottom=- rt=118 rb=118 pad=35	5ba60d09	made
+boot	boot-width-zero	-	1/0x1748/-/-/0/0/0	0	1748	top=- bottom=- rt=0 rb=0 pad=0	beca4146	refused:range
+boot	boot-height-zero	-	1/804x0/-/-/0/0/0	804	0	top=- bottom=- rt=0 rb=0 pad=0	beca4146	refused:range
+boot	boot-width-above-limit	-	1/16385x1748/-/-/0/0/0	16385	1748	top=- bottom=- rt=0 rb=0 pad=0	beca4146	refused:range
+boot	boot-height-above-limit	-	1/804x16385/-/-/0/0/0	804	16385	top=- bottom=- rt=0 rb=0 pad=0	beca4146	refused:range
+boot	boot-width-five-digits	-	1/99999x1748/-/-/0/0/0	99999	1748	top=- bottom=- rt=0 rb=0 pad=0	beca4146	refused:range
+boot	boot-height-five-digits	-	1/804x99999/-/-/0/0/0	804	99999	top=- bottom=- rt=0 rb=0 pad=0	beca4146	refused:range
+boot	boot-width-six-digits	-	1/016384x1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-height-six-digits	-	1/804x016384/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-width-empty	-	1/x1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-height-empty	-	1/804x/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-size-no-separator	-	1/8041748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-size-uppercase-x	-	1/804X1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-size-star	-	1/804*1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-size-comma	-	1/804,1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-size-negative-width	-	1/-804x1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-size-negative-height	-	1/804x-1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-size-plus-sign	-	1/+804x1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-size-three-numbers	-	1/804x1748x2/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-size-decimal	-	1/804.5x1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-version-empty	-	/804x1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-version-zero	-	0/804x1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-version-two	-	2/804x1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-version-leading-zero	-	01/804x1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-version-two-digits	-	11/804x1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-version-letter	-	v/804x1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-version-key	-	v=1/804x1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-version-missing	-	804x1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-empty-value	-	-	-	-	-	-	refused:syntax
+boot	boot-only-the-version	-	1	-	-	-	-	refused:syntax
+boot	boot-only-the-version-and-slash	-	1/	-	-	-	-	refused:syntax
+boot	boot-only-the-size	-	1/804x1748	-	-	-	-	refused:syntax
+boot	boot-off-form	-	1/804x1748/off	-	-	-	-	refused:syntax
+boot	boot-off-alone	-	off	-	-	-	-	refused:syntax
+boot	boot-off-body	-	1/804x1748/off/off/off/off/off	-	-	-	-	refused:syntax
+boot	boot-too-few-fields	-	1/804x1748/-/-/0/0	-	-	-	-	refused:syntax
+boot	boot-too-many-fields	-	1/804x1748/-/-/0/0/0/0	-	-	-	-	refused:syntax
+boot	boot-trailing-slash	-	1/804x1748/-/-/0/0/0/	-	-	-	-	refused:syntax
+boot	boot-empty-field	-	1/804x1748//-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-double-slash	-	1/804x1748/-//0/0/0	-	-	-	-	refused:syntax
+boot	boot-top-missing	-	1/804x1748/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-fields-in-body-order	-	1/804x1748/322,68/0,28,189,73/124/124/37	-	-	-	-	refused:syntax
+boot	boot-backslash-separators	-	1\804x1748\-\-\0\0\0	-	-	-	-	refused:syntax
+boot	boot-digit-count-top-x	-	1/804x1748/123456,28,189,73/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-digit-count-top-x-negative	-	1/804x1748/-100000,28,189,73/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-digit-count-top-y	-	1/804x1748/0,123456,189,73/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-digit-count-top-w	-	1/804x1748/0,28,123456,73/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-digit-count-top-h	-	1/804x1748/0,28,189,123456/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-digit-count-band-w	-	1/804x1748/-/123456,68/0/0/0	-	-	-	-	refused:syntax
+boot	boot-digit-count-band-h	-	1/804x1748/-/322,123456/0/0/0	-	-	-	-	refused:syntax
+boot	boot-digit-count-rt	-	1/804x1748/-/-/123456/0/0	-	-	-	-	refused:syntax
+boot	boot-digit-count-rb	-	1/804x1748/-/-/0/123456/0	-	-	-	-	refused:syntax
+boot	boot-digit-count-pad	-	1/804x1748/-/-/0/0/123456	-	-	-	-	refused:syntax
+boot	boot-six-digits-with-leading-zeros	-	1/804x1748/-/-/000000/0/0	-	-	-	-	refused:syntax
+boot	boot-empty-number-top-x	-	1/804x1748/,28,189,73/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-empty-number-top-y	-	1/804x1748/0,,189,73/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-empty-number-top-h	-	1/804x1748/0,28,189,/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-empty-number-band	-	1/804x1748/-/322,/0/0/0	-	-	-	-	refused:syntax
+boot	boot-empty-number-rt	-	1/804x1748/-/-//0/0	-	-	-	-	refused:syntax
+boot	boot-empty-number-pad	-	1/804x1748/-/-/0/0/	-	-	-	-	refused:syntax
+boot	boot-decimal-point	-	1/804x1748/0,28.5,189,73/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-decimal-comma-forms	-	1/804x1748/0.28.189.73/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-hex-digits	-	1/804x1748/0,0x1c,189,73/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-exponent	-	1/804x1748/0,2e1,189,73/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-plus-sign-x	-	1/804x1748/+1,28,189,73/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-plus-sign-rt	-	1/804x1748/-/-/+1/0/0	-	-	-	-	refused:syntax
+boot	boot-double-minus-x	-	1/804x1748/--1,28,189,73/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-minus-alone-x	-	1/804x1748/-,28,189,73/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-negative-y	-	1/804x1748/0,-28,189,73/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-negative-top-w	-	1/804x1748/0,28,-189,73/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-negative-top-h	-	1/804x1748/0,28,189,-73/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-negative-band-w	-	1/804x1748/-/-322,68/0/0/0	-	-	-	-	refused:syntax
+boot	boot-negative-band-h	-	1/804x1748/-/322,-68/0/0/0	-	-	-	-	refused:syntax
+boot	boot-negative-rt	-	1/804x1748/-/-/-1/0/0	-	-	-	-	refused:syntax
+boot	boot-negative-rb	-	1/804x1748/-/-/0/-1/0	-	-	-	-	refused:syntax
+boot	boot-negative-pad	-	1/804x1748/-/-/0/0/-1	-	-	-	-	refused:syntax
+boot	boot-top-one-number	-	1/804x1748/28/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-top-three-numbers	-	1/804x1748/0,28,189/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-top-five-numbers	-	1/804x1748/0,28,189,73,1/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-top-dash-forms	-	1/804x1748/--/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-top-dash-comma	-	1/804x1748/-,-,-,-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-top-zero	-	1/804x1748/0/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-top-empty-after-anchor	-	1/804x1748/r:/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-band-one-number	-	1/804x1748/-/322/0/0/0	-	-	-	-	refused:syntax
+boot	boot-band-three-numbers	-	1/804x1748/-/322,68,1/0/0/0	-	-	-	-	refused:syntax
+boot	boot-band-dash-comma	-	1/804x1748/-/-,-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-band-anchored	-	1/804x1748/-/c:322,68/0/0/0	-	-	-	-	refused:syntax
+boot	boot-band-dash-forms	-	1/804x1748/-/--/0/0/0	-	-	-	-	refused:syntax
+boot	boot-anchor-unknown	-	1/932x1356/x:0,57,135,78/-/118/118/35	-	-	-	-	refused:syntax
+boot	boot-anchor-top	-	1/932x1356/t:0,57,135,78/-/118/118/35	-	-	-	-	refused:syntax
+boot	boot-anchor-uppercase-centre	-	1/932x1356/C:0,57,135,78/-/118/118/35	-	-	-	-	refused:syntax
+boot	boot-anchor-uppercase-right	-	1/932x1356/R:0,57,135,78/-/118/118/35	-	-	-	-	refused:syntax
+boot	boot-anchor-uppercase-left	-	1/932x1356/L:0,57,135,78/-/118/118/35	-	-	-	-	refused:syntax
+boot	boot-anchor-without-colon	-	1/932x1356/r0,57,135,78/-/118/118/35	-	-	-	-	refused:syntax
+boot	boot-anchor-two-letters	-	1/932x1356/rr:0,57,135,78/-/118/118/35	-	-	-	-	refused:syntax
+boot	boot-anchor-twice	-	1/932x1356/c:l:0,57,135,78/-/118/118/35	-	-	-	-	refused:syntax
+boot	boot-anchor-empty	-	1/932x1356/:0,57,135,78/-/118/118/35	-	-	-	-	refused:syntax
+boot	boot-anchor-digit	-	1/932x1356/1:0,57,135,78/-/118/118/35	-	-	-	-	refused:syntax
+boot	boot-anchor-then-dash	-	1/932x1356/r:-/-/118/118/35	-	-	-	-	refused:syntax
+boot	boot-anchor-semicolon	-	1/932x1356/r;0,57,135,78/-/118/118/35	-	-	-	-	refused:syntax
+boot	boot-anchor-equals	-	1/932x1356/r=0,57,135,78/-/118/118/35	-	-	-	-	refused:syntax
+boot	boot-leading-space	-	 1/804x1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-trailing-space	-	1/804x1748/-/-/0/0/0 	-	-	-	-	refused:syntax
+boot	boot-space-in-top	-	1/804x1748/0, 28,189,73/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-space-in-size	-	1/804 x1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-space-before-slash	-	1/804x1748 /-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-space-separates-two-values	-	1/804x1748/-/-/0/0/0 1/804x1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-space-only	-	 	-	-	-	-	refused:syntax
+boot	boot-equals-key-form	-	edges=1/804x1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-equals-in-top	-	1/804x1748/top=0,28,189,73/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-equals-in-the-middle	-	1/804x1748/-/-/0/0=0/0	-	-	-	-	refused:syntax
+boot	boot-equals-at-the-end	-	1/804x1748/-/-/0/0/0=	-	-	-	-	refused:syntax
+boot	boot-equals-only	-	=	-	-	-	-	refused:syntax
+boot	boot-request-body-form	-	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	-	-	-	-	refused:syntax
+boot	boot-request-line-form	-	v=1 n=3f9a01c2 g=1 m=a off	-	-	-	-	refused:syntax
+boot	boot-double-quoted	-	"1/804x1748/-/-/0/0/0"	-	-	-	-	refused:syntax
+boot	boot-single-quoted	-	'1/804x1748/-/-/0/0/0'	-	-	-	-	refused:syntax
+boot	boot-trailing-quote	-	1/804x1748/-/-/0/0/0"	-	-	-	-	refused:syntax
+boot	boot-comma-separated-values	-	1/804x1748/-/-/0/0/0,1/804x1748/-/-/0/0/0	-	-	-	-	refused:syntax
+boot	boot-semicolon	-	1/804x1748/-/-/0/0/0;	-	-	-	-	refused:syntax
+boot	boot-question-mark	-	1/804x1748/-/-/0/0/?	-	-	-	-	refused:syntax
+boot	boot-percent-escape	-	1/804x1748/-/-/0/0/%30	-	-	-	-	refused:syntax
+boot	boot-dollar	-	1/804x1748/-/-/0/0/$0	-	-	-	-	refused:syntax
+boot	boot-backtick	-	1/804x1748/-/-/0/0/`0`	-	-	-	-	refused:syntax
+boot	boot-lower-case-letters	-	abcdefgh	-	-	-	-	refused:syntax
+boot	boot-a-dash	-	--	-	-	-	-	refused:syntax
+boot	boot-dashes	-	-/-/-/-/-/-/-	-	-	-	-	refused:syntax
+boot	boot-seventy-bytes-longest	-	1/16384x16384/r:-99999,99999,99999,99999/99999,99999/99999/99999/99999	16384	16384	top=r:-99999,99999,99999,99999 bottom=99999,99999 rt=99999 rb=99999 pad=99999	ee8dcae6	made
+boot	boot-seventy-one-bytes	-	1/16384x16384/r:-99999,99999,99999,99999/99999,99999/99999/99999/999999	-	-	-	-	refused:syntax
+boot	boot-eighty-bytes-of-the-grammar-and-more	-	1/16384x16384/r:-99999,99999,99999,99999/99999,99999/99999/99999/99999/0/0/0/0/0	-	-	-	-	refused:syntax
+boot	boot-eighty-bytes-of-garbage	-	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	-	-	-	-	refused:syntax
+boot	boot-eighty-one-bytes	-	1/16384x16384/r:-99999,99999,99999,99999/99999,99999/99999/99999/99999/0/0/0/0/00	-	-	-	-	refused:size
+boot	boot-eighty-one-bytes-of-garbage	-	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	-	-	-	-	refused:size
+boot	boot-eighty-one-bytes-of-slashes	-	/////////////////////////////////////////////////////////////////////////////////	-	-	-	-	refused:size
+boot	boot-two-hundred-bytes	-	1/000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000	-	-	-	-	refused:size
+boot	boot-four-kilobytes	-	1/804x1748/0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000	-	-	-	-	refused:size
+boot	boot-long-with-spaces	-	1/804x1748/-/-/0/0/0                                                                                	-	-	-	-	refused:size
+boot	boot-leading-zeros-beyond-the-cap	-	1/0000000000000000000000000000000000000000804x00000000000000000000000000000000000000001748/-/-/0/0/0	-	-	-	-	refused:size
+
+# --- boot values: every shape above at its display ---
+boot	boot-island-iphone-18-pro	phone	1/804x1748/0,28,189,73/322,68/124/124/37	804	1748	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	0a829a34	made
+boot	boot-notch-iphone-13	notch	1/780x1688/0,0,324,67/312,68/95/95/28	780	1688	top=0,0,324,67 bottom=312,68 rt=95 rb=95 pad=28	ffbce973	made
+boot	boot-cover-camera-right	cover	1/932x1356/r:0,57,135,78/372,68/118/118/35	932	1356	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	010502d8	made
+boot	boot-cover-camera-left	cover	1/932x1356/l:0,57,135,78/372,68/118/118/35	932	1356	top=l:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	518c793f	made
+boot	boot-rectangle-right	cover	1/932x1356/r:0,0,135,67/-/118/118/35	932	1356	top=r:0,0,135,67 bottom=- rt=118 rb=118 pad=35	b4b2d26c	made
+boot	boot-rectangle-left-offset	cover	1/932x1356/l:160,0,135,67/-/118/118/35	932	1356	top=l:160,0,135,67 bottom=- rt=118 rb=118 pad=35	fe6e1d90	made
+boot	boot-island-off-centre-left	phone	1/804x1748/-1,28,251,73/322,68/124/124/37	804	1748	top=-1,28,251,73 bottom=322,68 rt=124 rb=124 pad=37	a81a05ea	made
+boot	boot-island-off-centre-right	phone	1/804x1748/3,28,251,73/322,68/124/124/37	804	1748	top=3,28,251,73 bottom=322,68 rt=124 rb=124 pad=37	17525e21	made
+boot	boot-island-odd-width	phone-odd	1/393x852/0,14,95,37/157,34/62/62/19	393	852	top=0,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	d732f8c2	made
+boot	boot-island-odd-width-wide	phone-odd	1/393x852/0,14,96,37/158,34/62/62/19	393	852	top=0,14,96,37 bottom=158,34 rt=62 rb=62 pad=19	5678e2ba	made
+boot	boot-island-odd-height	phone	1/804x1748/0,28,189,73/322,67/124/124/37	804	1748	top=0,28,189,73 bottom=322,67 rt=124 rb=124 pad=37	7336d7fb	made
+boot	boot-top-only	phone	1/804x1748/0,28,189,73/-/124/124/37	804	1748	top=0,28,189,73 bottom=- rt=124 rb=124 pad=37	2f32610e	made
+boot	boot-band-only	phone	1/804x1748/-/322,68/124/124/37	804	1748	top=- bottom=322,68 rt=124 rb=124 pad=37	ed789f9e	made
+boot	boot-corners-ipad	ipad	1/1668x2420/-/-/64/64/19	1668	2420	top=- bottom=- rt=64 rb=64 pad=19	a2961108	made
+boot	boot-corners-inner	inner	1/1338x1902/-/-/110/110/33	1338	1902	top=- bottom=- rt=110 rb=110 pad=33	15ef3220	made
+boot	boot-corners-laptop	laptop	1/1338x911/-/-/110/0/33	1338	911	top=- bottom=- rt=110 rb=0 pad=33	1eb610f5	made
+boot	boot-corners-phone-sized	phone	1/804x1748/-/-/124/124/37	804	1748	top=- bottom=- rt=124 rb=124 pad=37	c73cfa35	made
+boot	boot-no-radius	phone	1/804x1748/-/-/0/0/0	804	1748	top=- bottom=- rt=0 rb=0 pad=0	beca4146	made
+boot	boot-phone-x-min	phone	1/804x1748/-170,28,189,73/322,68/124/124/37	804	1748	top=-170,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	a1bcf069	made
+boot	boot-phone-x-max	phone	1/804x1748/170,28,189,73/322,68/124/124/37	804	1748	top=170,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	6d5c0152	made
+boot	boot-phone-y-min	phone	1/804x1748/0,0,189,73/322,68/124/124/37	804	1748	top=0,0,189,73 bottom=322,68 rt=124 rb=124 pad=37	094b5049	made
+boot	boot-phone-y-max	phone	1/804x1748/0,296,189,73/322,68/124/124/37	804	1748	top=0,296,189,73 bottom=322,68 rt=124 rb=124 pad=37	c1a1b062	made
+boot	boot-phone-w-min	phone	1/804x1748/0,28,73,73/322,68/124/124/37	804	1748	top=0,28,73,73 bottom=322,68 rt=124 rb=124 pad=37	9e3d3c65	made
+boot	boot-phone-w-max	phone	1/804x1748/0,28,529,73/322,68/124/124/37	804	1748	top=0,28,529,73 bottom=322,68 rt=124 rb=124 pad=37	8d7e7852	made
+boot	boot-phone-h-min	phone	1/804x1748/0,28,189,1/322,68/124/124/37	804	1748	top=0,28,189,1 bottom=322,68 rt=124 rb=124 pad=37	6db6c605	made
+boot	boot-phone-h-max	phone	1/804x1748/0,28,189,189/322,68/124/124/37	804	1748	top=0,28,189,189 bottom=322,68 rt=124 rb=124 pad=37	eea9bcdc	made
+boot	boot-phone-band-w-min	phone	1/804x1748/0,28,189,73/1,68/124/124/37	804	1748	top=0,28,189,73 bottom=1,68 rt=124 rb=124 pad=37	b97fc2b0	made
+boot	boot-phone-band-w-max	phone	1/804x1748/0,28,189,73/804,68/124/124/37	804	1748	top=0,28,189,73 bottom=804,68 rt=124 rb=124 pad=37	5d8933ed	made
+boot	boot-phone-band-h-min	phone	1/804x1748/0,28,189,73/322,1/124/124/37	804	1748	top=0,28,189,73 bottom=322,1 rt=124 rb=124 pad=37	02cfc19d	made
+boot	boot-phone-band-h-max	phone	1/804x1748/0,28,189,73/322,109/124/124/37	804	1748	top=0,28,189,73 bottom=322,109 rt=124 rb=124 pad=37	3667a006	made
+boot	boot-phone-rt-min	phone	1/804x1748/0,28,189,73/322,68/0/124/37	804	1748	top=0,28,189,73 bottom=322,68 rt=0 rb=124 pad=37	b19d1c54	made
+boot	boot-phone-rt-max	phone	1/804x1748/0,28,189,73/322,68/402/124/37	804	1748	top=0,28,189,73 bottom=322,68 rt=402 rb=124 pad=37	eddbef61	made
+boot	boot-phone-rb-min	phone	1/804x1748/0,28,189,73/322,68/124/0/37	804	1748	top=0,28,189,73 bottom=322,68 rt=124 rb=0 pad=37	19ff8b44	made
+boot	boot-phone-rb-max	phone	1/804x1748/0,28,189,73/322,68/124/402/37	804	1748	top=0,28,189,73 bottom=322,68 rt=124 rb=402 pad=37	ddb787dd	made
+boot	boot-phone-pad-min	phone	1/804x1748/0,28,189,73/322,68/124/124/0	804	1748	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=0	86bc87ec	made
+boot	boot-phone-pad-max	phone	1/804x1748/0,28,189,73/322,68/124/124/124	804	1748	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=124	14646172	made
+boot	boot-phone-l-x-min	phone	1/804x1748/l:0,28,189,73/322,68/124/124/37	804	1748	top=l:0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	9c17a9bf	made
+boot	boot-phone-l-x-max	phone	1/804x1748/l:615,28,189,73/322,68/124/124/37	804	1748	top=l:615,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	f16a4644	made
+boot	boot-phone-r-x-min	phone	1/804x1748/r:0,28,189,73/322,68/124/124/37	804	1748	top=r:0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	b75287ac	made
+boot	boot-phone-r-x-max	phone	1/804x1748/r:615,28,189,73/322,68/124/124/37	804	1748	top=r:615,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	bbfaa2c6	made
+boot	boot-phone-odd-x-min	phone-odd	1/393x852/-149,14,95,37/157,34/62/62/19	393	852	top=-149,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	1012f7d1	made
+boot	boot-phone-odd-x-max	phone-odd	1/393x852/149,14,95,37/157,34/62/62/19	393	852	top=149,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	c761b669	made
+boot	boot-phone-odd-y-min	phone-odd	1/393x852/0,0,95,37/157,34/62/62/19	393	852	top=0,0,95,37 bottom=157,34 rt=62 rb=62 pad=19	06f42c65	made
+boot	boot-phone-odd-y-max	phone-odd	1/393x852/0,142,95,37/157,34/62/62/19	393	852	top=0,142,95,37 bottom=157,34 rt=62 rb=62 pad=19	911acd35	made
+boot	boot-phone-odd-w-min	phone-odd	1/393x852/0,14,37,37/157,34/62/62/19	393	852	top=0,14,37,37 bottom=157,34 rt=62 rb=62 pad=19	9df8b39e	made
+boot	boot-phone-odd-w-max	phone-odd	1/393x852/0,14,256,37/157,34/62/62/19	393	852	top=0,14,256,37 bottom=157,34 rt=62 rb=62 pad=19	dd965247	made
+boot	boot-phone-odd-h-min	phone-odd	1/393x852/0,14,95,1/157,34/62/62/19	393	852	top=0,14,95,1 bottom=157,34 rt=62 rb=62 pad=19	33a1dd94	made
+boot	boot-phone-odd-h-max	phone-odd	1/393x852/0,14,95,95/157,34/62/62/19	393	852	top=0,14,95,95 bottom=157,34 rt=62 rb=62 pad=19	501950bf	made
+boot	boot-phone-odd-band-w-min	phone-odd	1/393x852/0,14,95,37/1,34/62/62/19	393	852	top=0,14,95,37 bottom=1,34 rt=62 rb=62 pad=19	2ce17b25	made
+boot	boot-phone-odd-band-w-max	phone-odd	1/393x852/0,14,95,37/393,34/62/62/19	393	852	top=0,14,95,37 bottom=393,34 rt=62 rb=62 pad=19	0e8ea120	made
+boot	boot-phone-odd-band-h-min	phone-odd	1/393x852/0,14,95,37/157,1/62/62/19	393	852	top=0,14,95,37 bottom=157,1 rt=62 rb=62 pad=19	f82f038d	made
+boot	boot-phone-odd-band-h-max	phone-odd	1/393x852/0,14,95,37/157,53/62/62/19	393	852	top=0,14,95,37 bottom=157,53 rt=62 rb=62 pad=19	59cfedd4	made
+boot	boot-phone-odd-rt-min	phone-odd	1/393x852/0,14,95,37/157,34/0/62/19	393	852	top=0,14,95,37 bottom=157,34 rt=0 rb=62 pad=19	15c0c944	made
+boot	boot-phone-odd-rt-max	phone-odd	1/393x852/0,14,95,37/157,34/196/62/19	393	852	top=0,14,95,37 bottom=157,34 rt=196 rb=62 pad=19	7487a8b5	made
+boot	boot-phone-odd-rb-min	phone-odd	1/393x852/0,14,95,37/157,34/62/0/19	393	852	top=0,14,95,37 bottom=157,34 rt=62 rb=0 pad=19	dab58716	made
+boot	boot-phone-odd-rb-max	phone-odd	1/393x852/0,14,95,37/157,34/62/196/19	393	852	top=0,14,95,37 bottom=157,34 rt=62 rb=196 pad=19	2726f504	made
+boot	boot-phone-odd-pad-min	phone-odd	1/393x852/0,14,95,37/157,34/62/62/0	393	852	top=0,14,95,37 bottom=157,34 rt=62 rb=62 pad=0	4dba82c7	made
+boot	boot-phone-odd-pad-max	phone-odd	1/393x852/0,14,95,37/157,34/62/62/62	393	852	top=0,14,95,37 bottom=157,34 rt=62 rb=62 pad=62	bc58bc07	made
+boot	boot-phone-odd-l-x-min	phone-odd	1/393x852/l:0,14,95,37/157,34/62/62/19	393	852	top=l:0,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	b173fc72	made
+boot	boot-phone-odd-l-x-max	phone-odd	1/393x852/l:298,14,95,37/157,34/62/62/19	393	852	top=l:298,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	7310da23	made
+boot	boot-phone-odd-r-x-min	phone-odd	1/393x852/r:0,14,95,37/157,34/62/62/19	393	852	top=r:0,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	9a58e817	made
+boot	boot-phone-odd-r-x-max	phone-odd	1/393x852/r:298,14,95,37/157,34/62/62/19	393	852	top=r:298,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	6448276d	made
+boot	boot-cover-x-min	cover	1/932x1356/r:0,57,135,78/372,68/118/118/35	932	1356	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	010502d8	made
+boot	boot-cover-x-max	cover	1/932x1356/r:797,57,135,78/372,68/118/118/35	932	1356	top=r:797,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	be1b631a	made
+boot	boot-cover-y-min	cover	1/932x1356/r:0,0,135,78/372,68/118/118/35	932	1356	top=r:0,0,135,78 bottom=372,68 rt=118 rb=118 pad=35	9794c20e	made
+boot	boot-cover-y-max	cover	1/932x1356/r:0,193,135,78/372,68/118/118/35	932	1356	top=r:0,193,135,78 bottom=372,68 rt=118 rb=118 pad=35	1f176c58	made
+boot	boot-cover-w-min	cover	1/932x1356/r:0,57,78,78/372,68/118/118/35	932	1356	top=r:0,57,78,78 bottom=372,68 rt=118 rb=118 pad=35	1aa84ec1	made
+boot	boot-cover-w-max	cover	1/932x1356/r:0,57,431,78/372,68/118/118/35	932	1356	top=r:0,57,431,78 bottom=372,68 rt=118 rb=118 pad=35	400cfa7e	made
+boot	boot-cover-h-min	cover	1/932x1356/r:0,57,135,1/372,68/118/118/35	932	1356	top=r:0,57,135,1 bottom=372,68 rt=118 rb=118 pad=35	ef9819b2	made
+boot	boot-cover-h-max	cover	1/932x1356/r:0,57,135,135/372,68/118/118/35	932	1356	top=r:0,57,135,135 bottom=372,68 rt=118 rb=118 pad=35	b1153df2	made
+boot	boot-cover-band-w-min	cover	1/932x1356/r:0,57,135,78/1,68/118/118/35	932	1356	top=r:0,57,135,78 bottom=1,68 rt=118 rb=118 pad=35	91f84c45	made
+boot	boot-cover-band-w-max	cover	1/932x1356/r:0,57,135,78/932,68/118/118/35	932	1356	top=r:0,57,135,78 bottom=932,68 rt=118 rb=118 pad=35	f2987fc2	made
+boot	boot-cover-band-h-min	cover	1/932x1356/r:0,57,135,78/372,1/118/118/35	932	1356	top=r:0,57,135,78 bottom=372,1 rt=118 rb=118 pad=35	c1ca35ee	made
+boot	boot-cover-band-h-max	cover	1/932x1356/r:0,57,135,78/372,84/118/118/35	932	1356	top=r:0,57,135,78 bottom=372,84 rt=118 rb=118 pad=35	8e6e1f66	made
+boot	boot-cover-rt-min	cover	1/932x1356/r:0,57,135,78/372,68/0/118/35	932	1356	top=r:0,57,135,78 bottom=372,68 rt=0 rb=118 pad=35	42090960	made
+boot	boot-cover-rt-max	cover	1/932x1356/r:0,57,135,78/372,68/466/118/35	932	1356	top=r:0,57,135,78 bottom=372,68 rt=466 rb=118 pad=35	b03cb5ef	made
+boot	boot-cover-rb-min	cover	1/932x1356/r:0,57,135,78/372,68/118/0/35	932	1356	top=r:0,57,135,78 bottom=372,68 rt=118 rb=0 pad=35	1725eac2	made
+boot	boot-cover-rb-max	cover	1/932x1356/r:0,57,135,78/372,68/118/466/35	932	1356	top=r:0,57,135,78 bottom=372,68 rt=118 rb=466 pad=35	72214025	made
+boot	boot-cover-pad-min	cover	1/932x1356/r:0,57,135,78/372,68/118/118/0	932	1356	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=0	f9a7bf51	made
+boot	boot-cover-pad-max	cover	1/932x1356/r:0,57,135,78/372,68/118/118/118	932	1356	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=118	b2a5a866	made
+boot	boot-cover-c-x-min	cover	1/932x1356/-247,57,135,78/372,68/118/118/35	932	1356	top=-247,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	ca48aee9	made
+boot	boot-cover-c-x-max	cover	1/932x1356/247,57,135,78/372,68/118/118/35	932	1356	top=247,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	ba0b7b26	made
+boot	boot-cover-l-x-min	cover	1/932x1356/l:0,57,135,78/372,68/118/118/35	932	1356	top=l:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	518c793f	made
+boot	boot-cover-l-x-max	cover	1/932x1356/l:797,57,135,78/372,68/118/118/35	932	1356	top=l:797,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	32ba4569	made
+boot	boot-phone-widest	phone	1/804x1748/0,0,603,1/804,1/0/0/0	804	1748	top=0,0,603,1 bottom=804,1 rt=0 rb=0 pad=0	8be194ab	made
+boot	boot-phone-round	phone	1/804x1748/-/-/402/402/201	804	1748	top=- bottom=- rt=402 rb=402 pad=201	4fea9c52	made
+boot	boot-phone-odd-widest	phone-odd	1/393x852/0,0,294,1/393,1/0/0/0	393	852	top=0,0,294,1 bottom=393,1 rt=0 rb=0 pad=0	e616de43	made
+boot	boot-phone-odd-round	phone-odd	1/393x852/-/-/196/196/98	393	852	top=- bottom=- rt=196 rb=196 pad=98	f30d0bd1	made
+boot	boot-cover-widest	cover	1/932x1356/0,0,699,1/932,1/0/0/0	932	1356	top=0,0,699,1 bottom=932,1 rt=0 rb=0 pad=0	e125cb9e	made
+boot	boot-cover-round	cover	1/932x1356/-/-/466/466/233	932	1356	top=- bottom=- rt=466 rb=466 pad=233	b1315009	made
+boot	boot-landscape-corners	landscape	1/1748x804/-/-/124/124/37	1748	804	top=- bottom=- rt=124 rb=124 pad=37	c73cfa35	made
+boot	boot-room-landscape-pad-max	landscape	1/1748x804/-/-/201/201/201	1748	804	top=- bottom=- rt=201 rb=201 pad=201	287da84c	made
+
+# --- boot values: every refusal above at its display (refused:range) ---
+boot	boot-phone-x-below	phone	1/804x1748/-171,28,189,73/322,68/124/124/37	804	1748	top=-171,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	fed1d794	refused:range
+boot	boot-phone-x-above	phone	1/804x1748/171,28,189,73/322,68/124/124/37	804	1748	top=171,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	87fffba9	refused:range
+boot	boot-phone-y-above	phone	1/804x1748/0,297,189,73/322,68/124/124/37	804	1748	top=0,297,189,73 bottom=322,68 rt=124 rb=124 pad=37	5e361f1e	refused:range
+boot	boot-phone-w-below	phone	1/804x1748/0,28,72,73/322,68/124/124/37	804	1748	top=0,28,72,73 bottom=322,68 rt=124 rb=124 pad=37	3473dbbc	refused:range
+boot	boot-phone-w-above	phone	1/804x1748/0,28,530,73/322,68/124/124/37	804	1748	top=0,28,530,73 bottom=322,68 rt=124 rb=124 pad=37	49183fa8	refused:range
+boot	boot-phone-h-below	phone	1/804x1748/0,28,189,0/322,68/124/124/37	804	1748	top=0,28,189,0 bottom=322,68 rt=124 rb=124 pad=37	6a8c201c	refused:range
+boot	boot-phone-h-above	phone	1/804x1748/0,28,189,190/322,68/124/124/37	804	1748	top=0,28,189,190 bottom=322,68 rt=124 rb=124 pad=37	ee2f4b61	refused:range
+boot	boot-phone-band-w-below	phone	1/804x1748/0,28,189,73/0,68/124/124/37	804	1748	top=0,28,189,73 bottom=0,68 rt=124 rb=124 pad=37	ba8322f7	refused:range
+boot	boot-phone-band-w-above	phone	1/804x1748/0,28,189,73/805,68/124/124/37	804	1748	top=0,28,189,73 bottom=805,68 rt=124 rb=124 pad=37	6984314c	refused:range
+boot	boot-phone-band-h-below	phone	1/804x1748/0,28,189,73/322,0/124/124/37	804	1748	top=0,28,189,73 bottom=322,0 rt=124 rb=124 pad=37	aa146a47	refused:range
+boot	boot-phone-band-h-above	phone	1/804x1748/0,28,189,73/322,110/124/124/37	804	1748	top=0,28,189,73 bottom=322,110 rt=124 rb=124 pad=37	97764023	refused:range
+boot	boot-phone-rt-above	phone	1/804x1748/0,28,189,73/322,68/403/124/37	804	1748	top=0,28,189,73 bottom=322,68 rt=403 rb=124 pad=37	057d48c8	refused:range
+boot	boot-phone-rb-above	phone	1/804x1748/0,28,189,73/322,68/124/403/37	804	1748	top=0,28,189,73 bottom=322,68 rt=124 rb=403 pad=37	7437beff	refused:range
+boot	boot-phone-pad-above	phone	1/804x1748/0,28,189,73/322,68/124/124/125	804	1748	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=125	cac90ec7	refused:range
+boot	boot-phone-l-x-above	phone	1/804x1748/l:616,28,189,73/322,68/124/124/37	804	1748	top=l:616,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	2da009e8	refused:range
+boot	boot-phone-r-x-above	phone	1/804x1748/r:616,28,189,73/322,68/124/124/37	804	1748	top=r:616,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	ebe35a13	refused:range
+boot	boot-phone-odd-x-below	phone-odd	1/393x852/-150,14,95,37/157,34/62/62/19	393	852	top=-150,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	eb4a1243	refused:range
+boot	boot-phone-odd-x-above	phone-odd	1/393x852/150,14,95,37/157,34/62/62/19	393	852	top=150,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	4334b40f	refused:range
+boot	boot-phone-odd-y-above	phone-odd	1/393x852/0,143,95,37/157,34/62/62/19	393	852	top=0,143,95,37 bottom=157,34 rt=62 rb=62 pad=19	a2d00e92	refused:range
+boot	boot-phone-odd-w-below	phone-odd	1/393x852/0,14,36,37/157,34/62/62/19	393	852	top=0,14,36,37 bottom=157,34 rt=62 rb=62 pad=19	1e0f41c1	refused:range
+boot	boot-phone-odd-w-above	phone-odd	1/393x852/0,14,257,37/157,34/62/62/19	393	852	top=0,14,257,37 bottom=157,34 rt=62 rb=62 pad=19	969c53d8	refused:range
+boot	boot-phone-odd-h-below	phone-odd	1/393x852/0,14,95,0/157,34/62/62/19	393	852	top=0,14,95,0 bottom=157,34 rt=62 rb=62 pad=19	6da5606b	refused:range
+boot	boot-phone-odd-h-above	phone-odd	1/393x852/0,14,95,96/157,34/62/62/19	393	852	top=0,14,95,96 bottom=157,34 rt=62 rb=62 pad=19	293f5678	refused:range
+boot	boot-phone-odd-band-w-below	phone-odd	1/393x852/0,14,95,37/0,34/62/62/19	393	852	top=0,14,95,37 bottom=0,34 rt=62 rb=62 pad=19	d05cb110	refused:range
+boot	boot-phone-odd-band-w-above	phone-odd	1/393x852/0,14,95,37/394,34/62/62/19	393	852	top=0,14,95,37 bottom=394,34 rt=62 rb=62 pad=19	24efb4ac	refused:range
+boot	boot-phone-odd-band-h-below	phone-odd	1/393x852/0,14,95,37/157,0/62/62/19	393	852	top=0,14,95,37 bottom=157,0 rt=62 rb=62 pad=19	a36a593a	refused:range
+boot	boot-phone-odd-band-h-above	phone-odd	1/393x852/0,14,95,37/157,54/62/62/19	393	852	top=0,14,95,37 bottom=157,54 rt=62 rb=62 pad=19	f7d55b26	refused:range
+boot	boot-phone-odd-rt-above	phone-odd	1/393x852/0,14,95,37/157,34/197/62/19	393	852	top=0,14,95,37 bottom=157,34 rt=197 rb=62 pad=19	26cebd3b	refused:range
+boot	boot-phone-odd-rb-above	phone-odd	1/393x852/0,14,95,37/157,34/62/197/19	393	852	top=0,14,95,37 bottom=157,34 rt=62 rb=197 pad=19	b7bb8577	refused:range
+boot	boot-phone-odd-pad-above	phone-odd	1/393x852/0,14,95,37/157,34/62/62/63	393	852	top=0,14,95,37 bottom=157,34 rt=62 rb=62 pad=63	9e6c7a83	refused:range
+boot	boot-phone-odd-l-x-above	phone-odd	1/393x852/l:299,14,95,37/157,34/62/62/19	393	852	top=l:299,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	2dbe8f89	refused:range
+boot	boot-phone-odd-r-x-above	phone-odd	1/393x852/r:299,14,95,37/157,34/62/62/19	393	852	top=r:299,14,95,37 bottom=157,34 rt=62 rb=62 pad=19	cd551669	refused:range
+boot	boot-cover-x-above	cover	1/932x1356/r:798,57,135,78/372,68/118/118/35	932	1356	top=r:798,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	3a00c94b	refused:range
+boot	boot-cover-y-above	cover	1/932x1356/r:0,194,135,78/372,68/118/118/35	932	1356	top=r:0,194,135,78 bottom=372,68 rt=118 rb=118 pad=35	65d961ac	refused:range
+boot	boot-cover-w-below	cover	1/932x1356/r:0,57,77,78/372,68/118/118/35	932	1356	top=r:0,57,77,78 bottom=372,68 rt=118 rb=118 pad=35	c71585df	refused:range
+boot	boot-cover-w-above	cover	1/932x1356/r:0,57,432,78/372,68/118/118/35	932	1356	top=r:0,57,432,78 bottom=372,68 rt=118 rb=118 pad=35	ae7f26e4	refused:range
+boot	boot-cover-h-below	cover	1/932x1356/r:0,57,135,0/372,68/118/118/35	932	1356	top=r:0,57,135,0 bottom=372,68 rt=118 rb=118 pad=35	8e103f81	refused:range
+boot	boot-cover-h-above	cover	1/932x1356/r:0,57,135,136/372,68/118/118/35	932	1356	top=r:0,57,135,136 bottom=372,68 rt=118 rb=118 pad=35	7f65bf5e	refused:range
+boot	boot-cover-band-w-below	cover	1/932x1356/r:0,57,135,78/0,68/118/118/35	932	1356	top=r:0,57,135,78 bottom=0,68 rt=118 rb=118 pad=35	88dc3b3c	refused:range
+boot	boot-cover-band-w-above	cover	1/932x1356/r:0,57,135,78/933,68/118/118/35	932	1356	top=r:0,57,135,78 bottom=933,68 rt=118 rb=118 pad=35	0bccc5cc	refused:range
+boot	boot-cover-band-h-below	cover	1/932x1356/r:0,57,135,78/372,0/118/118/35	932	1356	top=r:0,57,135,78 bottom=372,0 rt=118 rb=118 pad=35	709984cc	refused:range
+boot	boot-cover-band-h-above	cover	1/932x1356/r:0,57,135,78/372,85/118/118/35	932	1356	top=r:0,57,135,78 bottom=372,85 rt=118 rb=118 pad=35	c7cf0836	refused:range
+boot	boot-cover-rt-above	cover	1/932x1356/r:0,57,135,78/372,68/467/118/35	932	1356	top=r:0,57,135,78 bottom=372,68 rt=467 rb=118 pad=35	42470387	refused:range
+boot	boot-cover-rb-above	cover	1/932x1356/r:0,57,135,78/372,68/118/467/35	932	1356	top=r:0,57,135,78 bottom=372,68 rt=118 rb=467 pad=35	abae9564	refused:range
+boot	boot-cover-pad-above	cover	1/932x1356/r:0,57,135,78/372,68/118/118/119	932	1356	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=119	77eecfcf	refused:range
+boot	boot-cover-c-x-below	cover	1/932x1356/-248,57,135,78/372,68/118/118/35	932	1356	top=-248,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	a02899a7	refused:range
+boot	boot-cover-c-x-above	cover	1/932x1356/248,57,135,78/372,68/118/118/35	932	1356	top=248,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	25d27cc5	refused:range
+boot	boot-cover-l-x-below	cover	1/932x1356/l:-1,57,135,78/372,68/118/118/35	932	1356	top=l:-1,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	7f0ee6c2	refused:range
+boot	boot-cover-l-x-above	cover	1/932x1356/l:798,57,135,78/372,68/118/118/35	932	1356	top=l:798,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	5b5313a9	refused:range
+boot	boot-phone-round-above	phone	1/804x1748/-/-/403/403/201	804	1748	top=- bottom=- rt=403 rb=403 pad=201	19f3a0b5	refused:range
+boot	boot-phone-odd-round-above	phone-odd	1/393x852/-/-/197/197/98	393	852	top=- bottom=- rt=197 rb=197 pad=98	8cd62ee0	refused:range
+boot	boot-cover-round-above	cover	1/932x1356/-/-/467/467/233	932	1356	top=- bottom=- rt=467 rb=467 pad=233	d49f86c8	refused:range
+boot	boot-large-screen-top	ipad	1/1668x2420/0,28,189,73/-/64/64/19	1668	2420	top=0,28,189,73 bottom=- rt=64 rb=64 pad=19	eb78ee2c	refused:range
+boot	boot-large-screen-band	ipad	1/1668x2420/-/322,68/64/64/19	1668	2420	top=- bottom=322,68 rt=64 rb=64 pad=19	e1a14210	refused:range
+boot	boot-inner-top	inner	1/1338x1902/r:0,57,135,78/-/110/110/33	1338	1902	top=r:0,57,135,78 bottom=- rt=110 rb=110 pad=33	c27745e2	refused:range
+boot	boot-landscape-top	landscape	1/1748x804/0,28,189,73/-/124/124/37	1748	804	top=0,28,189,73 bottom=- rt=124 rb=124 pad=37	2f32610e	refused:range
+boot	boot-landscape-band	landscape	1/1748x804/-/322,68/124/124/37	1748	804	top=- bottom=322,68 rt=124 rb=124 pad=37	ed789f9e	refused:range
+boot	boot-room-full-width	phone	1/804x1748/0,28,804,73/-/124/124/37	804	1748	top=0,28,804,73 bottom=- rt=124 rb=124 pad=37	fbc547a4	refused:range
+boot	boot-room-both-edges-anchored	phone	1/804x1748/l:0,28,804,73/-/124/124/37	804	1748	top=l:0,28,804,73 bottom=- rt=124 rb=124 pad=37	d99aef73	refused:range
+boot	boot-room-narrow-side	phone	1/804x1748/0,28,580,73/-/124/124/37	804	1748	top=0,28,580,73 bottom=- rt=124 rb=124 pad=37	2daab466	refused:range
+boot	boot-room-pad-eats-side	phone	1/804x1748/0,28,400,73/-/402/402/400	804	1748	top=0,28,400,73 bottom=- rt=402 rb=402 pad=400	4220759e	refused:range
+boot	boot-room-edge-piece-too-wide	cover	1/932x1356/r:0,57,500,78/-/118/118/35	932	1356	top=r:0,57,500,78 bottom=- rt=118 rb=118 pad=35	9313cd53	refused:range
+boot	boot-room-edge-piece-pad	cover	1/932x1356/r:0,57,135,78/-/400/400/400	932	1356	top=r:0,57,135,78 bottom=- rt=400 rb=400 pad=400	e2cff4b2	refused:range
+boot	boot-room-corners-pad-fills-bar	phone	1/804x1748/-/-/402/402/402	804	1748	top=- bottom=- rt=402 rb=402 pad=402	aad3b788	refused:range
+boot	boot-room-corners-pad-just-over	phone	1/804x1748/-/-/402/402/202	804	1748	top=- bottom=- rt=402 rb=402 pad=202	da0395c4	refused:range
+boot	boot-room-band-pad-fills-bar	phone	1/804x1748/-/322,68/402/402/402	804	1748	top=- bottom=322,68 rt=402 rb=402 pad=402	6c6d85bb	refused:range
+boot	boot-room-corners-odd-pad-fills-bar	phone-odd	1/393x852/-/-/196/196/196	393	852	top=- bottom=- rt=196 rb=196 pad=196	e59e70e5	refused:range
+boot	boot-room-corners-cover-pad-fills-bar	cover	1/932x1356/-/-/466/466/466	932	1356	top=- bottom=- rt=466 rb=466 pad=466	13730dbd	refused:range
+boot	boot-room-landscape-turned-fills-bar	landscape	1/1748x804/-/-/402/402/402	1748	804	top=- bottom=- rt=402 rb=402 pad=402	aad3b788	refused:range
+boot	boot-room-landscape-pad-just-over	landscape	1/1748x804/-/-/202/202/202	1748	804	top=- bottom=- rt=202 rb=202 pad=202	8e4f9cb7	refused:range
+boot	boot-room-vertical	phone	1/804x1748/0,300,189,73/322,68/124/124/37	804	1748	top=0,300,189,73 bottom=322,68 rt=124 rb=124 pad=37	0b00d20e	refused:range
+boot	boot-band-too-deep	phone	1/804x1748/0,28,189,73/322,110/124/124/37	804	1748	top=0,28,189,73 bottom=322,110 rt=124 rb=124 pad=37	97764023	refused:range
+boot	boot-piece-narrower-than-deep	phone	1/804x1748/0,28,72,73/-/124/124/37	804	1748	top=0,28,72,73 bottom=- rt=124 rb=124 pad=37	34b55f23	refused:range
+boot	boot-piece-zero-height	phone	1/804x1748/0,28,189,0/-/124/124/37	804	1748	top=0,28,189,0 bottom=- rt=124 rb=124 pad=37	a1691950	refused:range
+boot	boot-piece-outside-left	phone	1/804x1748/-700,28,189,73/-/124/124/37	804	1748	top=-700,28,189,73 bottom=- rt=124 rb=124 pad=37	87d417b5	refused:range
+boot	boot-piece-outside-right	phone	1/804x1748/700,28,189,73/-/124/124/37	804	1748	top=700,28,189,73 bottom=- rt=124 rb=124 pad=37	1761301f	refused:range
+boot	boot-anchored-negative	cover	1/932x1356/r:-1,57,135,78/-/118/118/35	932	1356	top=r:-1,57,135,78 bottom=- rt=118 rb=118 pad=35	ec4d0e15	refused:range
+boot	boot-anchored-outside	cover	1/932x1356/r:900,57,135,78/-/118/118/35	932	1356	top=r:900,57,135,78 bottom=- rt=118 rb=118 pad=35	209508c3	refused:range
+boot	boot-band-zero-width	phone	1/804x1748/-/0,68/124/124/37	804	1748	top=- bottom=0,68 rt=124 rb=124 pad=37	ef8dabab	refused:range
+boot	boot-band-zero-height	phone	1/804x1748/-/322,0/124/124/37	804	1748	top=- bottom=322,0 rt=124 rb=124 pad=37	4a687d05	refused:range
+boot	boot-band-wider-than-display	phone	1/804x1748/-/805,68/124/124/37	804	1748	top=- bottom=805,68 rt=124 rb=124 pad=37	6f2d38d1	refused:range
+boot	boot-radius-beyond-half	phone	1/804x1748/-/-/403/0/0	804	1748	top=- bottom=- rt=403 rb=0 pad=0	95cf65fb	refused:range
+boot	boot-padding-beyond-radius	phone	1/804x1748/-/-/100/124/125	804	1748	top=- bottom=- rt=100 rb=124 pad=125	67bf9f89	refused:range
+boot	boot-padding-without-radius	phone	1/804x1748/-/-/0/0/1	804	1748	top=- bottom=- rt=0 rb=0 pad=1	88dc7d05	refused:range
+boot	boot-all-zero-top	phone	1/804x1748/0,0,0,0/-/0/0/0	804	1748	top=0,0,0,0 bottom=- rt=0 rb=0 pad=0	98ffdeca	refused:range
+
+# --- boot values: a size that is not the display's (refused:range, whatever the body) ---
+boot	boot-island-iphone-18-pro-width-plus-one	phone	1/805x1748/0,28,189,73/322,68/124/124/37	805	1748	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	0a829a34	refused:range
+boot	boot-island-iphone-18-pro-height-minus-one	phone	1/804x1747/0,28,189,73/322,68/124/124/37	804	1747	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	0a829a34	refused:range
+boot	boot-island-iphone-18-pro-turned	phone	1/1748x804/0,28,189,73/322,68/124/124/37	1748	804	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	0a829a34	refused:range
+boot	boot-notch-iphone-13-width-plus-one	notch	1/781x1688/0,0,324,67/312,68/95/95/28	781	1688	top=0,0,324,67 bottom=312,68 rt=95 rb=95 pad=28	ffbce973	refused:range
+boot	boot-notch-iphone-13-height-minus-one	notch	1/780x1687/0,0,324,67/312,68/95/95/28	780	1687	top=0,0,324,67 bottom=312,68 rt=95 rb=95 pad=28	ffbce973	refused:range
+boot	boot-notch-iphone-13-turned	notch	1/1688x780/0,0,324,67/312,68/95/95/28	1688	780	top=0,0,324,67 bottom=312,68 rt=95 rb=95 pad=28	ffbce973	refused:range
+boot	boot-cover-camera-right-width-plus-one	cover	1/933x1356/r:0,57,135,78/372,68/118/118/35	933	1356	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	010502d8	refused:range
+boot	boot-cover-camera-right-height-minus-one	cover	1/932x1355/r:0,57,135,78/372,68/118/118/35	932	1355	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	010502d8	refused:range
+boot	boot-cover-camera-right-turned	cover	1/1356x932/r:0,57,135,78/372,68/118/118/35	1356	932	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	010502d8	refused:range
+boot	boot-corners-ipad-width-plus-one	ipad	1/1669x2420/-/-/64/64/19	1669	2420	top=- bottom=- rt=64 rb=64 pad=19	a2961108	refused:range
+boot	boot-corners-ipad-height-minus-one	ipad	1/1668x2419/-/-/64/64/19	1668	2419	top=- bottom=- rt=64 rb=64 pad=19	a2961108	refused:range
+boot	boot-corners-ipad-turned	ipad	1/2420x1668/-/-/64/64/19	2420	1668	top=- bottom=- rt=64 rb=64 pad=19	a2961108	refused:range

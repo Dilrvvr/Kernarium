@@ -39,6 +39,16 @@ SPEC.loader.exec_module(runner)
 SERIAL = "0123456789abcdef"
 ETHERNET = "02:aa:bb:cc:dd:ee"
 OTHER_ETHERNET = "02:aa:bb:cc:dd:ef"
+BLUETOOTH_ADDRESS = "06:11:22:33:44:55"
+BLUETOOTH_SALT = "00112233445566778899aabbccddeeffffeeddccbbaa99887766554433221100"
+
+
+def bluetooth_members(**changes: object) -> dict:
+    """The four members of a Bluetooth file, with the changes a case makes."""
+    members = {"schema": 1, "serialno": SERIAL, "bluetooth_address": BLUETOOTH_ADDRESS,
+               "bluetooth_salt": BLUETOOTH_SALT}
+    members.update(changes)
+    return members
 
 
 def listing(address: str) -> str:
@@ -77,6 +87,13 @@ class InstanceDirectory:
         members = members if members is not None else {
             "schema": 1, "serialno": SERIAL, "ethernet_mac": ETHERNET}
         file = self.path / runner.IDENTITY_FILE
+        file.write_text(json.dumps(members))
+        os.chmod(file, mode)
+        return file
+
+    def write_bluetooth(self, members: dict | None = None, mode: int = 0o600) -> Path:
+        members = members if members is not None else bluetooth_members()
+        file = self.path / runner.BLUETOOTH_FILE
         file.write_text(json.dumps(members))
         os.chmod(file, mode)
         return file
@@ -127,10 +144,80 @@ class IdentityFileTests(unittest.TestCase):
             runner.read_identity_file(directory.path)
 
 
+class BluetoothFileTests(unittest.TestCase):
+    def test_a_private_file_made_for_the_serial_number_is_read(self) -> None:
+        directory = InstanceDirectory(self)
+        directory.write_bluetooth()
+        content, members = runner.read_bluetooth_file(directory.path, SERIAL)
+        self.assertEqual((members["bluetooth_address"], members["bluetooth_salt"]),
+                         (BLUETOOTH_ADDRESS, BLUETOOTH_SALT))
+        self.assertEqual(json.loads(content), members)
+
+    def test_what_the_runner_refuses(self) -> None:
+        def without(name: str) -> dict:
+            return {key: value for key, value in bluetooth_members().items() if key != name}
+
+        refused = {
+            "no file": None,
+            "readable by the group": (None, 0o640),
+            "readable by everyone": (None, 0o644),
+            "another schema": (bluetooth_members(schema=2), 0o600),
+            "another member": (bluetooth_members(x=1), 0o600),
+            "the identity file's members": ({"schema": 1, "serialno": SERIAL, "ethernet_mac": ETHERNET}, 0o600),
+            "no serial number": (without("serialno"), 0o600),
+            "no address": (without("bluetooth_address"), 0o600),
+            "no salt": (without("bluetooth_salt"), 0o600),
+            "another serial number": (bluetooth_members(serialno="fedcba9876543210"), 0o600),
+            "not an object": ([1, 2], 0o600),
+            "a multicast address": (bluetooth_members(bluetooth_address="07:11:22:33:44:55"), 0o600),
+            "a universal address": (bluetooth_members(bluetooth_address="04:11:22:33:44:55"), 0o600),
+            "a short address": (bluetooth_members(bluetooth_address="06:11:22:33:44"), 0o600),
+            "an address that is a number": (bluetooth_members(bluetooth_address=6), 0o600),
+            "the address of no controller": (bluetooth_members(bluetooth_address="02:00:00:00:00:00"), 0o600),
+            "a short salt": (bluetooth_members(bluetooth_salt=BLUETOOTH_SALT[2:]), 0o600),
+            "a long salt": (bluetooth_members(bluetooth_salt=BLUETOOTH_SALT + "00"), 0o600),
+            "a salt that is not digits": (bluetooth_members(bluetooth_salt="g" * 64), 0o600),
+            "a salt of zeros": (bluetooth_members(bluetooth_salt="0" * 64), 0o600),
+            "an upper case salt": (bluetooth_members(bluetooth_salt=BLUETOOTH_SALT.upper()), 0o600),
+            # A pattern anchored with `$` takes a value that ends in a newline.
+            "the address of no controller and a newline":
+                (bluetooth_members(bluetooth_address="02:00:00:00:00:00\n"), 0o600),
+            "an address and a newline": (bluetooth_members(bluetooth_address=BLUETOOTH_ADDRESS + "\n"), 0o600),
+            "a salt of zeros and a newline": (bluetooth_members(bluetooth_salt="0" * 64 + "\n"), 0o600),
+            "a salt and a newline": (bluetooth_members(bluetooth_salt=BLUETOOTH_SALT + "\n"), 0o600),
+        }
+        for name, case in refused.items():
+            with self.subTest(name):
+                directory = InstanceDirectory(self)
+                if case is not None:
+                    members, mode = case
+                    directory.write_bluetooth(members, mode)
+                with self.assertRaises(runner.Failure) as raised:
+                    runner.read_bluetooth_file(directory.path, SERIAL)
+                # A failure names the member, and never the value.
+                self.assertNotIn(BLUETOOTH_SALT, str(raised.exception))
+                self.assertNotIn(BLUETOOTH_ADDRESS, str(raised.exception))
+
+    def test_a_file_that_is_not_json_is_refused(self) -> None:
+        directory = InstanceDirectory(self)
+        directory.write_bluetooth().write_text("{")
+        with self.assertRaises(runner.Failure):
+            runner.read_bluetooth_file(directory.path, SERIAL)
+
+    def test_an_address_is_matched_whole(self) -> None:
+        self.assertTrue(runner.MAC_PATTERN.fullmatch(ETHERNET))
+        self.assertIsNone(runner.MAC_PATTERN.fullmatch(ETHERNET + "\n"))
+        self.assertIsNone(runner.BLUETOOTH_SALT_PATTERN.fullmatch(BLUETOOTH_SALT + "\n"))
+        self.assertIsNone(runner.BLUETOOTH_SALT_PATTERN.fullmatch(BLUETOOTH_SALT.upper()))
+
+
 class GuestMatchesFileTests(unittest.TestCase):
-    def check(self, device: FakeDevice, members: dict | None = None) -> runner.Identity:
+    def check(self, device: FakeDevice, members: dict | None = None,
+              bluetooth: dict | None = None) -> runner.Identity:
         directory = InstanceDirectory(self)
         directory.write(members)
+        directory.write_bluetooth(bluetooth if bluetooth is not None else bluetooth_members(
+            serialno=(members or {}).get("serialno", SERIAL)))
         return runner.check_guest_matches_file(device, directory.path)
 
     def test_a_guest_that_reports_the_files_values_passes(self) -> None:
@@ -157,6 +244,25 @@ class GuestMatchesFileTests(unittest.TestCase):
             with self.subTest(name), self.assertRaises(runner.Failure):
                 self.check(device)
 
+    def test_a_guest_that_is_given_a_bluetooth_value_fails(self) -> None:
+        compact = BLUETOOTH_ADDRESS.replace(":", "")
+        for name, value in (("address", BLUETOOTH_ADDRESS), ("upper case address", BLUETOOTH_ADDRESS.upper()),
+                            ("address with dashes", BLUETOOTH_ADDRESS.replace(":", "-")),
+                            ("address without separators", compact), ("upper case compact address", compact.upper()),
+                            ("salt", BLUETOOTH_SALT), ("upper case salt", BLUETOOTH_SALT.upper())):
+            device = FakeDevice()
+            device.command_line += f" androidboot.kernarium.x={value}"
+            with self.subTest(name), self.assertRaises(runner.Failure) as raised:
+                self.check(device)
+            # A failure names the member and never the value.
+            self.assertNotIn(value.lower(), str(raised.exception).lower())
+
+    def test_a_guest_of_an_installation_with_no_bluetooth_file_fails(self) -> None:
+        directory = InstanceDirectory(self)
+        directory.write()
+        with self.assertRaises(runner.Failure):
+            runner.check_guest_matches_file(FakeDevice(), directory.path)
+
     def test_the_releases_own_values_fail_even_when_the_file_holds_them(self) -> None:
         legacy_serial = {"schema": 1, "serialno": runner.LEGACY_SERIAL, "ethernet_mac": ETHERNET}
         with self.assertRaises(runner.Failure):
@@ -174,6 +280,11 @@ class GuestMatchesFileTests(unittest.TestCase):
 
 
 class MaskTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # What an earlier test's reads kept is not this test's.
+        runner.OBSERVED.clear()
+        self.addCleanup(runner.OBSERVED.clear)
+
     def test_serial_numbers_and_addresses_are_masked_wherever_they_stand(self) -> None:
         text = ("Kernel command line: quiet androidboot.serialno=feedface12345678 console=ttyS0\n"
                 "[ro.serialno]: [feedface12345678]\n"
@@ -194,7 +305,49 @@ class MaskTests(unittest.TestCase):
         directory = InstanceDirectory(self)
         directory.write()
         known = runner.known_values([directory.path, directory.path / "absent"])
-        self.assertEqual(set(known), {SERIAL, ETHERNET})
+        self.assertEqual(set(known), {SERIAL, ETHERNET, ETHERNET.replace(":", "")})
+
+    def test_the_values_of_the_bluetooth_files_are_known_in_each_spelling_that_has_no_pattern(self) -> None:
+        directory = InstanceDirectory(self)
+        directory.write()
+        directory.write_bluetooth()
+        known = set(runner.known_values([directory.path]))
+        self.assertEqual(known, {SERIAL, ETHERNET, BLUETOOTH_ADDRESS, BLUETOOTH_SALT,
+                                 ETHERNET.replace(":", ""), BLUETOOTH_ADDRESS.replace(":", "")})
+
+    def test_a_value_the_runner_read_is_masked_after_its_file_is_gone(self) -> None:
+        directory = InstanceDirectory(self)
+        directory.write()
+        sibling = directory.write_bluetooth()
+        runner.read_identity_file(directory.path)
+        runner.read_bluetooth_file(directory.path, SERIAL)
+        sibling.unlink()
+        known = set(runner.known_values([directory.path]))
+        self.assertTrue({BLUETOOTH_ADDRESS, BLUETOOTH_SALT, BLUETOOTH_ADDRESS.replace(":", "")} <= known)
+        self.assertNotIn(BLUETOOTH_SALT.upper(), runner.mask(f"salt {BLUETOOTH_SALT.upper()}", tuple(known)))
+        # A file the run could not accept is read for its values as well.
+        invalid = InstanceDirectory(self)
+        invalid.write()
+        invalid.write_bluetooth(bluetooth_members(bluetooth_salt="0" * 64, bluetooth_address="02:00:00:00:00:00"))
+        with self.assertRaises(runner.Failure):
+            runner.read_bluetooth_file(invalid.path, SERIAL)
+        self.assertIn("02:00:00:00:00:00", runner.known_values([]))
+
+    def test_the_bluetooth_values_are_masked_in_either_case_and_without_separators(self) -> None:
+        compact = BLUETOOTH_ADDRESS.replace(":", "")
+        known = (SERIAL, ETHERNET, BLUETOOTH_ADDRESS, BLUETOOTH_SALT, compact)
+        text = (f"bluetooth: salt {BLUETOOTH_SALT.upper()} used\n"
+                f"salt={BLUETOOTH_SALT}\n"
+                f"controller {BLUETOOTH_ADDRESS.upper()} {compact} {compact.upper()}\n")
+        for masked in (runner.mask(text, known), runner.mask(text)):
+            self.assertNotIn(BLUETOOTH_SALT, masked.lower())
+            self.assertNotIn(BLUETOOTH_ADDRESS, masked.lower())
+        # Known values are masked in either case where no pattern finds them.
+        masked = runner.mask(text, known)
+        self.assertNotIn(compact, masked.lower())
+        self.assertIn("bluetooth: salt", masked)
+        # A salt that is no value of this run is still 64 digits: masked by shape.
+        self.assertNotIn("ab" * 32, runner.mask("salt " + "AB" * 32 + " x"))
 
 
 class FakeProcess:
@@ -243,9 +396,13 @@ class RunnerLifecycleTests(unittest.TestCase):
                 self.instance.mkdir(parents=True, exist_ok=True)
                 (self.instance / runner.IDENTITY_FILE).write_text(json.dumps(
                     {"schema": 1, "serialno": "abcd1234efgh5678", "ethernet_mac": "02:11:22:33:44:99"}))
+                (self.instance / runner.BLUETOOTH_FILE).write_text(json.dumps(
+                    bluetooth_members(serialno="abcd1234efgh5678")))
                 self.log.write_text(
                     f"Kernel command line: androidboot.serialno={serial}\nlink/ether {address}\n"
-                    "Build.SERIAL abcd1234efgh5678 on 02:11:22:33:44:99\n")
+                    "Build.SERIAL abcd1234efgh5678 on 02:11:22:33:44:99\n"
+                    f"bluetooth salt {BLUETOOTH_SALT.upper()} and {BLUETOOTH_SALT}\n"
+                    f"controller {BLUETOOTH_ADDRESS.replace(':', '').upper()}\n")
                 raise runner.Failure(f"ro.serialno {serial} is not the file's")
 
             def stop(self) -> None:
@@ -254,10 +411,57 @@ class RunnerLifecycleTests(unittest.TestCase):
         result, text, _ = self.run_main(Failing)
         self.assertEqual(result, 1)
         self.assertIn("FAIL:", text)
-        for value in (serial, address, "abcd1234efgh5678", "02:11:22:33:44:99"):
-            self.assertNotIn(value, text)
+        for value in (serial, address, "abcd1234efgh5678", "02:11:22:33:44:99", BLUETOOTH_SALT,
+                      BLUETOOTH_ADDRESS, BLUETOOTH_ADDRESS.replace(":", "")):
+            self.assertNotIn(value.lower(), text.lower())
         self.assertIn("launcher log tail", text)
         self.assertIn("androidboot.serialno=", text)
+
+    def test_a_failure_after_the_runner_deleted_the_bluetooth_file_prints_none_of_its_values(self) -> None:
+        serial, address = "abcd1234efgh5678", "02:11:22:33:44:99"
+        salt = os.urandom(32).hex()
+        compact = BLUETOOTH_ADDRESS.replace(":", "")
+        starts = []
+
+        class Guest(runner.Guest):
+            def __init__(self, options, instance, log) -> None:
+                super().__init__(options, instance, log)
+                self.device = FakeDevice(serial=serial, boot_serial=serial, address=address)  # type: ignore[assignment]
+
+            def start(self) -> None:
+                starts.append(self.instance)
+                self.instance.mkdir(parents=True, exist_ok=True)
+                self.connected = False
+                self.process = FakeProcess()  # type: ignore[assignment]
+                if len(starts) == 3:
+                    # The launch of the installation the runner left without a Bluetooth file fails,
+                    # and what it printed holds the values of the file that is no longer there.
+                    self.log.write_text(f"bluetooth: salt {salt.upper()} controller {compact.upper()}\n"
+                                        f"also {salt} and {BLUETOOTH_ADDRESS.upper()}\n")
+                    raise runner.Failure("the relaunch failed")
+                if starts.count(self.instance) == 1:
+                    (self.instance / runner.IDENTITY_FILE).write_text(json.dumps(
+                        {"schema": 1, "serialno": serial, "ethernet_mac": address}))
+                    sibling = self.instance / runner.BLUETOOTH_FILE
+                    sibling.write_text(json.dumps(bluetooth_members(serialno=serial, bluetooth_salt=salt)))
+                    os.chmod(sibling, 0o600)
+                    os.chmod(self.instance / runner.IDENTITY_FILE, 0o600)
+
+            def reboot(self) -> None:
+                pass
+
+            def stop(self) -> None:
+                self.process = None
+
+        with mock.patch.object(runner, "check_network", lambda _device: None), \
+                mock.patch.object(runner, "report_link_local", lambda _device: {}):
+            result, text, _ = self.run_main(Guest)
+        self.assertEqual(result, 1, text)
+        self.assertIn("FAIL:", text)
+        self.assertEqual(len(starts), 3, text)
+        for value in (salt, BLUETOOTH_ADDRESS, compact):
+            self.assertNotIn(value.lower(), text.lower())
+        self.assertIn("launcher log tail", text)
 
     def test_every_guest_is_stopped_when_an_earlier_disconnect_times_out(self) -> None:
         made: list = []
@@ -284,6 +488,14 @@ class RunnerLifecycleTests(unittest.TestCase):
             def start(self) -> None:
                 self.connected = True
                 self.process = self.child = FakeProcess()
+                # A start makes the Bluetooth file when the instance has none, as the launcher does.
+                self.instance.mkdir(parents=True, exist_ok=True)
+                sibling = self.instance / runner.BLUETOOTH_FILE
+                if not sibling.exists():
+                    sibling.write_text(json.dumps(bluetooth_members(
+                        serialno="first-serial" if self.number == 0 else "second-serial",
+                        bluetooth_salt=os.urandom(32).hex())))
+                    os.chmod(sibling, 0o600)
 
             def reboot(self) -> None:
                 pass

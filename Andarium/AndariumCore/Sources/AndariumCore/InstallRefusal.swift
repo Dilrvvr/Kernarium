@@ -66,24 +66,24 @@ public enum InstallRefusal: Error, Equatable, Sendable {
                 localized: "Android can\u{2019}t install an app from a single .apk file of \(Formats.size(bytes: Self.singleApkLimit)) or more.",
                 bundle: .module)
         case .encrypted:
-            String(localized: "This file is encrypted, so it can\u{2019}t be installed. Choose an app file that isn\u{2019}t encrypted.", bundle: .module)
+            String(localized: "This file is encrypted. Choose one that isn\u{2019}t.", bundle: .module)
         case .appBundle:
             String(
-                localized: "This is an app bundle for publishing apps, which can\u{2019}t be installed. Choose an .apk, .apks, .xapk or .apkm file.",
+                localized: "This bundle is only for publishing. Choose an .apk, .apks, .xapk or .apkm file.",
                 bundle: .module)
         case .noApp:
-            String(localized: "There\u{2019}s no app in this file. Choose an .apk, .apks, .xapk or .apkm file that holds an app.", bundle: .module)
+            String(localized: "There\u{2019}s no app in this file. Choose an .apk, .apks, .xapk or .apkm file.", bundle: .module)
         case .damaged:
             String(
-                localized: "This file is damaged, or the parts of the app don\u{2019}t fit together. Download it again, or choose another file.",
+                localized: "This file is damaged or its parts don\u{2019}t match. Download it again or choose another.",
                 bundle: .module)
         case .noMatchingProcessor:
             String(
-                localized: "This app has no code for this device\u{2019}s processor. Choose a version of the app made for ARM processors.",
+                localized: "This app isn\u{2019}t made for ARM processors. Choose an ARM version of it.",
                 bundle: .module)
         case .damagedOrEncrypted:
             String(
-                localized: "This file is damaged or encrypted, so it can\u{2019}t be installed. Download it again, or choose another file.",
+                localized: "This file is damaged or encrypted. Download it again or choose another.",
                 bundle: .module)
         case .partTooLarge:
             String(

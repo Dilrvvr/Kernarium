@@ -39,7 +39,8 @@ private func host(maximumMiB: Int, hasCompass: Bool = false, hasCamera: Bool = f
 private func device(_ idiom: HostDevice.Idiom, hasHaptics: Bool = false) -> HostDevice {
     HostDevice(
         name: "\(idiom)", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [3072]),
-        freeStorageBytes: 40_000_000_000, idiom: idiom, hasHaptics: hasHaptics, hasCompass: false, hasCamera: false)
+        freeStorageBytes: 40_000_000_000, idiom: idiom, hasHaptics: hasHaptics, hasCompass: false, hasCamera: false,
+        memoryEntitlements: .notApplicable)
 }
 
 private let iPhone = device(.phone, hasHaptics: true)
@@ -273,6 +274,15 @@ struct WhatsNewRequirementTests {
 
     /// The ribbon's launch keeps an entry about a feature, whatever the device
     /// is: only the notes drawn later leave it out.
+    @Test func theEntryAboutSendFeedbackIsShownOnlyWhereTheApplicationOffersIt() {
+        let requirement = WhatsNewRequirement(feature: .sendFeedback)
+        // Whatever the device, a launch keeps it; the notes drawn later ask the application.
+        for host in [iPhone, iPhoneWithoutHaptics, iPad, mac] { #expect(requirement.isMet(by: host, vCPUs: 6)) }
+        #expect(requirement.isShown(by: { $0 == .sendFeedback }))
+        #expect(!requirement.isShown(by: { $0 == .addToHomeScreen }), "another feature's answer is no answer")
+        #expect(!requirement.isShown(by: { _ in false }))
+    }
+
     @Test func aLaunchKeepsAnEntryAboutAFeatureOnEveryKindOfDevice() {
         let entries = [
             WhatsNewEntry(id: "everyone", title: "E", text: "T", symbol: "star"),
@@ -367,10 +377,10 @@ struct WhatsNewCatalogTests {
     }
 
     /// A requirement the code does not know refuses the notes: a feature it
-    /// no longer has is one.
+    /// does not have is one.
     @Test func aRequirementFieldTheCodeDoesNotKnowRefusesTheNotes() {
         #expect(throws: (any Error).self) {
-            try decode(notes(entry: entry + #", "requirement": {"feature": "sendFeedback"}"#))
+            try decode(notes(entry: entry + #", "requirement": {"feature": "emailDeveloper"}"#))
         }
         #expect(throws: (any Error).self) {
             try decode(notes(entry: entry + #", "requirement": {"device": "pad", "mail": true}"#))
@@ -385,6 +395,10 @@ struct WhatsNewCatalogTests {
         #expect(
             beside.first?.entries.first?.requirement
                 == WhatsNewRequirement(device: .pad, feature: .addToHomeScreen))
+        let mail = try decode(notes(entry: entry + #", "requirement": {"feature": "sendFeedback"}"#))
+        #expect(mail.first?.entries.first?.requirement == WhatsNewRequirement(feature: .sendFeedback))
+        let area = try decode(notes(entry: entry + #", "requirement": {"feature": "screenArea"}"#))
+        #expect(area.first?.entries.first?.requirement == WhatsNewRequirement(feature: .screenArea))
         // A word that is not a feature, and one that no longer is, refuse the notes.
         for feature in [#""Pad""#, #""120Hz""#, #""highRefresh""#, #""""#, "3", "null", #"["addToHomeScreen"]"#, "true"] {
             #expect(throws: (any Error).self, "\(feature)") {
@@ -427,6 +441,46 @@ struct WhatsNewCatalogTests {
         #expect(named.contains { $0.device == .pad })
         // The entry about a feature that only some devices show.
         #expect(Set(named.compactMap(\.feature)) == Set(WhatsNewFeature.allCases))
+    }
+
+    /// Build 19 (version 1.2) offers the two background modes (Keep media
+    /// playing and Picture in Picture), and says so in two entries of its own,
+    /// after the JIT's and before Send feedback's. No earlier build's notes
+    /// name them.
+    @Test func versionOnePointTwoNamesTheTwoBackgroundModes() throws {
+        let releases = try WhatsNewCatalog.decode(Data(contentsOf: notesFile()))
+        let current = try #require(releases.first { $0.build == 19 })
+        #expect(current.version.hasPrefix("1.2"))
+        #expect(current.entries.map(\.id) == [
+            "screen-area", "jit", "keep-media-playing", "picture-in-picture", "send-feedback", "build-19-fixes",
+        ])
+        let media = try #require(current.entries.first { $0.id == "keep-media-playing" })
+        #expect(media.title == "Keep media playing" && media.symbol == "music.note")
+        #expect(media.text?.contains("Lock Screen") == true && media.text?.contains("Dynamic Island") == true)
+        let window = try #require(current.entries.first { $0.id == "picture-in-picture" })
+        #expect(window.title == "Picture in Picture" && window.symbol == "pip.fill")
+        #expect(media.requirement == nil && window.requirement == nil)
+        let earlier = releases.filter { $0.build < 19 }
+        let words = earlier.flatMap(\.entries).flatMap { [$0.title, $0.text ?? ""] + $0.points }
+        for word in ["Keep media playing", "Picture in Picture", "Lock Screen", "Dynamic Island"] {
+            let named = words.contains { $0.localizedCaseInsensitiveContains(word) }
+            #expect(!named, Comment(rawValue: word))
+        }
+    }
+
+    /// Build 19 (version 1.2) is shipped without Bluetooth LE, so nothing in the notes shipped through that build
+    /// names it. A later build that offers it says so in its own notes, which this row leaves alone.
+    @Test func versionOnePointTwoDoesNotNameBluetoothLE() throws {
+        let releases = try WhatsNewCatalog.decode(Data(contentsOf: notesFile()))
+        let current = try #require(releases.first { $0.build == 19 })
+        #expect(current.version.hasPrefix("1.2"))
+        #expect(!current.entries.contains { $0.id == "bluetooth-le" })
+        let shipped = releases.filter { $0.build <= 19 }
+        let words = shipped.flatMap(\.entries).flatMap { [$0.id, $0.title, $0.text ?? ""] + $0.points }
+        for word in ["Bluetooth", "Low Energy", "bluetooth-le"] {
+            let named = words.contains { $0.localizedCaseInsensitiveContains(word) }
+            #expect(!named, Comment(rawValue: word))
+        }
     }
 
     @Test func anEmptyListIsNotes() throws {

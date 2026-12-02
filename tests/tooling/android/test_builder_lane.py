@@ -982,6 +982,11 @@ def icons_fixture(verifier: Path, variant: str | None) -> dict:
 
 
 SMS_APK_ENTRY = "SYSTEM_EXT/app/KernariumSms/KernariumSms.apk"
+# The display edges helper (overlay/edges): its privileged application and the allowlist of its one privileged permission.
+EDGES_APK_ENTRY = "SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk"
+EDGES_ALLOWLIST_ENTRY = "SYSTEM_EXT/etc/permissions/privapp-permissions-android.kernarium.edges.xml"
+# Its exemption from battery saver, which SystemConfig reads from the partition's sysconfig directory.
+EDGES_POWER_SAVE_ENTRY = "SYSTEM_EXT/etc/sysconfig/power-save-android.kernarium.edges.xml"
 SMS_ATTRIBUTE_IDS = {
     "allowBackup": 0x01010280, "persistent": 0x0101000D, "sharedUserId": 0x0101000B, "enabled": 0x0101000E,
     "permission": 0x01010006, "isolatedProcess": 0x010103A9, "directBootAware": 0x01010505,
@@ -1318,14 +1323,17 @@ def adjust_archive(path: Path, entries: dict[str, bytes | None]) -> None:
     """Rewrite a fixture archive: drop the entries mapped to None and add or
     replace the others."""
     with zipfile.ZipFile(path) as source:
-        kept = [
-            (info.filename, source.read(info))
-            for info in source.infolist()
-            if info.filename not in entries
-        ]
+        kept = []
+        for info in source.infolist():
+            if info.filename not in entries:
+                # The entry keeps the mode it was written with: a target-files zip carries one.
+                copy = zipfile.ZipInfo(info.filename, info.date_time)
+                copy.external_attr = info.external_attr
+                copy.compress_type = info.compress_type
+                kept.append((copy, source.read(info)))
     with zipfile.ZipFile(path, "w") as archive:
-        for name, payload in kept:
-            archive.writestr(name, payload)
+        for info, payload in kept:
+            archive.writestr(info, payload)
         for name, payload in entries.items():
             if payload is not None:
                 archive.writestr(name, payload)
@@ -1671,6 +1679,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             "/(vendor|system/vendor)/bin/hw/android\\.hardware\\.thermal-service\\.andarium"
             "  u:object_r:hal_thermal_default_exec:s0\n"
         )
+        good_bluetooth_label = (
+            "/(vendor|system/vendor)/bin/hw/android\\.hardware\\.bluetooth-service\\.andarium"
+            "  u:object_r:hal_bluetooth_default_exec:s0\n"
+        )
         good_camera_label = (
             "/vendor/bin/hw/android\\.hardware\\.camera\\.provider@2\\.7-service-google-lazy"
             " u:object_r:hal_camera_default_exec:s0\n"
@@ -1686,6 +1698,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             + good_vibrator_label
             + good_gnss_label
             + good_thermal_label
+            + good_bluetooth_label
             + good_camera_label
             + good_gamepad_label
         )
@@ -1756,6 +1769,53 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             "    interface aidl android.hardware.thermal.IThermal/default\n"
             "    class hal\n    user nobody\n    group system\n"
         )
+        # The Bluetooth HAL: declared on every device by one vendor fragment, started by init only for a host
+        # that offers Bluetooth; a platform rc sets the stack to GATT alone for the same launch; the two
+        # features are in a directory of their own that SystemConfig reads for that launch.
+        good_bluetooth_manifest = (
+            '<manifest version="1.0" type="device"><hal format="aidl">'
+            "<name>android.hardware.bluetooth</name>"
+            "<fqname>IBluetoothHci/default</fqname></hal></manifest>"
+        )
+        good_bluetooth_rc = (
+            "service vendor.bluetooth-andarium /vendor/bin/hw/android.hardware.bluetooth-service.andarium\n"
+            "    interface aidl android.hardware.bluetooth.IBluetoothHci/default\n"
+            "    class hal\n    user bluetooth\n    group bluetooth\n    disabled\n\n"
+            "on boot && property:ro.boot.kernarium.bluetooth=1\n"
+            "    enable vendor.bluetooth-andarium\n    start vendor.bluetooth-andarium\n"
+        )
+        good_bluetooth_stack_rc = (
+            "on early-init && property:ro.boot.kernarium.bluetooth=1\n"
+            + "".join(f"    setprop {name} {value}\n"
+                      for name, value in tool.BLUETOOTH_STACK_PROPERTIES.items())
+        )
+        bluetooth_hal_name = "android.hardware.bluetooth-service.andarium"
+        bluetooth_hal_path = f"VENDOR/bin/hw/{bluetooth_hal_name}"
+        # A filesystem configuration as long as an image's (a short one says nothing of a file it lacks).
+        filesystem_filler = "".join(f"vendor/filler{index} 0 0 644\n" for index in range(150))
+        bluetooth_rc_path = "VENDOR/etc/init/android.hardware.bluetooth-service.andarium.rc"
+        bluetooth_fragment_path = "VENDOR/etc/vintf/manifest/android.hardware.bluetooth-service.andarium.xml"
+        bluetooth_stack_rc_path = "SYSTEM_EXT/etc/init/kernarium_bluetooth.rc"
+        bluetooth_feature_path = "VENDOR/etc/permissions/kernarium_bluetooth/android.hardware.bluetooth.xml"
+        bluetooth_le_feature_path = "VENDOR/etc/permissions/kernarium_bluetooth/android.hardware.bluetooth_le.xml"
+        bluetooth_settings_path = "VENDOR/etc/permissions/kernarium_bluetooth/kernarium_bluetooth_settings.xml"
+        bluetooth_settings_classes = (
+            "com.android.settings.Settings$ConnectedDeviceDashboardActivity",
+            "com.android.settings.Settings$AdvancedConnectedDeviceActivity",
+            "com.android.settings.Settings$BluetoothDashboardActivity",
+            "com.android.settings.Settings$BluetoothDeviceDetailActivity",
+            "com.android.settings.Settings$PreviouslyConnectedDeviceActivity",
+            "com.android.settings.bluetooth.BluetoothSettings",
+            "com.android.settings.Settings$BluetoothSettingsActivity",
+        )
+
+        def bluetooth_settings_xml(classes=bluetooth_settings_classes, package="com.android.settings",
+                                   enabled="true"):
+            components = "".join(f'<component class="{name}" enabled="{enabled}"/>' for name in classes)
+            return (f'<permissions><component-override package="{package}">{components}'
+                    "</component-override></permissions>").encode()
+
+        good_bluetooth_settings = bluetooth_settings_xml()
         # The gamepad relay: a daemon that init starts with its class, in a domain of its own.
         good_gamepad_rc = (
             "service kernarium_gamepad /vendor/bin/kernarium_gamepad\n"
@@ -1902,6 +1962,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                           missing_midi_feature: bool = False,
                           missing_mic_policy: bool = False,
                           extra_input_device: bool = False,
+                          audio_output_variant: str | None = None,
+                          deep_buffer_media: bool | str = False,
                           wrong_kernel_config: bool = False,
                           kernel_config_variant: str | None = None,
                           wrong_kernel_release: bool = False,
@@ -1979,8 +2041,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                           reclaim_variant: str | None = None,
                           time_zone_variant: str | None = None,
                           keyboard_default_variant: str | None = None,
+                          safe_mode_variant: str | None = None,
                           oldswitch_variant: str | None = None,
                           appshell_variant: str | None = None,
+                          mediacmd_variant: str | None = None,
                           icons_variant: str | None = None,
                           wallpaper_variant: str | None = None,
                           cas_hal_variant: str | None = None,
@@ -2129,6 +2193,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "SYSTEM/build.prop",
                     "ro.product.cpu.abi=arm64-v8a\n"
                     + abi_properties("system", abilist32)
+                    + ("audio.deep_buffer.media=true\n" if deep_buffer_media == "system" else "")
                     + "".join(
                         f"{name}={value}\n"
                         for name, value in BUILD_VARIANTS[build_variant].items()
@@ -2156,6 +2221,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "ro.config.alarm_vol_default=7\n"
                     "ro.config.system_vol_default=7\n"
                     "ro.config.assistant_vol_default=15\n"
+                    + ("audio.deep_buffer.media=true\n" if deep_buffer_media in (True, "product") else "")
                     + ("persist.sys.usb.config=adb\n" if usb_debugging_default else "")
                     + {
                         "product": "ro.adb.secure=0\n",
@@ -2436,17 +2502,50 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     '<xi:include href="default_volume_tables.xml"/>'
                     "</audioPolicyConfiguration>",
                 )
-                archive.writestr(
-                    "VENDOR/etc/primary_audio_policy_configuration.xml",
+                # The two outputs of the primary policy: the primary output and the deep buffer
+                # that only a track asking for it reaches (variants drop, mislabel or add one).
+                output_profile = (
+                    '<profile name="" format="AUDIO_FORMAT_PCM_16_BIT" samplingRates="48000" '
+                    'channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>'
+                )
+                deep_flags = (
+                    "AUDIO_OUTPUT_FLAG_PRIMARY"
+                    if audio_output_variant == "deep-buffer-primary-flags"
+                    else "AUDIO_OUTPUT_FLAG_DEEP_BUFFER"
+                )
+                deep_buffer_port = (
+                    ""
+                    if audio_output_variant == "no-deep-buffer"
+                    else f'<mixPort name="deep_buffer" role="source" flags="{deep_flags}">'
+                    f"{output_profile}</mixPort>"
+                )
+                third_output_port = (
+                    f'<mixPort name="fast output" role="source" flags="AUDIO_OUTPUT_FLAG_FAST">'
+                    f"{output_profile}</mixPort>"
+                    if audio_output_variant == "third-output"
+                    else ""
+                )
+                # The route reader splits the sources on commas and looks each name up: the order
+                # is no part of the route, a repeated or a space-led name is.
+                speaker_sources = {
+                    "no-deep-buffer": "primary output",
+                    "deep-buffer-not-routed": "primary output",
+                    "speaker-sources-reversed": "deep_buffer,primary output",
+                    "speaker-sources-repeated": "primary output,deep_buffer,deep_buffer",
+                    "speaker-sources-spaced": "primary output, deep_buffer",
+                }.get(audio_output_variant, "primary output,deep_buffer")
+                primary_policy = (
                     '<module name="primary" halVersion="3.0">'
                     '<attachedDevices><item>Speaker</item>'
                     + ("" if missing_mic_policy else "<item>Built-In Mic</item>")
                     + '</attachedDevices>'
                     '<defaultOutputDevice>Speaker</defaultOutputDevice>'
                     '<mixPorts><mixPort name="primary output" role="source" '
-                    'flags="AUDIO_OUTPUT_FLAG_PRIMARY"><profile name="" '
-                    'format="AUDIO_FORMAT_PCM_16_BIT" samplingRates="48000" '
-                    'channelMasks="AUDIO_CHANNEL_OUT_STEREO"/></mixPort>'
+                    'flags="AUDIO_OUTPUT_FLAG_PRIMARY">'
+                    + output_profile
+                    + '</mixPort>'
+                    + deep_buffer_port
+                    + third_output_port
                     + (
                         ""
                         if missing_mic_policy
@@ -2474,15 +2573,30 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     )
                     + '</devicePorts>'
                     '<routes><route type="mix" sink="Speaker" '
-                    'sources="primary output"/>'
+                    f'sources="{speaker_sources}"/>'
                     + (
                         ""
                         if missing_mic_policy
                         else '<route type="mix" sink="primary input" '
                         'sources="Built-In Mic"/>'
                     )
-                    + '</routes></module>',
+                    + '</routes></module>'
                 )
+                # The verifier reads the file as written and resolves no XInclude: a module
+                # chosen through one (a board's primary-only module, the two-output module left
+                # in an unused fallback) would go unchecked, so the file may hold none.
+                xinclude = 'xmlns:xi="http://www.w3.org/2001/XInclude"'
+                if audio_output_variant == "xinclude-fallback":
+                    primary_policy = (
+                        f'<xi:include {xinclude} href="board_primary_only.xml">'
+                        f"<xi:fallback>{primary_policy}</xi:fallback></xi:include>"
+                    )
+                elif audio_output_variant == "xinclude-selected":
+                    primary_policy = (
+                        f'<module name="primary" halVersion="3.0" {xinclude}>'
+                        '<xi:include href="two_output_module.xml"/></module>'
+                    )
+                archive.writestr("VENDOR/etc/primary_audio_policy_configuration.xml", primary_policy)
                 archive.writestr(
                     "VENDOR/etc/audio_policy_volumes.xml",
                     "<volumes/>\n",
@@ -2688,6 +2802,33 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         keyboard_rc = keyboard_rc.replace(old, new)
                 if keyboard_default_variant != "missing-rc":
                     archive.writestr("SYSTEM_EXT/etc/init/kernarium_keyboard_default.rc", keyboard_rc)
+                # The init file that turns the host's safe-mode argument into Android's safe mode: the
+                # tracked one, and the ways it can go wrong.
+                safe_mode_rc = (
+                    verifier.parents[1] / "overlay/tools/kernarium_safe_mode.rc"
+                ).read_text()
+                for variant, (old, new) in {
+                    "no-condition": ("on early-init && property:ro.boot.kernarium.safe_mode=1",
+                                     "on early-init"),
+                    "other-event": ("on early-init &&", "on boot &&"),
+                    "other-argument": ("property:ro.boot.kernarium.safe_mode=1",
+                                       "property:ro.boot.kernarium.other=1"),
+                    "no-command": ("    setprop ro.sys.safemode 1\n", ""),
+                    "other-value": ("setprop ro.sys.safemode 1", "setprop ro.sys.safemode 0"),
+                    "persistent": ("setprop ro.sys.safemode 1", "setprop persist.sys.safemode 1"),
+                    "second-command": ("    setprop ro.sys.safemode 1\n",
+                                       "    setprop ro.sys.safemode 1\n    setprop persist.sys.safemode 1\n"),
+                    "service": ("    setprop ro.sys.safemode 1\n",
+                                "    setprop ro.sys.safemode 1\nservice other /system/bin/true\n    oneshot\n"),
+                    "import": ("on early-init", "import /system_ext/etc/init/other.rc\non early-init"),
+                    "quoted": ("setprop ro.sys.safemode 1", '"setprop" ro.sys.safemode 1'),
+                }.items():
+                    if safe_mode_variant == variant:
+                        if old not in safe_mode_rc:
+                            fail(f"the safe mode init file lacks '{old}' for the {variant} variant")
+                        safe_mode_rc = safe_mode_rc.replace(old, new)
+                if safe_mode_variant != "missing-rc":
+                    archive.writestr("SYSTEM_EXT/etc/init/kernarium_safe_mode.rc", safe_mode_rc)
                 # The shell command of Old app compatibility: the tracked wrapper script, and a jar whose
                 # code holds the command's class (a build may strip the code into the odex instead).
                 oldapp_wrapper = (
@@ -2754,6 +2895,53 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     archive.writestr("SYSTEM_EXT/framework/kernarium_apps.jar", b"not a jar")
                 elif appshell_variant != "missing-jar":
                     archive.writestr("SYSTEM_EXT/framework/kernarium_apps.jar", apps_jar.getvalue())
+                # The media reader of the Lock Screen's Now Playing: the tracked wrapper script, and a jar whose
+                # code holds the command's class.
+                media_wrapper = (verifier.parents[1] / "overlay/media_bridge/kernarium_media").read_text()
+                for variant, (old_text, new_text) in {
+                    "wrapper-no-classpath": ("export CLASSPATH=$base/framework/kernarium_media.jar\n", ""),
+                    "wrapper-wrong-jar": ("framework/kernarium_media.jar", "framework/other.jar"),
+                    "wrapper-wrong-class": ("com.kernarium.media.Main", "com.kernarium.media.Other"),
+                    "wrapper-no-exec": ("exec app_process", "app_process"),
+                    "wrapper-system-base": ("base=/system_ext", "base=/system"),
+                }.items():
+                    if mediacmd_variant == variant:
+                        if old_text not in media_wrapper:
+                            fail(f"the media reader's wrapper lacks '{old_text}' for the {variant} variant")
+                        media_wrapper = media_wrapper.replace(old_text, new_text)
+                if mediacmd_variant != "missing-wrapper":
+                    # The file as the build stages it: mode 644 in the tree, whatever the image will install (the
+                    # partition's filesystem config below says that).
+                    media_info = zipfile.ZipInfo("SYSTEM_EXT/bin/kernarium_media")
+                    media_info.external_attr = 0o100644 << 16
+                    archive.writestr(media_info, media_wrapper)
+                # The partition's filesystem config, in the shape the build writes: the installed command is root's, in the
+                # shell's group, mode 755, like the other commands of system_ext; the jar is 644. A "config-MODE" variant
+                # gives the command that mode, and "config-no-line" none.
+                media_config_mode = "755"
+                if mediacmd_variant is not None and mediacmd_variant.startswith("config-"):
+                    media_config_mode = mediacmd_variant[len("config-"):]
+                archive.writestr(
+                    "META/system_ext_filesystem_config.txt",
+                    "system_ext/bin/kernarium_sms_wake.sh 0 2000 755 capabilities=0x0\n"
+                    + ("" if media_config_mode == "no-line"
+                       else f"system_ext/bin/kernarium_media 0 2000 {media_config_mode} capabilities=0x0\n")
+                    + "system_ext/framework/kernarium_media.jar 0 0 644 capabilities=0x0\n",
+                )
+                media_jar = io.BytesIO()
+                with zipfile.ZipFile(media_jar, "w") as jar:
+                    jar.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
+                    if mediacmd_variant != "jar-stripped":
+                        jar.writestr(
+                            "classes.dex",
+                            b"dex\n035\0"
+                            + (b"Lcom/kernarium/media/Other;" if mediacmd_variant == "jar-without-class"
+                               else b"Lcom/kernarium/media/Main;"),
+                        )
+                if mediacmd_variant == "jar-not-zip":
+                    archive.writestr("SYSTEM_EXT/framework/kernarium_media.jar", b"not a jar")
+                elif mediacmd_variant != "missing-jar":
+                    archive.writestr("SYSTEM_EXT/framework/kernarium_media.jar", media_jar.getvalue())
                 # The device configuration of the host's keyboard and mouse: the tracked files.
                 for name, destination in input_device_files.items():
                     archive.writestr(destination, (verifier.parents[1] / "overlay/input" / name).read_text())
@@ -3448,6 +3636,14 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                             archive.writestr(f"{artifact}.vdex", b"vdex")
                 for apk in plain_apks:
                     archive.writestr(apk, application_payload(apk))
+                # The display edges helper's allowlist is the tracked file.
+                archive.writestr(
+                    EDGES_ALLOWLIST_ENTRY,
+                    (verifier.parents[1] / "overlay/edges/privapp-permissions-android.kernarium.edges.xml").read_bytes())
+                # And its exemption from battery saver.
+                archive.writestr(
+                    EDGES_POWER_SAVE_ENTRY,
+                    (verifier.parents[1] / "overlay/edges/power-save-android.kernarium.edges.xml").read_bytes())
                 # The text message service: the holder, the init script, the waker's script and the application.
                 for entry, payload in sms_service_fixture(verifier, sms_service_variant).items():
                     if payload is not None:
@@ -3852,6 +4048,15 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 archive.writestr("VENDOR/bin/hw/android.hardware.thermal-service.andarium", synthetic_aarch64_elf())
                 archive.writestr(thermal_rc_path, good_thermal_rc)
                 archive.writestr(thermal_fragment_path, good_thermal_manifest)
+                archive.writestr("VENDOR/bin/hw/android.hardware.bluetooth-service.andarium", synthetic_aarch64_elf())
+                archive.writestr(bluetooth_rc_path, good_bluetooth_rc)
+                archive.writestr(bluetooth_fragment_path, good_bluetooth_manifest)
+                archive.writestr(bluetooth_stack_rc_path, good_bluetooth_stack_rc)
+                archive.writestr(bluetooth_feature_path,
+                                 '<permissions><feature name="android.hardware.bluetooth"/></permissions>')
+                archive.writestr(bluetooth_le_feature_path,
+                                 '<permissions><feature name="android.hardware.bluetooth_le"/></permissions>')
+                archive.writestr(bluetooth_settings_path, good_bluetooth_settings)
                 archive.writestr(display_config_path, good_display_config)
                 archive.writestr(gamepad_binary_path, synthetic_aarch64_elf())
                 archive.writestr(gamepad_rc_path, good_gamepad_rc)
@@ -3907,11 +4112,6 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "<permissions>"
                     + "".join(f'<feature name="{name}"/>' for name in advertised_features)
                     + "</permissions>",
-                )
-                archive.writestr(
-                    "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml",
-                    '<permissions><unavailable-feature '
-                    'name="android.hardware.bluetooth"/></permissions>',
                 )
                 archive.writestr(
                     "RECOVERY/RAMDISK/system/bin/recovery", b"recovery"
@@ -4038,6 +4238,11 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                             "ro.vendor.hwc.drm.present_fence_not_reliable=true\n",
                         "no-incremental": "",
                         "incremental-off": "ro.incremental.enable=0\n",
+                        "bluetooth-boot": "ro.incremental.enable=1\nro.boot.kernarium.bluetooth=1\n",
+                        "bluetooth-profile-extra": "ro.incremental.enable=1\nbluetooth.profile.sap.server.enabled=true\n",
+                        "bluetooth-profile-extra-on-as-1": "ro.incremental.enable=1\nbluetooth.profile.sap.server.enabled=1\n",
+                        "bluetooth-profile-extra-off": "ro.incremental.enable=1\nbluetooth.profile.sap.server.enabled=false\n",
+                        "bluetooth-profile-gated-on": "ro.incremental.enable=1\nbluetooth.profile.a2dp.source.enabled=true\n",
                     }.get(vendor_property_variant, "ro.incremental.enable=1\n")
                     # The primary audio HAL's ALSA ring: four periods of one HAL buffer each.
                     + {
@@ -4157,6 +4362,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                                else b"ro.boot.kernarium.compass\x00")
                             + (b"" if services_jar_variant == "no-compass-directory-marker"
                                else b"kernarium_compass\x00")
+                            + (b"" if services_jar_variant == "no-bluetooth-marker"
+                               else b"ro.boot.kernarium.bluetooth\x00")
+                            + (b"" if services_jar_variant == "no-bluetooth-directory-marker"
+                               else b"kernarium_bluetooth\x00")
                             + (b"" if services_jar_variant == "no-sensor-reminder-marker"
                                else b"kernarium: no reminder for a camera that the hardware toggle blocks (\x00")
                         )
@@ -4306,6 +4515,19 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         good = root / "good.zip"
         write_fixture(good)
         run_tool(verifier, "--target-files", good, *kernel_options, check=True)
+        # The Bluetooth files the overlay really installs, with their comments and layout, are what the
+        # verifier accepts: the texts above are minimal, and the cases below change them.
+        overlay_root = verifier.parents[1] / "overlay"
+        real_bluetooth = root / "real-bluetooth.zip"
+        write_fixture(real_bluetooth, entries={
+            bluetooth_rc_path: (overlay_root / "bluetooth/android.hardware.bluetooth-service.andarium.rc").read_bytes(),
+            bluetooth_fragment_path: (overlay_root / "bluetooth/android.hardware.bluetooth-service.andarium.xml").read_bytes(),
+            bluetooth_stack_rc_path: (overlay_root / "tools/kernarium_bluetooth.rc").read_bytes(),
+            bluetooth_settings_path: (overlay_root / "bluetooth/kernarium_bluetooth_settings.xml").read_bytes(),
+            "META/vendor_filesystem_config.txt":
+                (filesystem_filler + f"vendor/bin/hw/{bluetooth_hal_name} 0 2000 755 capabilities=0x0\n").encode(),
+        })
+        run_tool(verifier, "--target-files", real_bluetooth, *kernel_options, check=True)
         # A recent aapt2 writes a resource that holds one value as a compact entry.
         compact_good = root / "compact-good.zip"
         write_fixture(compact_good, flip_variant="compact", camera_variant="compact",
@@ -4617,6 +4839,18 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("missing-midi-feature", {"missing_midi_feature": True}),
             ("missing-mic-policy", {"missing_mic_policy": True}),
             ("extra-input-device", {"extra_input_device": True}),
+            ("no-deep-buffer-output", {"audio_output_variant": "no-deep-buffer"}),
+            ("deep-buffer-primary-flags", {"audio_output_variant": "deep-buffer-primary-flags"}),
+            ("third-audio-output", {"audio_output_variant": "third-output"}),
+            ("deep-buffer-not-routed", {"audio_output_variant": "deep-buffer-not-routed"}),
+            ("deep-buffer-media-property", {"deep_buffer_media": True}),
+            ("deep-buffer-media-system-property", {"deep_buffer_media": "system"}),
+            ("deep-buffer-media-prop-default", {"entries": {
+                "SYSTEM/etc/prop.default": b"ro.secure=1\naudio.deep_buffer.media=true\n"}}),
+            ("audio-policy-xinclude-fallback", {"audio_output_variant": "xinclude-fallback"}),
+            ("audio-policy-xinclude-selected", {"audio_output_variant": "xinclude-selected"}),
+            ("speaker-sources-repeated", {"audio_output_variant": "speaker-sources-repeated"}),
+            ("speaker-sources-spaced", {"audio_output_variant": "speaker-sources-spaced"}),
             ("kernel-config", {"wrong_kernel_config": True}),
             ("kernel-no-macvlan", {"kernel_config_variant": "missing:CONFIG_MACVLAN"}),
             ("kernel-no-cfg80211", {"kernel_config_variant": "unset:CONFIG_CFG80211"}),
@@ -4949,6 +5183,17 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("reclaim-missing-call", {"reclaim_variant": "missing-call"}),
             ("reclaim-missing-fd", {"reclaim_variant": "missing-fd"}),
             ("reclaim-missing-fifo", {"reclaim_variant": "missing-fifo"}),
+            ("missing-safe-mode-rc", {"safe_mode_variant": "missing-rc"}),
+            ("safe-mode-without-the-argument-condition", {"safe_mode_variant": "no-condition"}),
+            ("safe-mode-at-another-event", {"safe_mode_variant": "other-event"}),
+            ("safe-mode-for-another-argument", {"safe_mode_variant": "other-argument"}),
+            ("safe-mode-without-the-command", {"safe_mode_variant": "no-command"}),
+            ("safe-mode-sets-another-value", {"safe_mode_variant": "other-value"}),
+            ("safe-mode-sets-the-persistent-property", {"safe_mode_variant": "persistent"}),
+            ("safe-mode-runs-a-second-command", {"safe_mode_variant": "second-command"}),
+            ("safe-mode-declares-a-service", {"safe_mode_variant": "service"}),
+            ("safe-mode-imports-another-file", {"safe_mode_variant": "import"}),
+            ("safe-mode-quotes-the-command", {"safe_mode_variant": "quoted"}),
             ("missing-time-zone-script", {"time_zone_variant": "missing-script"}),
             ("missing-time-zone-rc", {"time_zone_variant": "missing-rc"}),
             ("time-zone-missing-service", {"time_zone_variant": "missing-service"}),
@@ -6059,6 +6304,30 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "does not allow system_server kernarium_reclaim_boot_apps fd use"),
             ("reclaim-missing-fifo-cause", {"reclaim_variant": "missing-fifo"},
              "does not allow system_server kernarium_reclaim_boot_apps fifo_file write"),
+            ("missing-safe-mode-rc-cause", {"safe_mode_variant": "missing-rc"},
+             "required entries are missing: .*SYSTEM_EXT/etc/init/kernarium_safe_mode.rc"),
+            ("safe-mode-without-the-condition-cause", {"safe_mode_variant": "no-condition"},
+             "is not the one action 'on early-init && property:ro.boot.kernarium.safe_mode=1'"),
+            ("safe-mode-without-the-command-cause", {"safe_mode_variant": "no-command"},
+             "with the one command 'setprop ro.sys.safemode 1'"),
+            ("safe-mode-second-command-cause", {"safe_mode_variant": "second-command"},
+             "is not the one action"),
+            ("safe-mode-service-cause", {"safe_mode_variant": "service"}, "is not the one action"),
+            # Nothing else sets the property: an image that set it always would be in safe mode at every boot.
+            ("image-sets-the-safe-mode-property", {"entries": {
+                "SYSTEM_EXT/etc/build.prop": b"ro.sys.safemode=1\n"}},
+             "SYSTEM_EXT/etc/build.prop sets ro.sys.safemode=1: only the host's one-shot safe-mode argument"),
+            ("image-sets-the-safe-mode-property-false", {"entries": {
+                "VENDOR/build.prop": b"ro.sys.safemode=0\n"}},
+             "VENDOR/build.prop sets ro.sys.safemode=0"),
+            ("init-sets-the-safe-mode-property", {"entries": {
+                "SYSTEM/etc/init/early-safe-mode.rc":
+                    b"on early-init\n    setprop ro.sys.safemode 1\n"}},
+             "early-safe-mode.rc sets ro.sys.safemode: only SYSTEM_EXT/etc/init/kernarium_safe_mode.rc does"),
+            ("vendor-init-sets-the-safe-mode-property", {"entries": {
+                "VENDOR/etc/init/safe.rc":
+                    b'on early-init\n    "setprop" ro.sys.safemode 1\n'}},
+             "safe.rc sets ro.sys.safemode"),
             ("missing-time-zone-script-cause", {"time_zone_variant": "missing-script"},
              "required entries are missing: .*SYSTEM_EXT/bin/kernarium_time_zone.sh"),
             ("missing-time-zone-rc-cause", {"time_zone_variant": "missing-rc"},
@@ -6217,6 +6486,29 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "ordinary mixer input"),
             ("extra-input-device-cause", {"extra_input_device": True},
              "only its speaker and built-in microphone"),
+            ("no-deep-buffer-output-cause", {"audio_output_variant": "no-deep-buffer"},
+             "exactly the two outputs"),
+            ("deep-buffer-primary-flags-cause",
+             {"audio_output_variant": "deep-buffer-primary-flags"}, "exactly the two outputs"),
+            ("third-audio-output-cause", {"audio_output_variant": "third-output"},
+             "exactly the two outputs"),
+            ("deep-buffer-not-routed-cause", {"audio_output_variant": "deep-buffer-not-routed"},
+             "do not connect the primary and deep-buffer mixers"),
+            ("deep-buffer-media-property-cause", {"deep_buffer_media": True},
+             "audio.deep_buffer.media is set in PRODUCT/etc/build.prop"),
+            ("deep-buffer-media-system-property-cause", {"deep_buffer_media": "system"},
+             "audio.deep_buffer.media is set in SYSTEM/build.prop"),
+            ("deep-buffer-media-prop-default-cause", {"entries": {
+                "SYSTEM/etc/prop.default": b"ro.secure=1\naudio.deep_buffer.media=true\n"}},
+             "audio.deep_buffer.media is set in SYSTEM/etc/prop.default"),
+            ("audio-policy-xinclude-fallback-cause", {"audio_output_variant": "xinclude-fallback"},
+             "contains an XInclude"),
+            ("audio-policy-xinclude-selected-cause", {"audio_output_variant": "xinclude-selected"},
+             "contains an XInclude"),
+            ("speaker-sources-repeated-cause", {"audio_output_variant": "speaker-sources-repeated"},
+             "do not connect the primary and deep-buffer mixers"),
+            ("speaker-sources-spaced-cause", {"audio_output_variant": "speaker-sources-spaced"},
+             "do not connect the primary and deep-buffer mixers"),
             ("no-64-bit-compiler-cause", {"dex2oat64": False}, "dalvik.vm.dex2oat64.enabled"),
             ("missing-32-bit-runtime-cause",
              {"entries": {"SYSTEM/bin/app_process32": None}}, "required entries are missing"),
@@ -6573,6 +6865,325 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("thermal-label", {"entries": {"VENDOR/etc/selinux/vendor_file_contexts":
                 good_video_contexts.replace("hal_thermal_default_exec", "vendor_file").encode()}},
              "hal_thermal_default_exec label"),
+            ("missing-bluetooth-service", {"entries": {
+                "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium": None}},
+             "required entries are missing"),
+            ("missing-bluetooth-rc", {"entries": {bluetooth_rc_path: None}}, "required entries are missing"),
+            ("missing-bluetooth-fragment", {"entries": {bluetooth_fragment_path: None}},
+             "required entries are missing"),
+            ("missing-bluetooth-stack-rc", {"entries": {bluetooth_stack_rc_path: None}},
+             "required entries are missing"),
+            ("missing-bluetooth-feature", {"entries": {bluetooth_feature_path: None}},
+             "required entries are missing"),
+            ("missing-bluetooth-le-feature", {"entries": {bluetooth_le_feature_path: None}},
+             "required entries are missing"),
+            ("missing-bluetooth-settings", {"entries": {bluetooth_settings_path: None}},
+             "required entries are missing"),
+            # The Settings pages that need Bluetooth are enabled for a host that offers it by exactly one
+            # override of the Settings package that lists exactly those pages.
+            ("bluetooth-settings-without-the-shortcut-alias", {"entries": {
+                bluetooth_settings_path: bluetooth_settings_xml(bluetooth_settings_classes[:-1])}},
+             "enables exactly"),
+            ("bluetooth-settings-with-the-pairing-page", {"entries": {
+                bluetooth_settings_path: bluetooth_settings_xml(
+                    bluetooth_settings_classes + ("com.android.settings.Settings$BlueToothPairingActivity",))}},
+             "enables exactly"),
+            ("bluetooth-settings-that-disables-a-page", {"entries": {
+                bluetooth_settings_path: bluetooth_settings_xml(enabled="false")}},
+             "enables exactly"),
+            ("bluetooth-settings-for-another-package", {"entries": {
+                bluetooth_settings_path: bluetooth_settings_xml(package="com.example.settings")}},
+             "enables exactly"),
+            ("bluetooth-settings-twice", {"entries": {
+                bluetooth_settings_path: good_bluetooth_settings.replace(
+                    b"</permissions>",
+                    b'<component-override package="com.android.settings"/></permissions>')}},
+             "enables exactly"),
+            ("bluetooth-settings-that-does-not-parse", {"entries": {
+                bluetooth_settings_path: good_bluetooth_settings[:-20]}},
+             "cannot parse"),
+            ("bluetooth-settings-override-in-a-permission-file", {"entries": {
+                "VENDOR/etc/permissions/other_settings.xml": bluetooth_settings_xml()}},
+             "overrides a Settings page that needs Bluetooth"),
+            ("bluetooth-settings-override-in-a-sysconfig-file", {"entries": {
+                "SYSTEM_EXT/etc/sysconfig/other_settings.xml": bluetooth_settings_xml(enabled="false")}},
+             "overrides a Settings page that needs Bluetooth"),
+            ("bluetooth-settings-override-in-a-broken-sysconfig-file", {"entries": {
+                "PRODUCT/etc/sysconfig/other_settings.xml": bluetooth_settings_xml()[:-12]}},
+             "overrides a Settings page that needs Bluetooth"),
+            # One of the seven pages among others, whatever the order of the attributes, and in an APEX's bytes.
+            ("bluetooth-settings-page-among-other-overrides", {"entries": {
+                "VENDOR/etc/permissions/other_settings.xml": bluetooth_settings_xml(
+                    ("com.android.settings.Settings$WifiSettingsActivity",
+                     "com.android.settings.Settings$BluetoothDashboardActivity"), enabled="false")}},
+             "overrides a Settings page that needs Bluetooth"),
+            # SystemConfig expands a class name that starts with a dot against the package, so a relative spelling is the page too.
+            ("bluetooth-settings-page-by-a-relative-class-name", {"entries": {
+                "VENDOR/etc/permissions/other_settings.xml": bluetooth_settings_xml(
+                    (".Settings$ConnectedDeviceDashboardActivity",))}},
+             "overrides a Settings page that needs Bluetooth"),
+            ("bluetooth-settings-page-by-a-relative-class-name-disabled", {"entries": {
+                "SYSTEM_EXT/etc/sysconfig/other_settings.xml": bluetooth_settings_xml(
+                    (".bluetooth.BluetoothSettings",), enabled="false")}},
+             "overrides a Settings page that needs Bluetooth"),
+            ("bluetooth-settings-page-by-a-relative-class-name-in-a-broken-file", {"entries": {
+                "PRODUCT/etc/sysconfig/other_settings.xml": bluetooth_settings_xml(
+                    (".Settings$BluetoothDashboardActivity",))[:-12]}},
+             "overrides a Settings page that needs Bluetooth"),
+            ("bluetooth-settings-page-in-an-apex", {"entries": {
+                "SYSTEM/apex/com.android.bt.apex": synthetic_apex(
+                    content=b'<permissions><component-override package="com.android.settings">'
+                            b'<component enabled="false" class="com.android.settings.Settings$BluetoothDashboardActivity"/>')}},
+             "overrides a Settings page that needs Bluetooth"),
+            # The inherited product's unavailable-feature file would cancel the features of the directory.
+            ("bluetooth-excluded-hardware-file", {"entries": {
+                "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml": b'<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>'}},
+             "nonstatic image or metadata is forbidden"),
+            ("bluetooth-unavailable-feature-elsewhere", {"entries": {
+                "VENDOR/etc/permissions/other_hardware.xml": b'<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>'}},
+             "takes the Bluetooth feature android.hardware.bluetooth away"),
+            ("bluetooth-feature-in-another-permission-file", {"entries": {
+                "VENDOR/etc/permissions/other_hardware.xml":
+                    b'<permissions><feature name="android.hardware.bluetooth_le"/></permissions>'}},
+             "declared outside VENDOR/etc/permissions/kernarium_bluetooth"),
+            ("bluetooth-feature-file-in-its_old_place", {"entries": {
+                "VENDOR/etc/permissions/android.hardware.bluetooth_le.xml":
+                    b'<permissions><feature name="android.hardware.bluetooth_le"/></permissions>'}},
+             "absent hardware feature declaration is forbidden"),
+            ("bluetooth-feature-in-a-sysconfig-file", {"entries": {
+                "VENDOR/etc/sysconfig/bluetooth.xml":
+                    b'<config><feature name="android.hardware.bluetooth"/></config>'}},
+             "declared or taken away in the sysconfig file"),
+            ("bluetooth-unavailable-feature-in-a-sysconfig-file", {"entries": {
+                "SYSTEM/etc/sysconfig/bluetooth.xml":
+                    b'<config><unavailable-feature name="android.hardware.bluetooth_le"/></config>'}},
+             "declared or taken away in the sysconfig file"),
+            ("bluetooth-directory-with-another-file", {"entries": {
+                "VENDOR/etc/permissions/kernarium_bluetooth/other.xml": b"<permissions/>"}},
+             "and the Settings component override alone"),
+            ("bluetooth-feature-file-without-its-feature", {"entries": {
+                bluetooth_feature_path: b"<permissions/>"}},
+             "is not one <feature"),
+            ("bluetooth-feature-file-with-a-version", {"entries": {
+                bluetooth_le_feature_path:
+                    b'<permissions><feature name="android.hardware.bluetooth_le" version="1"/></permissions>'}},
+             "is not one <feature"),
+            ("bluetooth-feature-file-with-another-element", {"entries": {
+                bluetooth_feature_path:
+                    b'<permissions><feature name="android.hardware.bluetooth"/>'
+                    b'<allow-in-power-save package="com.example"/></permissions>'}},
+             "is not one <feature"),
+            ("bluetooth-feature-file-with-the-wrong-root", {"entries": {
+                bluetooth_le_feature_path:
+                    b'<config><feature name="android.hardware.bluetooth_le"/></config>'}},
+             "is not one <feature"),
+            ("bluetooth-feature-file-with-the-wrong-feature", {"entries": {
+                bluetooth_feature_path:
+                    b'<permissions><feature name="android.hardware.bluetooth_le"/></permissions>'}},
+             "declared outside VENDOR/etc/permissions/kernarium_bluetooth"),
+            ("bluetooth-feature-file-that-takes-it-away", {"entries": {
+                bluetooth_feature_path: b'<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>'}},
+             "takes the Bluetooth feature android.hardware.bluetooth away"),
+            ("bluetooth-in-the-vendor-manifest", {"entries": {
+                "VENDOR/etc/vintf/manifest.xml": good_bluetooth_manifest.encode()}},
+             "declares android.hardware.bluetooth: only"),
+            ("bluetooth-audio-in-a-fragment", {"entries": {
+                "VENDOR/etc/vintf/manifest/android.hardware.bluetooth.audio.xml": good_bluetooth_manifest.replace(
+                    "android.hardware.bluetooth<", "android.hardware.bluetooth.audio<").encode()}},
+             "declares android.hardware.bluetooth.audio: only"),
+            ("bluetooth-in-the-plain-odm-manifest", {"entries": {
+                "ODM/etc/vintf/manifest.xml": good_bluetooth_manifest.encode()}},
+             "declares android.hardware.bluetooth: only"),
+            ("cuttlefish-bluetooth-apex", {"entries": {
+                "VENDOR/apex/com.google.cf.bt.apex": b"apex"}},
+             "nonstatic image or metadata is forbidden"),
+            ("bluetooth-fragment-version-2", {"entries": {
+                bluetooth_fragment_path: good_bluetooth_manifest.replace(
+                    "<name>android.hardware.bluetooth</name>",
+                    "<name>android.hardware.bluetooth</name><version>2</version>").encode()}},
+             "must declare exactly the AIDL IBluetoothHci/default at version 1"),
+            ("bluetooth-fragment-with-a-second-hal", {"entries": {
+                bluetooth_fragment_path: good_bluetooth_manifest.replace(
+                    "</manifest>", '<hal format="aidl"><name>android.hardware.light</name>'
+                    "<version>2</version><fqname>ILights/default</fqname></hal></manifest>").encode()}},
+             "must declare exactly the AIDL IBluetoothHci/default at version 1"),
+            ("bluetooth-fragment-other-instance", {"entries": {
+                bluetooth_fragment_path: good_bluetooth_manifest.replace(
+                    "IBluetoothHci/default", "IBluetoothHci/other").encode()}},
+             "must declare exactly the AIDL IBluetoothHci/default at version 1"),
+            ("bluetooth-service-not-disabled", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("    disabled\n", "").encode()}},
+             "must carry 'disabled'"),
+            ("bluetooth-service-oneshot", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("    disabled\n", "    disabled\n    oneshot\n").encode()}},
+             "neither oneshot nor critical"),
+            ("bluetooth-service-critical", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("    disabled\n", "    disabled\n    critical\n").encode()}},
+             "neither oneshot nor critical"),
+            ("bluetooth-service-without-trigger", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.split("\non boot")[0].encode()}},
+             "has no trigger but"),
+            ("bluetooth-service-on-the-wrong-property", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace(
+                    "ro.boot.kernarium.bluetooth=1", "ro.boot.kernarium.bluetooth=0").encode()}},
+             "has no trigger but"),
+            ("bluetooth-service-with-a-second-trigger", {"entries": {
+                bluetooth_rc_path: (good_bluetooth_rc + "\non boot\n    start vendor.bluetooth-andarium\n").encode()}},
+             "has no trigger but"),
+            ("bluetooth-service-triggered-without-enable", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("    enable vendor.bluetooth-andarium\n", "").encode()}},
+             "must enable and start"),
+            ("bluetooth-service-with-another-command", {"entries": {
+                bluetooth_rc_path: (good_bluetooth_rc + "    setprop bluetooth.profile.gatt.enabled true\n").encode()}},
+             "must enable and start"),
+            ("bluetooth-service-without-interface", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace(
+                    "    interface aidl android.hardware.bluetooth.IBluetoothHci/default\n", "").encode()}},
+             "must carry 'interface aidl"),
+            ("bluetooth-service-wrong-user", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("user bluetooth", "user root").encode()}},
+             "must carry 'user bluetooth'"),
+            ("bluetooth-service-wrong-group", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("group bluetooth", "group root").encode()}},
+             "must carry 'group bluetooth'"),
+            ("bluetooth-service-wrong-binary", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace(
+                    "android.hardware.bluetooth-service.andarium",
+                    "android.hardware.bluetooth-service.default").encode()}},
+             "must define one service that runs the Andarium Bluetooth HAL"),
+            ("bluetooth-label", {"entries": {"VENDOR/etc/selinux/vendor_file_contexts":
+                good_video_contexts.replace("hal_bluetooth_default_exec", "vendor_file").encode()}},
+             "hal_bluetooth_default_exec label"),
+            ("bluetooth-stack-rc-on-the-wrong-trigger", {"entries": {
+                bluetooth_stack_rc_path: good_bluetooth_stack_rc.replace("early-init", "boot").encode()}},
+             "must be one 'on early-init && property:ro.boot.kernarium.bluetooth=1' action"),
+            ("bluetooth-stack-rc-without-trigger", {"entries": {
+                bluetooth_stack_rc_path: good_bluetooth_stack_rc.split("\n", 1)[1].encode()}},
+             "must be one 'on early-init && property:ro.boot.kernarium.bluetooth=1' action"),
+            ("bluetooth-stack-rc-leaves-a-profile-on", {"entries": {
+                bluetooth_stack_rc_path: good_bluetooth_stack_rc.replace(
+                    "bluetooth.profile.a2dp.source.enabled false", "bluetooth.profile.a2dp.source.enabled true"
+                ).encode()}},
+             "must set exactly GATT on, every other profile off"),
+            ("bluetooth-stack-rc-forgets-a-profile", {"entries": {
+                bluetooth_stack_rc_path: good_bluetooth_stack_rc.replace(
+                    "    setprop bluetooth.profile.hid.host.enabled false\n", "").encode()}},
+             "must set exactly GATT on, every other profile off"),
+            ("bluetooth-stack-rc-turns-gatt-off", {"entries": {
+                bluetooth_stack_rc_path: good_bluetooth_stack_rc.replace(
+                    "bluetooth.profile.gatt.enabled true", "bluetooth.profile.gatt.enabled false").encode()}},
+             "must set exactly GATT on, every other profile off"),
+            ("bluetooth-stack-rc-keeps-vendor-commands", {"entries": {
+                bluetooth_stack_rc_path: good_bluetooth_stack_rc.replace(
+                    "bluetooth.ble.vnd.included false", "bluetooth.ble.vnd.included true").encode()}},
+             "must set exactly GATT on, every other profile off"),
+            ("bluetooth-stack-rc-sets-another-property", {"entries": {
+                bluetooth_stack_rc_path: (good_bluetooth_stack_rc + "    setprop persist.example 1\n").encode()}},
+             "must set exactly GATT on, every other profile off"),
+            ("bluetooth-stack-rc-with-another-command", {"entries": {
+                bluetooth_stack_rc_path: (good_bluetooth_stack_rc + "    start example\n").encode()}},
+             "has a command that is not one setprop"),
+            ("bluetooth-stack-rc-sets-a-property-twice", {"entries": {
+                bluetooth_stack_rc_path: (
+                    good_bluetooth_stack_rc + "    setprop bluetooth.profile.gatt.enabled true\n").encode()}},
+             "has a command that is not one setprop"),
+            ("init-sets-the-bluetooth-property", {"entries": {
+                "SYSTEM/etc/init/early-bluetooth.rc":
+                    b"on early-init\n    setprop ro.boot.kernarium.bluetooth 1\n"}},
+             "early-bluetooth.rc sets ro.boot.kernarium.bluetooth"),
+            # A profile that the inherited image enables and the stack's init script does not turn off would run
+            # for a host that offers Bluetooth: a build.prop may enable only the profiles that script sets.
+            ("bluetooth-extra-profile-in-a-property-file", {"vendor_property_variant": "bluetooth-profile-extra"},
+             "VENDOR/build.prop enables bluetooth.profile.sap.server.enabled"),
+            # init loads prop.default as well: the same property checks read it.
+            ("bluetooth-extra-profile-in-prop-default", {"entries": {
+                "SYSTEM/etc/prop.default": b"ro.secure=1\nbluetooth.profile.sap.server.enabled=true\n"}},
+             "SYSTEM/etc/prop.default enables bluetooth.profile.sap.server.enabled"),
+            ("bluetooth-property-in-prop-default", {"entries": {
+                "VENDOR/etc/prop.default": b"ro.boot.kernarium.bluetooth=1\n"}},
+             "VENDOR/etc/prop.default sets ro.boot.kernarium.bluetooth=1: the launch alone states whether the host offers Bluetooth"),
+            ("bluetooth-extra-profile-enabled-as-1-in-a-property-file",
+             {"vendor_property_variant": "bluetooth-profile-extra-on-as-1"},
+             "VENDOR/build.prop enables bluetooth.profile.sap.server.enabled"),
+            ("bluetooth-property-in-a-property-file", {"vendor_property_variant": "bluetooth-boot"},
+             "VENDOR/build.prop sets ro.boot.kernarium.bluetooth=1: the launch alone states whether the host offers Bluetooth"),
+            # The HAL binary: a program, runnable by its mode in the image's own filesystem configuration.
+            ("bluetooth-hal-empty", {"entries": {bluetooth_hal_path: b""}}, "is empty or not an ELF file"),
+            ("bluetooth-hal-not-an-elf", {"entries": {bluetooth_hal_path: b"#!/bin/sh\n" + bytes(200)}},
+             "is empty or not an ELF file"),
+            ("bluetooth-hal-wrong-machine", {"entries": {
+                bluetooth_hal_path: synthetic_aarch64_elf(edit=("<H", 18, 62))}},
+             "target ELF is not AArch64"),
+            ("bluetooth-hal-mode-0644", {"entries": {
+                "META/vendor_filesystem_config.txt":
+                    (filesystem_filler + f"vendor/bin/hw/{bluetooth_hal_name} 0 2000 644 capabilities=0x0\n").encode()}},
+             "has mode 0644 in the filesystem configuration, not 0755"),
+            ("bluetooth-hal-without-a-record", {"entries": {
+                "META/vendor_filesystem_config.txt": filesystem_filler.encode()}},
+             "has no record of VENDOR/bin/hw/android.hardware.bluetooth-service.andarium"),
+            # No other init file starts, enables or defines the service, or sets the stack's profiles.
+            ("bluetooth-started-by-another-rc", {"entries": {
+                "VENDOR/etc/init/other.rc": b"on boot\n    start vendor.bluetooth-andarium\n"}},
+             "only the Bluetooth HAL's own boot action starts it"),
+            ("bluetooth-enabled-by-another-rc", {"entries": {
+                "VENDOR/etc/init/other.rc": b"on property:sys.boot_completed=1\n    enable vendor.bluetooth-andarium\n"}},
+             "only the Bluetooth HAL's own boot action starts it"),
+            ("bluetooth-started-by-a-ctl-property", {"entries": {
+                "VENDOR/etc/init/other.rc": b"on boot\n    setprop ctl.start vendor.bluetooth-andarium\n"}},
+             "the stack's profiles are set by SYSTEM_EXT/etc/init/kernarium_bluetooth.rc alone"),
+            ("bluetooth-service-redefined-by-another-rc", {"entries": {
+                "VENDOR/etc/init/other.rc": b"service vendor.bluetooth-andarium /vendor/bin/sh\n    user root\n"}},
+             "defines the Bluetooth HAL's service again"),
+            ("bluetooth-binary-run-by-a-second-service", {"entries": {
+                "VENDOR/etc/init/other.rc":
+                    b"service other_bluetooth /vendor/bin/hw/android.hardware.bluetooth-service.andarium\n    user root\n"}},
+             "defines the Bluetooth HAL's service again"),
+            ("bluetooth-profile-set-by-another-rc", {"entries": {
+                "VENDOR/etc/init/other.rc": b"on boot\n    setprop bluetooth.profile.a2dp.source.enabled true\n"}},
+             "the stack's profiles are set by SYSTEM_EXT/etc/init/kernarium_bluetooth.rc alone"),
+            ("bluetooth-vendor-capabilities-set-by-another-rc", {"entries": {
+                "SYSTEM/etc/init/other.rc": b"on boot\n    setprop bluetooth.core.le.vendor_capabilities.enabled true\n"}},
+             "the stack's profiles are set by SYSTEM_EXT/etc/init/kernarium_bluetooth.rc alone"),
+            # The service block has the five options and no others.
+            ("bluetooth-service-with-a-seclabel", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("    disabled\n", "    disabled\n    seclabel u:r:su:s0\n").encode()}},
+             "must have exactly the options"),
+            ("bluetooth-service-with-capabilities", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("    disabled\n", "    disabled\n    capabilities NET_ADMIN\n").encode()}},
+             "must have exactly the options"),
+            ("bluetooth-service-with-a-second-class", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("    disabled\n", "    disabled\n    class main\n").encode()}},
+             "must have exactly the options"),
+            ("bluetooth-service-with-a-repeated-option", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("    disabled\n", "    disabled\n    user bluetooth\n").encode()}},
+             "must have exactly the options"),
+            # SystemConfig applies a feature as it reads it and only logs a later error.
+            ("bluetooth-feature-in-a-truncated-sysconfig-file", {"entries": {
+                "VENDOR/etc/sysconfig/bluetooth.xml":
+                    b'<config><feature name="android.hardware.bluetooth_le"/><feature name="'}},
+             "does not parse"),
+            # An APEX's permission files are read for features too.
+            # The attributes of the declaration come in any order.
+            ("bluetooth-feature-with-the-version-first-in-a-truncated-sysconfig-file", {"entries": {
+                "VENDOR/etc/sysconfig/bluetooth.xml":
+                    b'<config><feature version="1" name="android.hardware.bluetooth_le"/><feature name="'}},
+             "does not parse"),
+            ("bluetooth-feature-with-the-version-first-in-an-apex", {"entries": {
+                "SYSTEM/apex/com.android.bt.apex": synthetic_apex(
+                    content=b'<permissions><feature version="1" name="android.hardware.bluetooth"/></permissions>')}},
+             "declares a Bluetooth feature"),
+            ("bluetooth-feature-in-an-apex", {"entries": {
+                "SYSTEM/apex/com.android.bt.apex": synthetic_apex(
+                    content=b'<permissions><feature name="android.hardware.bluetooth"/></permissions>')}},
+             "declares a Bluetooth feature"),
+            ("bluetooth-unavailable-feature-in-an-apex", {"entries": {
+                "SYSTEM/apex/com.android.bt.apex": synthetic_apex(
+                    content=b"<permissions>\n<unavailable-feature name='android.hardware.bluetooth_le'/>")}},
+             "declares a Bluetooth feature"),
+            ("services-jar-without-the-bluetooth-property", {"services_jar_variant": "no-bluetooth-marker"},
+             "lacks the SystemConfig topic that reads the Bluetooth features for a host that offers Bluetooth"),
+            ("services-jar-without-the-bluetooth-directory", {"services_jar_variant": "no-bluetooth-directory-marker"},
+             "lacks the directory that SystemConfig topic reads"),
             ("display-config-in-the-product-partition", {"entries": {
                 "PRODUCT/etc/displayconfig/default.xml": good_display_config.encode()}},
              "would hide VENDOR/etc/displayconfig/default.xml"),
@@ -7140,6 +7751,52 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "holds code without the class com.kernarium.apps.Main"),
             ("apps-command-jar-stripped", {"appshell_variant": "jar-stripped"},
              "kernarium_apps.jar has no classes.dex and no preoptimized odex and vdex"),
+            ("media-command-missing-wrapper", {"mediacmd_variant": "missing-wrapper"},
+             "required entries are missing: .*SYSTEM_EXT/bin/kernarium_media"),
+            ("media-command-missing-jar", {"mediacmd_variant": "missing-jar"},
+             "required entries are missing: .*SYSTEM_EXT/framework/kernarium_media.jar"),
+            ("media-command-wrapper-no-classpath", {"mediacmd_variant": "wrapper-no-classpath"},
+             "kernarium_media does not contain 'CLASSPATH=.base/framework/kernarium_media.jar'"),
+            ("media-command-wrapper-wrong-jar", {"mediacmd_variant": "wrapper-wrong-jar"},
+             "kernarium_media does not contain 'CLASSPATH=.base/framework/kernarium_media.jar'"),
+            ("media-command-wrapper-wrong-class", {"mediacmd_variant": "wrapper-wrong-class"},
+             "kernarium_media does not contain 'exec app_process .base/bin com.kernarium.media.Main'"),
+            ("media-command-wrapper-no-exec", {"mediacmd_variant": "wrapper-no-exec"},
+             "kernarium_media does not contain 'exec app_process"),
+            ("media-command-wrapper-system-base", {"mediacmd_variant": "wrapper-system-base"},
+             "kernarium_media does not contain 'base=/system_ext'"),
+            ("media-command-config-mode-644", {"mediacmd_variant": "config-644"},
+             "/system_ext/bin/kernarium_media is mode 644 in META/system_ext_filesystem_config.txt: "
+             "the adb shell user could not run it"),
+            ("media-command-config-mode-750", {"mediacmd_variant": "config-750"},
+             "/system_ext/bin/kernarium_media is mode 750 in META/system_ext_filesystem_config.txt: "
+             "the adb shell user could not run it"),
+            ("media-command-config-no-line", {"mediacmd_variant": "config-no-line"},
+             "META/system_ext_filesystem_config.txt has no line for system_ext/bin/kernarium_media"),
+            ("media-command-config-missing", {"entries": {"META/system_ext_filesystem_config.txt": None}},
+             "required entries are missing: .*META/system_ext_filesystem_config.txt"),
+            ("media-command-jar-not-zip", {"mediacmd_variant": "jar-not-zip"},
+             "kernarium_media.jar is not a readable jar"),
+            ("media-command-jar-without-class", {"mediacmd_variant": "jar-without-class"},
+             "holds code without the class com.kernarium.media.Main"),
+            ("media-command-jar-stripped", {"mediacmd_variant": "jar-stripped"},
+             "kernarium_media.jar has no classes.dex and no preoptimized odex and vdex"),
+            ("edges-helper-missing", {"entries": {EDGES_APK_ENTRY: None}},
+             "required entries are missing: .*SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk"),
+            ("edges-allowlist-missing", {"entries": {EDGES_ALLOWLIST_ENTRY: None}},
+             "required entries are missing: .*SYSTEM_EXT/etc/permissions/privapp-permissions-android.kernarium.edges.xml"),
+            ("edges-power-save-missing", {"entries": {EDGES_POWER_SAVE_ENTRY: None}},
+             "required entries are missing: .*SYSTEM_EXT/etc/sysconfig/power-save-android.kernarium.edges.xml"),
+            ("edges-power-save-other-package",
+             {"entries": {EDGES_POWER_SAVE_ENTRY: b'<config><allow-in-power-save package="android.kernarium.other"/></config>'}},
+             "is not one <allow-in-power-save package=\"android.kernarium.edges\"/>"),
+            ("edges-power-save-extra-entry",
+             {"entries": {EDGES_POWER_SAVE_ENTRY: b'<config><allow-in-power-save package="android.kernarium.edges"/>'
+                                                  b'<allow-in-power-save package="com.android.shell"/></config>'}},
+             "is not one <allow-in-power-save package=\"android.kernarium.edges\"/>"),
+            ("edges-power-save-wrong-root",
+             {"entries": {EDGES_POWER_SAVE_ENTRY: b'<ruleset><allow-in-power-save package="android.kernarium.edges"/></ruleset>'}},
+             "has the root element <ruleset>, not <config>"),
             ("icons-app-missing", {"icons_variant": "missing"},
              "required entries are missing: .*SYSTEM_EXT/app/KernariumIcons/KernariumIcons.apk"),
             ("icons-app-privileged-copy", {"icons_variant": "privileged-copy"},
@@ -7688,7 +8345,36 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         # that holds none.
         system_ext_policy_entry = "SYSTEM_EXT/etc/selinux/system_ext_sepolicy.cil"
         for label, options, appended in (
+            # The Bluetooth checks read what a file does, not what its bytes mention: a permission file that holds
+            # an override only in a comment, an override of a Settings page that needs no Bluetooth, the same
+            # class names under another package, an extra profile turned off, a profile that the stack's init
+            # script turns off and a truncated sysconfig file that declares another feature.
+            ("bluetooth-override-only-in-a-comment", {"entries": {
+                "VENDOR/etc/permissions/comment_only.xml":
+                    b'<permissions><!-- <component-override package="com.android.settings">'
+                    b'<component class="com.android.settings.Settings$BluetoothDashboardActivity" enabled="true"/>'
+                    b'</component-override> --></permissions>'}}, b""),
+            ("bluetooth-unrelated-settings-override", {"entries": {
+                "VENDOR/etc/permissions/wifi_settings.xml": bluetooth_settings_xml(
+                    ("com.android.settings.Settings$WifiSettingsActivity",), enabled="false")}}, b""),
+            ("bluetooth-settings-classes-of-another-package", {"entries": {
+                "SYSTEM_EXT/etc/sysconfig/other_package.xml": bluetooth_settings_xml(package="com.example.settings")}},
+             b""),
+            ("relative-class-name-of-another-settings-page", {"entries": {
+                "VENDOR/etc/permissions/wifi_settings.xml": bluetooth_settings_xml(
+                    (".Settings$WifiSettingsActivity",), enabled="false")}}, b""),
+            ("bluetooth-profile-turned-off-in-prop-default", {"entries": {
+                "SYSTEM/etc/prop.default": b"ro.secure=1\nro.debuggable=0\nbluetooth.profile.sap.server.enabled=false\n"}},
+             b""),
+            ("bluetooth-extra-profile-turned-off", {"vendor_property_variant": "bluetooth-profile-extra-off"}, b""),
+            ("bluetooth-gated-profile-in-a-property-file", {"vendor_property_variant": "bluetooth-profile-gated-on"},
+             b""),
+            ("other-feature-with-the-version-first-in-a-truncated-sysconfig-file", {"entries": {
+                "VENDOR/etc/sysconfig/other.xml":
+                    b'<config><feature version="1" name="android.hardware.wifi"/><feature name="'}}, b""),
             ("oldapp-per-domain-reads", {"oldswitch_variant": "per-domain-reads"}, b""),
+            # The order of a route's sources is no part of the route.
+            ("speaker-sources-reversed", {"audio_output_variant": "speaker-sources-reversed"}, b""),
             ("oldapp-preoptimized-code", {"oldswitch_variant": "preopt-code"}, b""),
             # The holder's right to listen on its own handoff socket, spelt with its own name as the target.
             ("sms-handoff-holder-listens-by-its-own-name", {"sms_policy_variant": "handoff-holder-listens-by-its-own-name"}, b""),
@@ -10341,6 +11027,9 @@ def verify_package_assertions(android_root: Path) -> None:
         "android.hardware.sensors-service.multihal",
         "android.hardware.sensors@2.1-impl.andarium",
         "android.hardware.thermal-service.andarium",
+        "android.hardware.bluetooth-service.andarium",
+        "kernarium_bluetooth.rc",
+        "kernarium_bluetooth_settings.xml",
         "kernarium_gamepad",
         "com.android.hardware.cas",
         "libclearkeycasplugin",
@@ -10358,9 +11047,54 @@ def verify_package_assertions(android_root: Path) -> None:
         "kernarium_reclaim_boot_apps_script",
         "kernarium_time_zone_script",
         "kernarium_keyboard_default_script",
+        "kernarium_safe_mode.rc",
     ):
         if package not in present:
             fail(f"build-aosp.sh does not assert that {package} is present")
+
+
+def verify_safe_mode(android_root: Path) -> None:
+    """The host's safe-mode argument becomes Android's safe mode through one platform init file on system_ext,
+    which the product installs and the producer asserts; no other file of the overlay sets the property."""
+    verifier = load_tool(android_root / "tools/verify-target-files.py")
+    tools = android_root / "overlay/tools"
+    rc = tools / "kernarium_safe_mode.rc"
+    text = rc.read_text()
+    if not text.startswith("# SPDX-License-Identifier: Apache-2.0\n"):
+        fail("kernarium_safe_mode.rc must carry the overlay's Apache-2.0 header")
+    code = [
+        " ".join(line.split())
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    if code != verifier.SAFE_MODE_LINES:
+        fail(f"kernarium_safe_mode.rc is not what the verifier requires: {code}")
+    if verifier.SAFE_MODE_RC != "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc":
+        fail("the verifier looks for the safe mode init file elsewhere than system_ext")
+    package = re.search(
+        r'prebuilt_etc \{\n    name: "kernarium_safe_mode.rc",\n    src: "kernarium_safe_mode.rc",\n'
+        r'    sub_dir: "init",\n    system_ext_specific: true,\n\}',
+        (tools / "Android.bp").read_text(),
+    )
+    if package is None:
+        fail("Android.bp does not install kernarium_safe_mode.rc into system_ext's init directory")
+    product = (android_root / "overlay/lineage_andarium.mk").read_text()
+    if not re.search(r"^PRODUCT_PACKAGES \+= kernarium_safe_mode\.rc$", product, re.M):
+        fail("the product does not install kernarium_safe_mode.rc")
+    # ro.sys.safemode is set by that one file alone: not by the vendor's init file, nor by any product property.
+    for path in sorted((android_root / "overlay").rglob("*")):
+        if not path.is_file() or path == rc or path.suffix in (".png", ".webp", ".jar", ".apk"):
+            continue
+        try:
+            content = path.read_text()
+        except UnicodeDecodeError:
+            continue
+        if re.search(r"(setprop\s+ro\.sys\.safemode|^\s*ro\.sys\.safemode\s*=|ro\.sys\.safemode=)", content, re.M):
+            fail(f"{path.relative_to(android_root)} sets ro.sys.safemode, which only kernarium_safe_mode.rc may")
+    # The manifest names the option the image takes through this file.
+    common = load_tool(android_root / "tools/release_common.py")
+    if common.BOOT_OPTION_ENTRIES != {"safe_mode": verifier.SAFE_MODE_RC, "bluetooth": verifier.BLUETOOTH_BINARY}:
+        fail("release_common names a boot option for another file than the verifier requires")
 
 
 def verify_keyboard_default(android_root: Path) -> None:
@@ -10709,6 +11443,13 @@ def verify_hal_selections(android_root: Path) -> None:
     # minimum period lowered from 10 ms.
     if command_line.count("virtio_snd.pcm_period_ms_min=5") != 1:
         fail("boot command line does not lower the Virtio sound minimum period to 5 ms once")
+
+    # The deep-buffer output's ALSA ring is four periods of one 2048-frame HAL buffer, 8192
+    # frames or about 170 ms, above the driver's default limit of 160 ms on a substream's
+    # buffer. The limit bounds the substreams; the HAL asks for its sizes, so the primary output
+    # and the input keep theirs.
+    if command_line.count("virtio_snd.pcm_buffer_ms=320") != 1:
+        fail("boot command line does not raise the Virtio sound buffer limit to 320 ms once")
 
 
 def newc_entry(name: str, mode: int, payload: bytes, inode: int) -> bytes:
@@ -11707,6 +12448,7 @@ def main() -> None:
     verify_sms_holder(android_root)
     verify_time_zone(android_root)
     verify_keyboard_default(android_root)
+    verify_safe_mode(android_root)
     verify_default_wallpaper(android_root)
     verify_setup_wizard_flow(android_root)
     verify_launcher_layouts(android_root)

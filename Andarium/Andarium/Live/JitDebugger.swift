@@ -6,23 +6,50 @@ import Foundation
 /// The debugger side of the JIT: whether one is attached to Andarium and
 /// serves the runtime's request for executable memory, and the preparation
 /// the runtime makes with it.
-enum JitDebugger {
-    /// Whether an attached debugger is one that serves the request. Release
-    /// builds run from StikDebug, whose script serves it. Under Xcode a Debug
-    /// build is attached to lldb, which would stop at the request instead of
-    /// serving it, so Debug asks the launch to say a servicing debugger is
-    /// attached (the test harness's stand-in does).
-    static var serves: Bool {
+nonisolated struct JitDebugger: Sendable {
+    /// The setting that says whether an attached debugger is one that serves
+    /// the request.
+    static let servesSetting = "ANDARIUM_JIT_DEBUGGER"
+
+    /// The launch's environment, which the gate reads.
+    private let environment: [String: String]
+
+    init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+        self.environment = environment
+    }
+
+    /// Whether an attached debugger is one that serves the request, which the
+    /// runtime makes with a breakpoint that stops every thread of the process
+    /// until the debugger answers it. A Release build is run from StikDebug,
+    /// whose script serves it, so it asks unless the launch says "0": a
+    /// developer who runs a Release build under Xcode sets it to 0, because
+    /// lldb would stop at the breakpoint and never serve it. A Debug build is
+    /// run under Xcode, so it asks only when the launch says "1" (the test
+    /// harness's stand-in debugger does).
+    static func serves(in environment: [String: String], debugBuild: Bool) -> Bool {
+        let setting = environment[servesSetting]
+        return debugBuild ? setting == "1" : setting != "0"
+    }
+
+    var serves: Bool {
         #if DEBUG
-        ProcessInfo.processInfo.environment["ANDARIUM_JIT_DEBUGGER"] == "1"
+        Self.serves(in: environment, debugBuild: true)
         #else
-        true
+        Self.serves(in: environment, debugBuild: false)
         #endif
     }
 
     /// A servicing debugger is attached now.
-    static func attached() -> Bool {
+    func attached() -> Bool {
         serves && kernarium_runtime_loader_debugger_attached() != 0
+    }
+
+    /// The memory prepared for this process holds a guest of `shape`: a start
+    /// of it finds the JIT ready. Nothing is asked of a debugger, and without
+    /// a runtime loaded the answer is no.
+    func memoryFits(_ shape: JitShape) -> Bool {
+        kernarium_runtime_loader_jit_matches_prepared(
+            UInt32(clamping: shape.memoryMiB), UInt32(clamping: shape.processorCount)) != 0
     }
 
     /// Prepares the executable memory for `shape` when `wanted`, or tells an
@@ -30,7 +57,7 @@ enum JitDebugger {
     /// debugger takes seconds, so this runs off the main thread. Without a
     /// servicing debugger nothing is asked of the runtime: a request would
     /// stop in a debugger that does not serve it.
-    static func prepare(wanted: Bool, shape: JitShape, flavor: UInt32) async -> JitAnswer {
+    func prepare(wanted: Bool, shape: JitShape, flavor: UInt32) async -> JitAnswer {
         let attached = attached()
         // Not wanted and nobody to tell to leave: nothing to do.
         guard wanted || attached else { return .disabled }

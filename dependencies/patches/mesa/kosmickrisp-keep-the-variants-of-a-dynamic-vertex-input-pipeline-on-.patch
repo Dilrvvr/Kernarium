@@ -2578,7 +2578,7 @@ index 0000000000000000000000000000000000000000..16eb8f6ab8c36c1ae882db5752042e2a
 +
 +#endif /* KK_VARIANT_ENTRY_H */
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index a56c9d68c7c245d896c999cc7e378c56584e295d..18364786043374ea97cad2568fe4e560555a0c9b 100644
+index 90a8d4024a19e822f21bff821e6f0f2f1511f15c..d42aaf0a7ecc9a5fe0190938e1bc8a7708431882 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -127,6 +127,8 @@ kk_files = files(
@@ -2604,7 +2604,7 @@ index a56c9d68c7c245d896c999cc7e378c56584e295d..18364786043374ea97cad2568fe4e560
        ['line_raster_cache', ['test_line_raster_cache.cpp',
                               'line_raster_cache_state.m'],
         120, [kk_metal_frameworks], ['-Wno-unused-function']],
-@@ -685,6 +694,8 @@ if with_tests
+@@ -686,6 +695,8 @@ if with_tests
      ['image_extent', ['kk_image_extent.c']],
      ['linear_layout', []],
      ['msl_pack', ['kk_msl_pack.c'], [idep_mesautil, kk_compression_dep]],

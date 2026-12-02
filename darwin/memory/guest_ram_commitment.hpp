@@ -33,7 +33,9 @@ public:
 	GuestRamCommitment &operator=(const GuestRamCommitment &) = delete;
 
 	/* 0 on success, -1 with errno set otherwise. EINVAL for a range that is
-	 * not page aligned or leaves the backing. */
+	 * not page aligned or leaves the backing. A release that fails may have
+	 * released part of the range; a commit of the range makes all of it held
+	 * again. */
 	[[nodiscard]] int release(std::uint64_t offset,
 		std::uint64_t length) noexcept;
 	[[nodiscard]] int commit(std::uint64_t offset,

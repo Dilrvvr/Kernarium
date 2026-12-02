@@ -37,8 +37,8 @@ static_assert((translation_mode_tbi & svcr_mask) == 0);
 /* A translation's key: its guest PC with its mode (above). The SVCR mode
  * is in the two low bits, which every PC that reaches a translation leaves
  * clear; the top-byte-ignore bit is aarch32::a64_tbi_key_bit, which no
- * user PC reaches. The block cache, the shared cache, every link record and
- * every indirect site use the key, so code compiled for one mode only ever
+ * user PC reaches. The block cache, every link record and every indirect
+ * site use the key, so code compiled for one mode only ever
  * runs, links or chains in that mode. A mode-0 key is its PC.
  */
 [[nodiscard]] constexpr std::uint64_t
@@ -150,9 +150,9 @@ unpack_jit_result(std::uint64_t result) noexcept {
 /*
  * A translation has two executor-owned link operands: a direct successor key
  * whose mutable descriptor is regenerated beside the installed code, and an
- * indirect-link site. Canonical shared words zero both pointer cells and retain
- * only their neutral guest keys. Recording the cells lets every executor
- * recreate its private link state while reusing decode and emission work.
+ * indirect-link site. Recording the literal cell of each, with the neutral
+ * guest key it resolves from, lets the arena point the stored code at the
+ * executor's current link records.
  */
 enum class JitRelocationKind : std::uint8_t {
   direct_link,
@@ -197,13 +197,16 @@ struct JitChainState final {
   /* The translation key of the indirect site that missed. */
   std::uint64_t indirect_source_pc{};
   /* The executor's table of trained indirect targets (JitIndirectTarget),
-   * for the AArch32 translations, whose indirect branches look there after
-   * their site's cells; A64 code does not read it. */
+   * where the indirect branches of the AArch32 translations and of the A64
+   * translations in SVCR mode zero look after their site's cells. */
   const void *indirect_targets{};
-  /* The link epoch of the translation context the chain runs in, shifted to
-   * the bits above an AArch32 key (jit_indirect_target_tag()): a table entry
-   * trained under another context or another address space names a
-   * translation of other guest memory and must not match. */
+  /* The link epoch of the translation context the chain runs in: a table
+   * entry trained under another context or another address space names a
+   * translation of other guest memory and must not match. An AArch32 entry
+   * carries it in its key, shifted to the bits above an AArch32 key
+   * (jit_indirect_target_tag()), and this field is that shifted value; an A64
+   * entry's record holds the epoch it was activated in, which the lookup
+   * compares with this field holding the epoch itself. */
   std::uint64_t indirect_target_tag{};
 };
 

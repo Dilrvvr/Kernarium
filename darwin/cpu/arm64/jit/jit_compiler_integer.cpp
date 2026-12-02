@@ -198,7 +198,12 @@ void JitCompilerFamilies::emit_register_branch(std::uint32_t instruction,
   const auto native_source = read_native_gpr(source, false, 8);
   const bool writes_link =
       (instruction & 0xffff'fc1fU) == 0xd63f'0000U;
-  emit_indirect_linked_exit(native_source.host, writes_link, pc, count);
+  /* A translation in a nonzero SVCR mode keeps its targets out of the table,
+   * whose keys name only the top-byte-ignore bit of a mode. */
+  emit_indirect_linked_exit(
+      native_source.host, writes_link, pc, count,
+      (translation_mode() & svcr_mask) == 0U ? IndirectTargetTable::a64
+                                             : IndirectTargetTable::none);
 }
 
 void JitCompilerFamilies::emit_pc_relative(std::uint32_t instruction,

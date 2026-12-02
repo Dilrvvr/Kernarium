@@ -416,8 +416,11 @@ struct AndroidAppStoreTests {
     }
 
     @Test func aCatalogFromDiskIsHeldToWhatAListingIs() throws {
+        var directories: [URL] = []
+        defer { for directory in directories { try? FileManager.default.removeItem(at: directory) } }
         func write(_ json: String, records: String = "[]") throws -> AndroidAppStore {
             let directory = makeDirectory()
+            directories.append(directory)
             let folder = directory.appendingPathComponent("Catalog", isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try Data(json.utf8).write(to: folder.appendingPathComponent("catalog.json"))

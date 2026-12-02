@@ -2694,7 +2694,7 @@ index feb6c2eb55b5db90284304c3402d4d06c7d475fb..75201de007c9a3ee075664d6d5c6463e
  
  #endif
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index cdf178045d08ff70e525b3e7c6e1f9e3463d46e0..3c1e95c811b6f5a0d237723edd5148fd42d1f2e1 100644
+index 727352b1580197a75bd5b810aaadfdd7432f4c6b..355dd50c7784a7c1951c8d480fa20cf652909c18 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -38,6 +38,9 @@ _Static_assert(offsetof(struct uml_pt_regs, fpmr) ==
@@ -2719,7 +2719,7 @@ index cdf178045d08ff70e525b3e7c6e1f9e3463d46e0..3c1e95c811b6f5a0d237723edd5148fd
  #endif
  	if (set)
  		*flags |= set;
-@@ -535,6 +543,8 @@ void userspace(struct uml_pt_regs *registers)
+@@ -564,6 +572,8 @@ void userspace(struct uml_pt_regs *registers)
  		case DARWIN_UML_EVENT_ILLEGAL_INSTRUCTION:
  		{
  			siginfo_t signal_info = { 0 };
@@ -2728,7 +2728,7 @@ index cdf178045d08ff70e525b3e7c6e1f9e3463d46e0..3c1e95c811b6f5a0d237723edd5148fd
  
  			/* UDF and other architecturally undefined instructions are
  			 * guest events, not failures of the host dispatcher.  Preserve
-@@ -544,13 +554,44 @@ void userspace(struct uml_pt_regs *registers)
+@@ -573,13 +583,44 @@ void userspace(struct uml_pt_regs *registers)
  			registers->faultinfo.error_code = 0;
  			registers->faultinfo.cr2 = UPT_IP(registers);
  			registers->faultinfo.trap_no = 0;

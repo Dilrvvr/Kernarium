@@ -138,7 +138,8 @@ private:
         lastAttempt = std::chrono::steady_clock::now();
         const std::uint64_t built = ++generation;
         @try {
-            if (!session::acquire(session::Client::capture)) {
+            if (session::acquire(session::Client::capture, {}) !=
+                session::Acquired::activated) {
                 closeSession();
                 return false;
             }

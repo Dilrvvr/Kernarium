@@ -216,7 +216,7 @@ index f2c96dbea7462a7fa3f73354c844b483bee82f3c..d63f71d45122df8396c2e5044fe140b5
         * Metal never tells the driver whether it compressed a texture and
         * offers no fixed-rate control, so every query answers "no
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 7bae9449c315318649d43677e8e051fd3dd85bc0..099a3a803a0f2fcbbc6923587954a60dcbc16236 100644
+index e58523cefcfbb15b01b7ed5b25e9d632d45a223e..696b8d971dc6d2fab57f9a41d35f5811d0a7465a 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -880,6 +880,19 @@ if with_tests

@@ -10,7 +10,6 @@ struct EmulatorSettingsView: View {
 
     @State private var configuration: EmulatorConfiguration
     @State private var backgroundMode: BackgroundMode
-    @State private var backgroundLimitMinutes: Int
 
     private let maximumVCPUCount: Int
     private let defaults: UserDefaults
@@ -58,11 +57,6 @@ struct EmulatorSettingsView: View {
         _backgroundMode = State(
             initialValue: background.mode(forGuest: loaded.rootfsFilename)
         )
-        _backgroundLimitMinutes = State(
-            initialValue: background.limitMinutes(
-                forGuest: loaded.rootfsFilename
-            )
-        )
     }
 
     /// The window is offered only where iOS can show it; a guest that already
@@ -72,13 +66,6 @@ struct EmulatorSettingsView: View {
             $0 != .pictureInPicture || $0 == backgroundMode ||
                 GuestPictureInPicture.isSupported
         }
-    }
-
-    /// The times on offer, with the one a guest already has even if it is not
-    /// among them.
-    private var offeredLimitMinutes: [Int] {
-        Set(BackgroundSettings.limitChoicesMinutes + [backgroundLimitMinutes])
-            .sorted()
     }
 
     var body: some View {
@@ -95,11 +82,10 @@ struct EmulatorSettingsView: View {
                     .accessibilityIdentifier("autoResizeGuestToggle")
 
                     Text(
-                        "Controls whether settled view-size changes resize " +
-                            "the guest. When off, the guest keeps its " +
-                            "resolution and is fitted to the view. A " +
-                            "guest-selected resolution pauses automatic " +
-                            "resizing until the guest restarts."
+                        "When off, the guest keeps its resolution and is " +
+                            "fitted to the view. A resolution set in the " +
+                            "guest pauses automatic resizing until the " +
+                            "guest restarts."
                     )
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -130,10 +116,9 @@ struct EmulatorSettingsView: View {
                     if maximumGuestMemoryMiB > 0, maximumGuestMemoryMiB <
                         EmulatorConfiguration.guestMemoryCeilingMiB {
                         Text(
-                            "With \(configuration.vCPUCount) \(configuration.vCPUCount == 1 ? "vCPU" : "vCPUs") the " +
-                                "system leaves room for at most " +
-                                "\(maximumGuestMemoryMiB) MiB of guest RAM " +
-                                "beside graphics and the emulator. More " +
+                            "With \(configuration.vCPUCount) \(configuration.vCPUCount == 1 ? "vCPU" : "vCPUs"), " +
+                                "guest RAM can be at most " +
+                                "\(maximumGuestMemoryMiB) MiB. More " +
                                 "vCPUs lower it."
                         )
                         .font(.footnote)
@@ -230,21 +215,6 @@ struct EmulatorSettingsView: View {
                     }
                     .accessibilityIdentifier("backgroundModePicker")
 
-                    if backgroundMode == .keepRunning {
-                        Picker(
-                            "Keep running for",
-                            selection: $backgroundLimitMinutes
-                        ) {
-                            ForEach(offeredLimitMinutes, id: \.self) { minutes in
-                                Text(BackgroundSettings.limitTitle(
-                                    minutes: minutes
-                                ))
-                                .tag(minutes)
-                            }
-                        }
-                        .accessibilityIdentifier("backgroundLimitPicker")
-                    }
-
                     Text(backgroundMode.explanation)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -252,9 +222,6 @@ struct EmulatorSettingsView: View {
                 .onChange(of: configuration.rootfsFilename) { _, filename in
                     let background = BackgroundSettings(defaults: defaults)
                     backgroundMode = background.mode(forGuest: filename)
-                    backgroundLimitMinutes = background.limitMinutes(
-                        forGuest: filename
-                    )
                 }
 
                 Section {
@@ -284,10 +251,6 @@ struct EmulatorSettingsView: View {
         let background = BackgroundSettings(defaults: defaults)
         background.setMode(
             backgroundMode,
-            forGuest: configuration.rootfsFilename
-        )
-        background.setLimitMinutes(
-            backgroundLimitMinutes,
             forGuest: configuration.rootfsFilename
         )
         dismiss()

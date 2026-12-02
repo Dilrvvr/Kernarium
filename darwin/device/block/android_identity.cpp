@@ -22,6 +22,8 @@ namespace {
 
 constexpr std::string_view hexDigits{"0123456789abcdef"};
 constexpr unsigned int identitySchema = 1;
+/* The Bluetooth file has a schema of its own. */
+constexpr unsigned int bluetoothSchema = 1;
 /* No identity file is larger than this; a file that is, is not one. */
 constexpr std::size_t maximumFileSize = 4096;
 constexpr unsigned int generationAttempts = 64;
@@ -204,6 +206,76 @@ std::string serialFrom(std::span<const std::uint8_t> bytes)
 	return serial;
 }
 
+/* What the open file holds, read to the end, a byte past the bound: a file
+ * that is not a regular file or is too large (also one that grew since fstat)
+ * is not an identity file, one that was cut short is read as far as it goes
+ * and is then not one either, and a read that fails is the system's error. */
+std::string readBoundedFile(int descriptor, const std::filesystem::path &file)
+{
+	struct stat details {};
+	if (fstat(descriptor, &details) != 0)
+		failWith(errno, "cannot examine " + file.string());
+	if (!S_ISREG(details.st_mode))
+		invalid(file, "it is not a regular file");
+	if (details.st_size < 0 ||
+	    static_cast<std::uint64_t>(details.st_size) > maximumFileSize)
+		invalid(file, "it is too large");
+	std::string text;
+	std::array<char, 512> chunk{};
+	for (;;) {
+		const auto count = read(descriptor, chunk.data(), chunk.size());
+		if (count < 0 && errno == EINTR)
+			continue;
+		if (count < 0)
+			failWith(errno, "cannot read " + file.string());
+		if (count == 0)
+			break;
+		text.append(chunk.data(), static_cast<std::size_t>(count));
+		if (text.size() > maximumFileSize)
+			invalid(file, "it is too large");
+	}
+	return text;
+}
+
+/* `content` as the file `file`, in a name of its own beside it: written,
+ * flushed, closed and renamed over it, so the file is the old content or the
+ * new and never a part of either. A name that is left behind by a crash still
+ * starts with the file's name. */
+void replaceFile(const std::filesystem::path &file, const std::string &content)
+{
+	/* A name of its own: no other writer, in this process or another, shares
+	 * it, and a leftover of a crash still starts with the file's name. */
+	std::array<std::uint8_t, 4> unique{};
+	systemRandom(unique);
+	const auto temporary = file.parent_path() /
+		(file.filename().string() + ".tmp-" + std::to_string(getpid()) +
+		 "-" + serialFrom(unique));
+	try {
+		Descriptor descriptor{temporary, O_WRONLY | O_CREAT | O_EXCL,
+				      0600};
+		std::size_t done = 0;
+		while (done < content.size()) {
+			const auto count = write(descriptor.get(),
+						 content.data() + done,
+						 content.size() - done);
+			if (count < 0 && errno == EINTR)
+				continue;
+			if (count <= 0)
+				failWith(count < 0 ? errno : EIO,
+					 "cannot write " + temporary.string());
+			done += static_cast<std::size_t>(count);
+		}
+		if (fsync(descriptor.get()) != 0)
+			failWith(errno, "cannot flush " + temporary.string());
+		descriptor.closeChecked("cannot close " + temporary.string());
+		if (rename(temporary.c_str(), file.c_str()) != 0)
+			failWith(errno, "cannot replace " + file.string());
+	} catch (...) {
+		(void)unlink(temporary.c_str());
+		throw;
+	}
+}
+
 std::string render(const InstallationIdentity &identity)
 {
 	return "{\n  \"ethernet_mac\": \"" + formatMac(*identity.ethernetMac) +
@@ -211,11 +283,109 @@ std::string render(const InstallationIdentity &identity)
 	       ",\n  \"serialno\": \"" + *identity.serial + "\"\n}\n";
 }
 
+std::string renderBluetooth(std::string_view serial,
+			    const BluetoothIdentity &values)
+{
+	return "{\n  \"bluetooth_address\": \"" + formatMac(values.address) +
+	       "\",\n  \"bluetooth_salt\": \"" +
+	       formatBluetoothSalt(values.salt) + "\",\n  \"schema\": " +
+	       std::to_string(bluetoothSchema) + ",\n  \"serialno\": \"" +
+	       std::string{serial} + "\"\n}\n";
+}
+
 } // namespace
 
 std::filesystem::path identityFile(const std::filesystem::path &dataDisk)
 {
 	return dataDisk.parent_path() / identityFileName;
+}
+
+std::filesystem::path bluetoothFile(const std::filesystem::path &identity)
+{
+	return identity.parent_path() /
+	       (identity.filename().string() + std::string{bluetoothFileSuffix});
+}
+
+bool bluetoothFileMayBeWritten(const std::filesystem::path &file)
+{
+	struct stat details {};
+	if (lstat(file.c_str(), &details) != 0)
+		return errno == ENOENT;
+	if (!S_ISREG(details.st_mode) || details.st_size < 0 ||
+	    static_cast<std::uint64_t>(details.st_size) > maximumFileSize)
+		return false;
+	/* A valid identity file is another installation's primary, which the name
+	 * of this one's Bluetooth file happens to be. */
+	try {
+		return !readIdentityFile(file).has_value();
+	} catch (const std::invalid_argument &) {
+		return true;
+	} catch (const std::system_error &) {
+		return false;
+	}
+}
+
+namespace {
+
+/* Where `name` leads as the kernel resolves it now: its directory through
+ * links and `..` (a part of the path that does not exist yet stays as it is),
+ * then its own name. Two names of a file that is not there yet are one name
+ * when their directories are one, and a `..` behind a link is not folded away
+ * before the link is followed. */
+std::filesystem::path resolvedLocation(const std::filesystem::path &name)
+{
+	std::error_code error;
+	const auto absolute = std::filesystem::absolute(name, error);
+	if (error)
+		return name.lexically_normal();
+	const auto leaf = absolute.filename();
+	const bool named = !leaf.empty() && leaf != "." && leaf != "..";
+	const auto directory = std::filesystem::weakly_canonical(
+		named ? absolute.parent_path() : absolute, error);
+	if (error)
+		return absolute.lexically_normal();
+	return named ? directory / leaf : directory;
+}
+
+/* Whether two names are one file: they lead to the same place, or reach the
+ * same file now (a link or a hard link to it). */
+bool sameFile(const std::filesystem::path &left,
+	      const std::filesystem::path &right)
+{
+	if (resolvedLocation(left) == resolvedLocation(right))
+		return true;
+	std::error_code error;
+	const bool same = std::filesystem::equivalent(left, right, error);
+	return !error && same;
+}
+
+} // namespace
+
+void rejectIdentityNameClash(const std::filesystem::path &identity,
+			     std::span<const std::filesystem::path> images)
+{
+	/* The Bluetooth file of one installation is the name of no other's
+	 * identity file. */
+	if (identity.filename().string().ends_with(bluetoothFileSuffix))
+		throw std::invalid_argument(
+			"an identity file's name may not end in " +
+			std::string{bluetoothFileSuffix} +
+			", which names a Bluetooth file");
+	const auto sibling = bluetoothFile(identity);
+	const auto lock = installationLockFile(identity);
+	const auto refuse = [] {
+		throw std::invalid_argument(
+			"the identity file and its Bluetooth file may be none of "
+			"the disks and boot images of the start, and not one "
+			"another or the installation's lock file");
+	};
+	if (sameFile(identity, sibling) || sameFile(identity, lock) ||
+	    sameFile(sibling, lock))
+		refuse();
+	for (const auto &image : images)
+		if (!image.empty() &&
+		    (sameFile(identity, image) || sameFile(sibling, image)))
+			refuse();
 }
 
 bool validSerial(std::string_view serial) noexcept
@@ -243,6 +413,38 @@ bool validEthernetMac(const MacAddress &mac) noexcept
 	       mac != defaultEthernetMac && mac != legacyWifiMac &&
 	       !std::equal(routerMacPrefix.begin(), routerMacPrefix.end(),
 			   mac.begin());
+}
+
+bool validBluetoothAddress(const MacAddress &mac) noexcept
+{
+	constexpr MacAddress none{0x02, 0x00, 0x00, 0x00, 0x00, 0x00};
+	return (mac[0] & 0x03U) == 0x02U && mac != none;
+}
+
+bool validBluetoothSalt(const BluetoothSalt &salt) noexcept
+{
+	return std::ranges::any_of(salt,
+				   [](std::uint8_t byte) { return byte != 0; });
+}
+
+std::string formatBluetoothSalt(const BluetoothSalt &salt)
+{
+	return serialFrom(salt);
+}
+
+std::optional<BluetoothSalt> parseBluetoothSalt(std::string_view text) noexcept
+{
+	BluetoothSalt salt{};
+	if (text.size() != salt.size() * 2U)
+		return std::nullopt;
+	for (std::size_t index = 0; index < salt.size(); ++index) {
+		const int high = hexValue(text[index * 2U]);
+		const int low = hexValue(text[index * 2U + 1U]);
+		if (high < 0 || low < 0)
+			return std::nullopt;
+		salt[index] = static_cast<std::uint8_t>(high << 4 | low);
+	}
+	return salt;
 }
 
 std::string formatMac(const MacAddress &mac)
@@ -297,6 +499,27 @@ InstallationIdentity generateIdentity(const RandomFill &random)
 		"the random source gave no usable installation identity");
 }
 
+BluetoothIdentity generateBluetoothIdentity(const RandomFill &random)
+{
+	for (unsigned int attempt = 0; attempt < generationAttempts; ++attempt) {
+		MacAddress address{};
+		random(address);
+		/* Locally administered, unicast: the other 46 bits are random. */
+		address[0] = static_cast<std::uint8_t>((address[0] & 0xfcU) | 0x02U);
+		if (!validBluetoothAddress(address))
+			continue;
+		for (unsigned int again = 0; again < generationAttempts; ++again) {
+			BluetoothSalt salt{};
+			random(salt);
+			if (validBluetoothSalt(salt))
+				return {address, salt};
+		}
+		break;
+	}
+	throw std::runtime_error(
+		"the random source gave no usable Bluetooth identity");
+}
+
 std::optional<InstallationIdentity> readIdentityFile(
 	const std::filesystem::path &file)
 {
@@ -320,32 +543,7 @@ std::optional<InstallationIdentity> readIdentityFile(
 InstallationIdentity readIdentityDescriptor(
 	int descriptor, const std::filesystem::path &file)
 {
-	struct stat details {};
-	if (fstat(descriptor, &details) != 0)
-		failWith(errno, "cannot examine " + file.string());
-	if (!S_ISREG(details.st_mode))
-		invalid(file, "it is not a regular file");
-	if (details.st_size < 0 ||
-	    static_cast<std::uint64_t>(details.st_size) > maximumFileSize)
-		invalid(file, "it is too large");
-	/* Read to the end, a byte past the bound: a file that grew since fstat is
-	 * too large, one that was cut short is read as far as it goes and then
-	 * is not an identity, and a read that fails is the system's error. */
-	std::string text;
-	std::array<char, 512> chunk{};
-	for (;;) {
-		const auto count = read(descriptor, chunk.data(), chunk.size());
-		if (count < 0 && errno == EINTR)
-			continue;
-		if (count < 0)
-			failWith(errno, "cannot read " + file.string());
-		if (count == 0)
-			break;
-		text.append(chunk.data(), static_cast<std::size_t>(count));
-		if (text.size() > maximumFileSize)
-			invalid(file, "it is too large");
-	}
-
+	const auto text = readBoundedFile(descriptor, file);
 	const auto members = FlatObjectParser{text, file}.parse();
 	if (members.size() != 3U)
 		invalid(file, "it has other members than schema, serialno and "
@@ -383,41 +581,72 @@ void writeIdentityFile(const std::filesystem::path &file,
 		throw std::invalid_argument(
 			"an identity file holds a valid serial number and "
 			"ethernet address");
-	const auto content = render(identity);
-	/* A name of its own: no other writer, in this process or another, shares
-	 * it, and a leftover of a crash still starts with the file's name. */
-	std::array<std::uint8_t, 4> unique{};
-	systemRandom(unique);
-	const auto temporary = file.parent_path() /
-		(file.filename().string() + ".tmp-" + std::to_string(getpid()) +
-		 "-" + serialFrom(unique));
-	try {
-		Descriptor descriptor{temporary, O_WRONLY | O_CREAT | O_EXCL,
-				      0600};
-		std::size_t done = 0;
-		while (done < content.size()) {
-			const auto count = write(descriptor.get(),
-						 content.data() + done,
-						 content.size() - done);
-			if (count < 0 && errno == EINTR)
-				continue;
-			if (count <= 0)
-				failWith(count < 0 ? errno : EIO,
-					 "cannot write " + temporary.string());
-			done += static_cast<std::size_t>(count);
-		}
-		if (fsync(descriptor.get()) != 0)
-			failWith(errno, "cannot flush " + temporary.string());
-		descriptor.closeChecked("cannot close " + temporary.string());
-		if (rename(temporary.c_str(), file.c_str()) != 0)
-			failWith(errno, "cannot replace " + file.string());
-	} catch (...) {
-		(void)unlink(temporary.c_str());
-		throw;
-	}
+	replaceFile(file, render(identity));
 }
 
-ResolvedIdentity resolveIdentity(const IdentityRequest &request)
+std::optional<BluetoothIdentity> readBluetoothFile(
+	const std::filesystem::path &file, std::string_view serial)
+{
+	const int descriptor = open(
+		file.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+	if (descriptor < 0) {
+		/* A link is not followed, so a name that is one is not a file of
+		 * ours: it is replaced like any damaged file. */
+		if (errno == ENOENT || errno == ELOOP)
+			return std::nullopt;
+		failWith(errno, "cannot open " + file.string());
+	}
+	Descriptor guard{descriptor};
+	std::vector<Member> members;
+	try {
+		const auto text = readBoundedFile(descriptor, file);
+		members = FlatObjectParser{text, file}.parse();
+	} catch (const std::invalid_argument &) {
+		return std::nullopt;
+	}
+	const Member *schema = nullptr;
+	const Member *owner = nullptr;
+	const Member *address = nullptr;
+	const Member *salt = nullptr;
+	for (const auto &member : members) {
+		const Member **slot =
+			member.key == "schema" ? &schema :
+			member.key == "serialno" ? &owner :
+			member.key == "bluetooth_address" ? &address :
+			member.key == "bluetooth_salt" ? &salt :
+							 nullptr;
+		if (slot == nullptr || *slot != nullptr)
+			return std::nullopt;
+		*slot = &member;
+	}
+	if (members.size() != 4U || schema == nullptr || !schema->isNumber ||
+	    schema->number != bluetoothSchema || owner == nullptr ||
+	    owner->isNumber || owner->text != serial || address == nullptr ||
+	    address->isNumber || salt == nullptr || salt->isNumber)
+		return std::nullopt;
+	const auto parsedAddress = parseMac(address->text);
+	const auto parsedSalt = parseBluetoothSalt(salt->text);
+	if (!parsedAddress || !validBluetoothAddress(*parsedAddress) ||
+	    !parsedSalt || !validBluetoothSalt(*parsedSalt))
+		return std::nullopt;
+	return BluetoothIdentity{*parsedAddress, *parsedSalt};
+}
+
+void writeBluetoothFile(const std::filesystem::path &file,
+			std::string_view serial, const BluetoothIdentity &values)
+{
+	if (!validSerial(serial) || !validBluetoothAddress(values.address) ||
+	    !validBluetoothSalt(values.salt))
+		throw std::invalid_argument(
+			"a Bluetooth file holds a valid serial number and a "
+			"valid Bluetooth address and salt");
+	replaceFile(file, renderBluetooth(serial, values));
+}
+
+namespace {
+
+/* The identity of the start, from the identity file alone. */
+ResolvedIdentity resolveIdentityFile(const IdentityRequest &request)
 {
 	if (request.stated.serial || request.stated.ethernetMac)
 		return {request.stated, IdentityOutcome::stated};
@@ -451,6 +680,64 @@ ResolvedIdentity resolveIdentity(const IdentityRequest &request)
 		outcome = IdentityOutcome::unsaved;
 	}
 	return {std::move(fresh), outcome};
+}
+
+/* `resolved` with the Bluetooth values of its installation. The identity is
+ * settled, and nothing here changes it or its file: only the Bluetooth file is
+ * read, and written when it holds nothing to use. */
+ResolvedIdentity withBluetooth(const IdentityRequest &request,
+			       ResolvedIdentity resolved)
+{
+	/* Values are the installation's only when the identity file holds the
+	 * identity they are bound to. */
+	bool saved = resolved.outcome == IdentityOutcome::kept ||
+		     resolved.outcome == IdentityOutcome::created ||
+		     resolved.outcome == IdentityOutcome::replaced;
+	const auto file = bluetoothFile(request.file);
+	if (saved) {
+		try {
+			if (auto found = readBluetoothFile(
+				    file, *resolved.identity.serial)) {
+				resolved.bluetooth = *found;
+				resolved.bluetoothOutcome = BluetoothOutcome::kept;
+				return resolved;
+			}
+		} catch (const std::system_error &) {
+			/* A file that exists and cannot be read is not replaced:
+			 * this start takes new values and the file keeps its. */
+			saved = false;
+		}
+		/* Nor is what the person or another program put at the name: a
+		 * link, a directory, a pipe, a file past the bound. */
+		if (saved && !bluetoothFileMayBeWritten(file))
+			saved = false;
+	}
+	try {
+		resolved.bluetooth = generateBluetoothIdentity(request.random);
+	} catch (const std::runtime_error &) {
+		return resolved;
+	}
+	resolved.bluetoothOutcome = BluetoothOutcome::unsaved;
+	if (saved) {
+		try {
+			writeBluetoothFile(file, *resolved.identity.serial,
+					   *resolved.bluetooth);
+			resolved.bluetoothOutcome = BluetoothOutcome::created;
+		} catch (const std::system_error &) {
+		}
+	}
+	return resolved;
+}
+
+} // namespace
+
+ResolvedIdentity resolveIdentity(const IdentityRequest &request)
+{
+	auto resolved = resolveIdentityFile(request);
+	if (resolved.outcome == IdentityOutcome::fixed ||
+	    resolved.outcome == IdentityOutcome::stated)
+		return resolved;
+	return withBluetooth(request, std::move(resolved));
 }
 
 std::filesystem::path installationLockFile(
@@ -517,6 +804,13 @@ PreparedInstallation prepareInstallation(
 	/* A request that states values has no file and takes no lock. */
 	const bool usesFile = !request.file.empty() && !request.stated.serial &&
 			      !request.stated.ethernetMac;
+	/* Before the lock and the disk: a start whose identity or Bluetooth file
+	 * is a disk of the start is refused, and nothing is touched. */
+	if (usesFile) {
+		auto images = request.images;
+		images.push_back(dataDisk);
+		rejectIdentityNameClash(request.file, images);
+	}
 	auto held = [&]() {
 		if (!usesFile)
 			return std::optional<InstallationLock>{};

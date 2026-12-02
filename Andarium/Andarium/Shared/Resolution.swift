@@ -211,7 +211,7 @@ struct DisplayAreaProbe: View {
                     publish()
                 }
             }
-            .onChange(of: model.sessionPlan?.guest.size) { publish() }
+            .onChange(of: model.statedGuestSize) { publish() }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -222,9 +222,11 @@ struct DisplayAreaProbe: View {
         guard size.width > 0, size.height > 0, let window else { return }
         // A folding display has a layout of its own (`SessionPlan`), which
         // knows the session's safe area whichever screen this is, and where
-        // the device stands the upper half.
-        if let plan = model.sessionPlan {
-            model.displayPointsDidChange(plan.guest.size)
+        // the device stands the upper half; with the display edges helper,
+        // every display that offers the whole screen states that
+        // (`AppModel.statedGuestSize`).
+        if let size = model.statedGuestSize {
+            model.displayPointsDidChange(size)
             return
         }
         model.displayPointsDidChange(

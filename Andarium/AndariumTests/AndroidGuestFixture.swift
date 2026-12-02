@@ -10,10 +10,14 @@ import UIKit
 /// A real guest through the production scene root and runtime. Always wait
 /// for shutdown before restoring the test host, so updates finish normally.
 /// `prepare` runs on the model once the guest exists and before it starts.
+/// `sampling`, where given, is called every 50 ms from the guest's start until `body` ends, so that a test
+/// sees what the model shows while Android boots and wakes, and while the body waits for the helper, which the
+/// body's own steps do not.
 @MainActor
 func withAndroidGuest(
     cleanupCommand: String = "true",
     prepare: @MainActor (AppModel) throws -> Void = { _ in },
+    sampling: (@MainActor (AppModel) -> Void)? = nil,
     _ body: @MainActor (AppModel, AdbGuestOperations) async throws -> Void) async throws {
     let entry = AppEntry.fromArguments()
     let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -35,6 +39,15 @@ func withAndroidGuest(
     try #require(prepareRuns == 1, "prepare must run once, before the guest starts")
     model.start(.normal)
     try #require(model.alert == nil, "\(String(describing: model.alert))")
+    let sampler = sampling.map { sample in
+        Task { @MainActor in
+            while !Task.isCancelled {
+                sample(model)
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+    defer { sampler?.cancel() }
 
     let identity = try entry.adbKeyStore.loadOrCreate()
     // The run's mark is renewed when the runtime launches, which is after this

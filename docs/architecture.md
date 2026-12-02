@@ -192,6 +192,11 @@ E(v, G) = c(v, G) + x(v) + 4 MiB * v + E_rest
 c(v, G) = min(derive_budget(G, L), cap(v))      where L is set; derive_budget(G, L) alone otherwise
 ```
 
+Where L is set, a JIT run's cache budget is c(v, G) as well: the iOS runtime
+states it (`runtime::jit_cache_budget_for`) and a Mac launch that states no
+`--jit-cache-budget=` takes it; with no limit that default is half the guest's
+RAM.
+
 `cap(v)` is a table of the gadget cache's ceiling per vCPU count, and `x(v)` a
 table of the most the cache's charge (open accounts plus those asked to shed)
 exceeds its budget in an Android guest's burst: the cache sheds to `c(v, G)`,
@@ -216,7 +221,13 @@ fit in it. The loader measures the run once at launch, for that process alone
 (`platform/apple/os_address_space.hpp`: the Simulator, a macOS process and an
 entitled application are not measured and are answered as they always were), and
 `address_space_guest_memory_mib` turns it into the largest RAM that fits, which
-bounds C, the offered sizes and the defaults alike. A run starts exactly the sizes from 512 MiB through C in
+bounds C, the offered sizes and the defaults alike. The same reading, with the
+memory limit, the device's memory and the signature's entitlements, decides
+whether the application was signed with Increased Memory Limit, which also gives
+the process the large address space, and with Extended Virtual Addressing, which
+is optional and `missing` only where the limited address space holds no guest
+(`platform/apple/os_process_entitlements.hpp`: measurements decide, the
+entitlement explains, and a doubt is `unknown`). A run starts exactly the sizes from 512 MiB through C in
 64 MiB steps (`guest_memory_admitted`, with `process_guest_memory_ceiling_mib`
 for a process): the runtime refuses any other, and the loader answers both
 applications with the same two functions. The settings of Kernarium and
@@ -369,18 +380,39 @@ the owner proves them by running a stub in the first and the last granule under
 a fault guard, and wires the region through the alias. It serves allocations
 from the region in 16 KiB granules; the JIT arena writes through
 `writable_alias` and publishes the instruction cache at the executable address.
+The kernel charges the process for every page-table entry that maps a page, so
+the owner gives the alias's entries back (`retire_written_pages`: its pages go
+inaccessible and writable again, wired throughout) after the preparation, for
+the finished pages of an arena as it fills (the arena's one writer, 256 KiB at
+a time) and for a range released, which holds the region in the footprint once;
+a kernel that refuses, or takes the wire with the entries (the preparation's
+call is checked, and the owner wires the pages again), leaves it charged twice
+and says so once.
 The region is sized from the process's JIT cache budget, which is the gadget
 cache's term of the guest memory budget (executors times the arena, the tracked
 store and the single-instruction arena), so the GPU budget and the memory limit
 do not move; a process prepares it once, for the guest memory and vCPU count of
 its first run. Only the iOS device product compiles it
 (`UML_IOS_DEBUGGER_JIT`). A start that cannot have the JIT runs on gadgets and
-says why; it never fails. Andarium asks for the preparation through
-runtime API 30 (`prepare_jit`, `use_jit`) as it opens, because StikDebug spins
-until it is served and is ended by the system within a minute; the region then
-sits wired until the process ends, and a run that does not use it (the JIT is
-off, or the guest changed after it was prepared) carries it beside its own
-cache, which the run's GPU budget plan counts as engine memory.
+says why; it never fails. Andarium states the engine of every start to the
+runtime in `use_jit` (the JIT or the gadgets, runtime API 51), so `KERNARIUM_EXECUTION_ENGINE`
+never selects the engine of one of its starts. Andarium asks for the preparation through
+runtime API 30 (`prepare_jit`, `use_jit`) as soon as a debugger is attached
+(when it opens, when it becomes active with Home showing, at a start, and every
+half second for at most 90 seconds after Home's "Turn on JIT" opened StikDebug),
+because StikDebug spins until it is served and is ended by the system within a
+minute; there is no switch, and the status Home shows is read from the process.
+The region then sits wired until the process ends, and a run that does not use
+it (the guest changed after it was prepared) carries it beside its own cache,
+which the run's GPU budget plan counts as engine memory. Whether the region
+holds the guest as it is is a query that changes nothing and takes no lock
+(`jit_matches_prepared`, runtime API 49): the region holds a guest when the
+gadget cache budget derived for it, under the process's memory limit, equals
+the prepared one. That budget stops growing with the guest's memory once the
+guest holds four times the cap of its vCPU count's cache, and the limit clamps
+it as well, so above those a change of memory alone keeps the region valid.
+A change of memory that alters the derived budget, and any change of vCPU
+count, makes both the query and a start refuse the region.
 
 The owner reads `P_TRACED` right before every request and sends the `brk` from a
 thread that has `SIGTRAP` unblocked, under a process-wide `SIGTRAP` handler that
@@ -456,6 +488,9 @@ fatal internal error. Each engine's internals are in its README
 ([gadgets](../darwin/cpu/arm64/gadgets/README.md),
 [JIT](../darwin/cpu/arm64/jit/README.md)); FP trap-enable semantics are decided
 for both by `darwin/cpu/arm64/detail/floating_exception.hpp`.
+The JIT's default A64 backend is `darwin/cpu/arm64/jit/v2/`; the legacy backend
+runs every word it does not lower, and the internal diagnostics switch
+`DARWIN_UML_A64_JIT_BACKEND=legacy` selects it alone.
 
 The arm64 gadget code is one region in `darwin/cpu/arm64/gadgets/engine.S`: the
 bank, the sections its gadgets push variants and cold paths into, an island of
@@ -492,18 +527,32 @@ that still misses completes in software with one host compare-and-swap of the
 recorded values. The JIT's semantic path keeps a software reservation (versions
 of 16-byte host granules), so a store to the reserved granule, including the
 kernel's futex and SWP emulation, fails the store-exclusive. The JIT runs an
-A64 or AArch32 pair it fuses on the host's own monitor, and a side exit of a
-fused run rolls back to the guest state at the load-exclusive, which then
-executes on the software reservation; no exit clears the monitor and continues.
+A64 or AArch32 pair it fuses (a doubleword pair included) on the host's own
+monitor, and a side exit of a fused run rolls back to the guest state at the
+load-exclusive, which then executes on the software reservation; no exit clears
+the monitor and continues.
 Only a host interruption of a natively fused pair fails its store-exclusive,
 never systematically, so a loop that meets the architecture's progress
 conditions makes progress. The monitor ends at a store-exclusive, a CLREX, an exception and a
 store to the reserved granule; a store of the guest's own to another granule
-leaves it standing, as on hardware (`arm64-exclusive-progress`,
+leaves it standing, as on hardware. The JIT's software reservation also ends
+at the first dispatch end that finds it more than four dispatches or 64 guest
+instructions old, counted from its load-exclusive, so a pair the guest
+abandoned stops costing every vCPU its store tracking and its AOT code. That
+is a failure the architecture allows: a store-exclusive that then runs fails
+once, and its load-exclusive's site is never cut again (the store-exclusive
+after the cut marks it), so a longer sequence completes on its retry,
+whichever tasks run between its slices: AOT code stays out of the rest of a
+cut attempt, so the retry meets the slice ends the code before the bound met
+and no others, and the store-exclusive that marks a new site ends the run as
+a spent budget does, so that the retry starts with a fresh slice (a guest
+whose own retry path cannot fit a pair into one slice is the one case the
+renewal does not close; `cpu/arm64/jit/jit_reservation_life.hpp`;
+`arm64-exclusive-progress`,
 `arm64-exclusive-events`, `arm64-jit-exclusive_completion`,
 `arm64-jit-reservation_alias`, `arm64-jit-exclusive_run_fetch`,
 `arm64-jit-exclusive_run_runtime`, `arm64-jit-exclusive_run_contention`,
-`arm64-jit-a32-exclusive`,
+`arm64-jit-reservation_life`, `arm64-jit-a32-exclusive`,
 `guest-exclusive-progress-gadgets`/`-jit`).
 
 Both engines complete WFE and WFI at once and treat SEV and SEVL as no-ops, so
@@ -548,8 +597,8 @@ and every arm64 product presents all of it with no switch;
 `CpuEngine::run_aarch32` is the entry for a task in AArch32 state. The PC is a
 translation key
 ([`cpu/arm64/aarch32/guest_key.hpp`](../darwin/cpu/arm64/aarch32/guest_key.hpp))
-that carries the ISA, so one gadget cache, JIT arena and shared tier serve A64,
-A32 and T32. The compat `AT_HWCAP`/`AT_HWCAP2` words derive from the host the
+that carries the ISA, so one gadget cache and JIT arena serve A64, A32 and
+T32. The compat `AT_HWCAP`/`AT_HWCAP2` words derive from the host the
 selected engine presents, and a non-zero word is the kernel's whole evidence
 that a run executes AArch32. An entry in a state the kernel may not hand over is
 fatal, as is a fault address wider than 32 bits, which must never become a guest
@@ -601,9 +650,8 @@ FEXCore symbol.
 
 ### Translation caches and guest debugging
 
-The JIT's shared translation tier holds immutable guest identity and
-relocatable code only, links are scoped to an address space, and no persistent
-executor survives its runtime memory domain. The gadget cache tags slots and
+The JIT's links are scoped to an address space, and no persistent executor
+survives its runtime memory domain. The gadget cache tags slots and
 links by address space and reuses a same-generation stale program only after
 exact page-bounded word validation. Sweeping, renewal and the process byte
 budget are in the header comments of `darwin/cpu/gadget_cache_geometry.hpp`,
@@ -670,8 +718,8 @@ each on its own condition.
 
 The Android image's own arm64 libraries (`tools/aot/libraries.txt`) and the
 compiled Java of its boot image (every `boot*.oat` with code) are rewritten
-ahead of time by `tools/aot` into one blob, which the gadget engine runs as
-native code in place of its translation. The blob is a release artifact
+ahead of time by `tools/aot` into one blob, which the gadget engine and the
+arm64 JIT run as native code in place of their translation. The blob is a release artifact
 (`tools/aot/release_artifact.py`): built once from an accepted Android release,
 bound to its release ID, its system partition and the files the rewrite is a
 function of, and accepted with that release by
@@ -688,9 +736,21 @@ one has no AOT target, and the gadget executor compiles none of its hooks. The
 framework is text and read-only tables only:
 no data segment, no relocation, no executable allocation, so its pages are
 clean and file-backed and one copy serves every process at any load bias.
-`darwin/cpu/arm64/aot` is a gadget-kind CPU component whose only caller is
-`GadgetExecutor::run_aot`; it includes no engine and reaches memory only
-through the executor's TLB and `StaticGuestMemory::fetch`.
+The blob's layout is checked twice: the runtime admits its directory once, and
+only for a header, library records and page-digest hash that lie in order
+inside the blob, name only libraries and pages it holds and leave the hash a
+free slot; the artifact check (`verify`) also reads every library's entry
+table, so that no group names code outside its unit. The runtime does not read
+the tables before the guest runs.
+`darwin/cpu/arm64/aot` is shared arm64 CPU code: its targets are declared
+`shared`, so either engine kind may link them, and the engine factory
+selects it. The one blob it embeds, taken from a verified artifact or
+generated from the image, serves both engines, so the JIT reads no group
+anchor either. The series of entries one dispatch makes is one template
+(`cpu/arm64/aot/aot_entry_loop.hpp`) that an executor instantiates with a
+host of its own (`GadgetExecutor::run_aot`, the JIT's `AotHost`). The
+component includes no engine and reaches memory only through the executor's
+TLB and `StaticGuestMemory::fetch`.
 
 - Switch: the component is on wherever a product carries it and the launch boots
   the release the blob was made from (Release, below). `DARWIN_UML_AOT=0`
@@ -706,8 +766,9 @@ through the executor's TLB and `StaticGuestMemory::fetch`.
   release of its guest after Android's clean power-off ends the session, and
   the next boot in the process decides again, for the release it states. An
   application's own word is the boot request's `android_aot_disabled`, which
-  keeps the release out of the launch (Release, below): Andarium's Home switch
-  sets it at each start, on by default. An
+  keeps the release out of the launch (Release, below): Andarium has no switch
+  for it and sets it only for an automation launch that states
+  `ANDARIUM_AOT=0`. An
   archive of Andarium's Release configuration carries the component only when
   `accepted-aot.env` sets `LINEAGE24_ACCEPTED_AOT_ARCHIVES` to `yes`: the iOS
   device runtimes take the accepted artifact only then.
@@ -724,18 +785,75 @@ through the executor's TLB and `StaticGuestMemory::fetch`.
   of the system partition; the launcher (macOS and iOS) reads the same three
   values from the verified release it boots (`Storage::releaseIdentity()`) and
   states them to the emulator (`--aot-release=`). Selection compares them
-  before anything else: another release, a proof or test image, an updated
-  image whose blob is stale, or a launch that states none (a Linux guest, a
-  release with no identity, or a boot request with `android_aot_disabled`) runs
+  before anything else: another release, a proof or test image that is not
+  the one the blob was made from (a staged unsigned proof that commits to
+  its disk has two acceptable manifest digests, that of its own bytes and
+  that of the proof as built, and the launch states both; staging records
+  the second only after it hashed and verified the staged copy of the disk,
+  with that digest beside it (`proof_staging.staged_disk_sha256`), and both
+  readers honour it only where that digest, the producer's and the layout's
+  are one, so a directory staged without the check is named by its own bytes;
+  a staged proof whose recorded disk digest the layout contradicts, because
+  guest/ was refreshed with another disk, has no identity at all and states
+  none; the line names both when neither is the blob's), an
+  updated image whose blob is stale, or a launch that states none (a Linux
+  guest, a release with no identity, or a boot request with
+  `android_aot_disabled`) runs
   without the component under `auto` and fails
-  UNSUPPORTED under `on`, and allocates no AOT state. Only a launcher that
-  attaches an Android release states the release; the Linux launcher refuses
-  `--aot-release=` on its command line. The tests of a build with
-  `UML_AOT_DIAGNOSTICS` select it without a stated release; a product has no
-  such entry.
+  UNSUPPORTED under `on`, and allocates no AOT state. Each start writes one
+  line to stderr that says which it was: `Darwin AOT: entered release <ID>
+  (blob <n> bytes, <n> libraries)`, or `Darwin AOT: not entered:` and the
+  reason (turned off by the launch or the environment, the blob not valid, no
+  release stated, the release ID, the manifest digest or the system digest
+  differing with the digests to 12 hex digits, or a session that already runs
+  without it); a launch that insists on it (`on`) adds that it does not start,
+  and a build without the component says it has none, never the JIT's cache
+  budget. The line holds public values only, in every configuration. Only a
+  launcher that attaches an Android release states the release; the Linux
+  launcher refuses `--aot-release=` on its command line. The tests of a build
+  with `UML_AOT_DIAGNOSTICS` select it without a stated release; a product has
+  no such entry.
+- JIT host: the series runs in `JitExecutor::run_block` after the single-step
+  and trapped-FP checks and before the block lookup, for a guest outside an
+  SME mode, and charges at most the JIT's own chain limit (4096 instructions)
+  and 32 entries, so a vCPU stops and takes an interrupt as fast as with the
+  JIT alone. An entry runs inside the block store publication and is refused
+  while any vCPU holds a reservation, because the JIT tracks its stores then
+  and rewritten code cannot. A step is the JIT's one block at the PC, run in
+  the same call, and it ends the series. Whether an executor enters is fixed
+  when it is made, from the process's AOT choice; a session's executors are
+  made after the choice and drained with the session.
+- Memory: each executor's binder keeps its tables in one mapping (the
+  instances, the hash heads, the page slots and a ring of page states) and its
+  entry loop's state beside it. The page states of every instance of a binder
+  lie in the ring (`UML_AOT_PAGE_STATE_RING`, 1 MiB), so together they never
+  exceed it whatever `UML_AOT_INSTANCE_CAPACITY` is: a new instance takes the
+  next bytes, and the oldest instances are retired for them as for its place;
+  a ring shorter than the largest library leaves the binder without tables. A
+  JIT run charges the tables to its cache budget: every executor's, plus the
+  process's verdict table, come out of the budget before the executors'
+  caches are derived (`jit_cache_aot_charge`), so the wired memory and the
+  footprint do not grow. A budget whose remainder would leave an executor
+  less than the JIT can run with (the 256 MiB guest with 64 vCPUs) is the
+  JIT's alone: the geometry is unchanged, the launch does not select the
+  component, and `--aot=on` fails UNSUPPORTED. The geometry, the memory a
+  device prepares and the launch take that one decision. The gadget engine
+  charges nothing to a JIT budget.
 - Units: each library is a self-contained unit of the framework. Branches
   between libraries mapped in one address space stay in rewritten code when
   the target page is verified (below); any other target leaves to the engine.
+  The host resolves such a branch in the executor's cross table, which holds
+  the instances of the entered address space (128 at most, sorted by address;
+  one more is the engine's): a guess per 256 KiB of address names the entry
+  that last answered there, and a binary search over the table answers when
+  the guess is wrong. Every guess is checked against its entry, and a table
+  whose ranges overlap or are empty is scanned in order, so the answer is the
+  first entry of the table that holds the address whatever the guess was. The
+  table belongs to one executor, and one thread at a time uses that
+  executor and so rebuilds and reads the table; a pool's release and claim
+  order the hand-over to another thread. The generated code reads only its
+  first members and the answered entry's bias and page states
+  (`tools/aot/rewrite.py`).
 - Binding: the framework stores the SHA-256 of every guest page it stands
   for, whole and untruncated. A mapped text page authorizes native execution
   only after its own SHA-256 equals the stored one, made at the first entry
@@ -793,17 +911,62 @@ through the executor's TLB and `StaticGuestMemory::fetch`.
   it misaligned ends the entry after it commits, so the engine's check
   applies to every SP-based access.
 - Exit: whatever the framework does not inline stops with committed state and
-  the engine runs exactly that instruction, so faults, system calls, signals
-  and debugger exits are the engine's own. When such an instruction faults,
+  the engine runs exactly that instruction, so faults, signals and debugger
+  exits are the engine's own. An SVC leaves by an exit of its own, at the next
+  instruction, and the executor reports the system call as the engine's
+  gadget does. When such an instruction faults,
   the engine also runs it again where the guest resumes, without entering
-  rewritten code for it. An entry runs at most the engine's chaining limit, plus one unpaid run of
-  at most `RUN_LIMIT` (32) instructions and two more (the differential test's
-  `entry_bound`), and the executor goes on into the next entry only while
-  nothing the dispatcher checks has changed (the interrupt, mapping and
-  code-change sequences, SVCR, the FPCR trap enables), so interrupts and
-  shootdowns are noticed as they are in the engine. The limit counts
-  instructions, not bytes or time: one memory copy or set is one instruction
-  here as it is in the engine.
+  rewritten code for it. The entries of one dispatch run at most their host's
+  budget of instructions in all: the gadget executor's is 16384 (four times
+  the engine's chaining limit of 4096) and the JIT's is that chaining limit,
+  4096. The budget is charged as what the entries paid plus, for each entry,
+  the unpaid run of at most `RUN_LIMIT` (32) instructions it may have started
+  with, and the instructions the engine stepped; the last entry then runs its
+  own unpaid run and two more. A dispatch that ends in an entry therefore
+  runs at most 16418 instructions on the gadget engine and 4130 on the JIT
+  (the differential test's `entry_bound`, the host's budget plus 34), which
+  its worst shape (two unpaid prefixes in separate mappings, then a loop)
+  runs to on both hosts. One that ends in a step follows entries that stopped
+  inside the budget, so it runs at most the budget and one unpaid run and
+  then the step: one instruction on the gadget engine, inside 16418, and on
+  the JIT the translated block at the instruction, which holds up to 64
+  (`maximum_block_instructions`): 4096 + 32 + 64 = 4192, the test's
+  `dispatch_bound`. Its late-step row sweeps a counted loop that ends at a
+  vector load the engine runs, followed by 63 instructions, and a JIT
+  dispatch runs 4158 of them. A call that ran
+  any entry returns to the dispatcher for its poll, whatever it reported, and
+  does not go on into the engine's own block: on the gadget engine that block
+  runs up to the chaining limit before anything is read, and on the JIT it is
+  the block the JIT would compile and run, links included. The executor goes
+  on into the next entry only while nothing the dispatcher checks has changed
+  (the interrupt, mapping and code-change sequences, SVCR, the FPCR trap
+  enables) and the series has made fewer than 32 entries and spent less than
+  its budget, so interrupts and shootdowns are noticed as they are in the
+  engine and an entry that retires nothing cannot hold the vCPU. What waits
+  for the vCPU to return to its dispatcher therefore waits up to that many
+  instructions: interrupt and signal delivery, the quiesce a mapping change or
+  shootdown runs, and the stop token. The limit counts instructions, not
+  bytes or time: one memory copy or set is one instruction here as it is in
+  the engine.
+- Count: the instructions an entry reports are the budget it spent, exact only
+  in the diagnostic layouts that count each instruction. A charge point pays
+  for the run that follows it before the run executes, so an entry that
+  leaves early (a system call, a fault, an instruction the engine steps)
+  reports the paid rest of the run as retired, up to `RUN_LIMIT` for each
+  charge point on its path (a guest `ret` pays 33), and an instruction the
+  engine then steps is counted again by the step. A landing at a word that
+  is not a charge point pays nothing, which leaves the instructions of its
+  run (at most `RUN_LIMIT`) out of the count. A dispatch that ran an entry
+  reports at least one, except one that ends at a stepped instruction that
+  does not retire (a fault, an illegal instruction), which reports what it
+  paid: 0 after an unpaid prefix. A call retried after its step could not be
+  built (the JIT's compilation of the block failed) may charge the charge
+  point it paid before again. One dispatch never reports more than the entry
+  bound. The count ends the dispatch slice (the bound above charges the
+  unpaid runs the count leaves out); single step, signal frames, the
+  exclusive monitor and the guest's timers do not read it, so a difference
+  from the engine's count moves only when the vCPU returns to the dispatcher.
+  The differential test pins the number of each path on which they differ.
 - Admission: an address whose entries keep retiring too few instructions to
   repay the cost of entering and leaving is left to the engine, and is
   entered again from time to time to find out whether it has become worth
@@ -816,14 +979,21 @@ through the executor's TLB and `StaticGuestMemory::fetch`.
   through the executor on a miss (a scalar of more than one byte indexes the
   entry by its last byte and compares the tag with its first, so a page
   crossing misses; a stack access with an immediate offset inside one aligned
-  16-byte granule cannot cross a page and is probed by its first byte);
+  16-byte granule cannot cross a page and is probed by its first byte). A
+  miss on a load or store of general or vector registers (one register or a
+  pair, any offset or writeback) that crosses a page is performed by the
+  host routine from the registers the refill thunk saved, once both pages
+  translate for the access, and the code goes on at the next instruction on
+  the same page; any other crossing access, and one whose pages do not
+  translate, is the engine's;
   ordered accesses, the LSE atomic operations
   and compare-and-swap run as the host's own instruction on naturally aligned
   addresses. Advanced SIMD structure loads and stores (LD1 to LD4, ST1 to
   ST4, the lane forms and LDnR) run as the host's own instruction on the
   host address of the guest bytes when both ends are in pages the probe
-  holds. A page-crossing access, an unaligned address, an SP base, a pair
-  and an exclusive are the engine's. The epilogue of CPY, CPYF and SET (the
+  holds. An unaligned address, an SP base, a pair and an exclusive are the
+  engine's, as is a page-crossing access the refill routine does not
+  perform. The epilogue of CPY, CPYF and SET (the
   engine's option B, `darwin/cpu/arm64/detail/memory_copy_set.hpp`) runs in
   rewritten code for a small forward copy or set inside mapped pages; every
   other case calls the engine's own routine on the same registers. A fault,
@@ -930,6 +1100,11 @@ followed, stay read and are refused when their available flags are reserved. A
 write to the control or backend-request socket that fails because the front-end
 closed its end (`EPIPE`, `ECONNRESET`, `ENOTCONN`) ends the connection without a
 failure report; a write to a queue's call descriptor that fails still reports. A
+notification that descriptor does not take makes the thread wait for it, except
+for the Virtio-GPU device, whose thread also serves the renderer's timers: the
+used entries are published, and the notification stays pending for the queue,
+one however many entries, until the descriptor takes output; a stop of the
+queue, a reset and a replaced descriptor drop it. A
 `VRING_KICK` is accepted whatever the state of the rings: a kick on a disabled
 ring is handled as that ring's buffers are, and a kick that asks for no
 acknowledgement gets none.
@@ -946,7 +1121,9 @@ partly pending, is asked for again every 100 ms until it is claimed in full.
 **Request gate.** A service can be given a request gate, which another thread
 closes to hold the device's requests back: a closed gate lets no request reach
 the device, waits a bounded time for the one the device is running, and leaves
-later requests in their rings. Kernarium closes the GPU's gate as it enters the
+later requests in their rings, except that a device that parks (the GPU) has
+the requests it cannot answer taken out of the ring and kept in order with the
+ones it answered, so that those behind them are answered. Kernarium closes the GPU's gate as it enters the
 background, because a request that reached Metal after iOS revokes the host GPU
 would make the renderer's Vulkan device lost for good. A guest that ends cannot
 wait behind a held gate: the kernel reports its end through
@@ -954,7 +1131,16 @@ wait behind a held gate: the kernel reports its end through
 (`darwin/device/guest_end/guest_end.hpp`) are told, and the GPU service turns a
 closed gate to discarding, so every request completes with the device's answer
 for a request that did not run. `startNextConnection()` returns the gate to a
-plain hold for the next guest.
+plain hold for the next guest. The gate also tells how busy the guest's
+requests are: one that runs, one the device deferred behind a renderer fence
+and has not answered (the server reports the count), and when a request last
+began or ended. `holdWhenQuiet()` closes the gate once none runs, none is owed
+and none began or ended for the quiet time, or at the caller's deadline, and
+reports which (quiet counts only if its time was complete by the deadline); the
+decision and the closing are one step under the gate's lock, and the gate is
+open until then. A call that closes the gate ends the wait of the others. A
+device that asks (`wantsHoldNotice()`) is told of each closing on the server's
+thread (`holdBegun()`); the GPU answers the fences it owes then.
 
 The [Virtio video devices](../darwin/device/video/README.md) bridge the shared
 V4L2 drivers to the platform VideoToolbox decoder and encoder over their own
@@ -967,7 +1153,10 @@ from the host application to a service in the guest (adbd) with no listening
 socket on the host; the guest cannot open a connection to the host. The
 [Virtio GNSS device](../darwin/device/gnss/README.md) is the guest's
 `/dev/gnssN`: it carries the host's fixes as an NMEA stream while the guest has
-the receiver open, and nothing else of the host's location. The
+the receiver open, and nothing else of the host's location. The Android
+guest's Bluetooth controller is no device of `darwin/device`: it is the
+application's own, in `AndariumCore`, and talks to the guest's HAL over a
+vsock stream the host opens (port 5561). The
 [Virtio camera device](../darwin/device/camera/README.md) serves the host's cameras
 through the video wire, on a platform camera the caller supplies; a blocked
 session never opens a capture session.
@@ -1043,6 +1232,30 @@ guest. A guest that restarts itself is a new guest on the same machine, so
 picture and opens a fresh one, while clients stay connected. The request gate
 belongs to the service, not the connection. Nothing enforces that a new guest's
 host-visible blob starts zeroed.
+
+The sound device offers the guest two playback streams, which the host mixes,
+and one capture stream; the output is as active as its more active stream. The
+application that hosts the guest sets how the output behaves while it is not in
+front and hears what the guest's sound does, through the runtime API (`set_audio_background`, with the
+front, paused and media modes, `set_audio_media_paused`, the media cushion's `set_audio_cushion` and
+`audio_cushion_command`, and `set_audio_activity_callback`). Both belong to
+the process and not to a boot: a setting made between two guests reaches the
+next. Paused plays nothing and holds no audio session while the device paces the
+guest on its clock, so the system can suspend the application; media keeps the
+audio session across a release of the stream until the host holds the guest.
+From the host's hold on a guest confirmed asleep to its resume the output
+behaves as paused; the runtime's one participant (see the hold below) begins
+and ends that hold, and the hold is accepted only when the device's thread is
+outside every call and has acknowledged it. The
+events are the output's start, stop and release, a minute of digital silence
+(or of a running stream given nothing) and the sound that ends it; they come in
+order on the sound thread, and the loader queues each, at most 32, to the main
+queue. `get_audio_activity` reads the state
+they leave. The application observes the interruptions of
+the session and the loss of the route from iOS itself. Neither mode opens or closes the microphone, which the
+application closes through `set_microphone`.
+[`darwin/device/audio/README.md`](../darwin/device/audio/README.md) owns the
+device side.
 
 ### Local stream sockets
 
@@ -1186,9 +1399,10 @@ host's thermal state and memory pressure as the stall watch observed them, the
 gadget cache's reliefs, shed accounts, renewals and largest open account, the
 CPU time of the process and of the vCPU carriers, the performance-core share
 and energy from the task's power information (`TASK_POWER_INFO_V2`) and, on
-macOS only, the cycles from `proc_pid_rusage`; a row of the older history
-sums the checkpoints it stands for, and the checkpoint reads them all without a
-lock, a thread or a timer of its own (`RunFigures`).
+macOS only, the cycles from `proc_pid_rusage`, and how long the application
+held the vCPUs down and raised them (`platform/background_figures.hpp`); a row
+of the older history sums the checkpoints it stands for, and the checkpoint
+reads them all without a lock, a thread or a timer of its own (`RunFigures`).
 Reading malloc's term stalls every thread that allocates, so it is read only at
 the first checkpoint and when the footprint climbs 64 MiB past the highest
 reading's (`memory_malloc_reading_due`); every checkpoint also writes the
@@ -1313,6 +1527,26 @@ is closed at 1.5 s after the edge and drained 2.5 s after it at the latest; a bo
 that fires while the other caller waits for the camera holds at once and ends that
 wait, and two holds that meet wait for a request that is running once.
 
+The hold of an Android guest that is kept running behind its screen
+(`hold_gpu_when_idle`, runtime API 52) is taken once the guest's GPU requests
+have been quiet, because the screen's windows finish their requests as it goes
+off and a hold in the middle leaves the application in front waiting on a fence
+until the return. After the application turns the screen off, the call holds when
+no request has run, been owed an answer behind a fence, begun or ended for the
+quiet time (200 ms), or at its limit, whichever comes first, and reports which
+and how long it waited (to the closing of the gate). The limit is what the edge's
+bound (1.5 s after the edge) has left, and the camera's wait of a hold of 1 runs
+inside it, so the gate is closed by the bound's time and drained 2.5 s after the
+edge at the latest, as for a hold that waits for nothing. The limit is one
+deadline, fixed at the call: the wait for the runtime's mutex (a reader of the
+guest's graphics memory may hold it) counts to it, and a call that gets the
+mutex late closes the gate at once. The camera is told its video ended even when
+nothing is left of the limit, with no wait for the guest to stop it. The
+runtime's mutex is held for the wait: the bound that takes the hold at its
+deadline meets the call there and finds the gate closed. A hold that follows no
+screen-off (the pause modes, a Picture in Picture window) stays immediate. Work a Venus guest submits through its shared ring, not
+through a request, is not seen by the gate; the limit covers it.
+
 The kernel's whole-file disk locks pass through the host's guest-file registry
 (`platform/guest_files`). On iOS, iPadOS, the Simulator and in Designed for
 iPad the registry keeps them itself and locks no host file, because iOS
@@ -1364,7 +1598,13 @@ order is the contract:
   (`runtime/kernel_threads`). A thread is held only where it holds none of the
   allocator's, C library's or runtime's locks; otherwise it is let go and tried
   again. If every thread is not held within a bounded time, nothing is held or
-  written and the guest stays wired and resident.
+  written and the guest stays wired and resident. The moment is accepted only
+  when no thread owns the guest file registry and the process's one registered
+  participant (`runtime/guest_hold_participant.*`, empty unless the runtime
+  fills it) has given way to the hold. The participant is begun when the
+  guest's suspension is confirmed, and ended after the threads and the RAM are
+  back and before the wake, when the guest is handed back for a restart or a
+  power-off, or with the handle that began it.
 - **Write.** The held pages go to an unlinked image in the application's
   `$TMPDIR` in hashed chunks, each taken off the footprint once written. The
   file holds no lock, because iOS terminates an application that holds a file

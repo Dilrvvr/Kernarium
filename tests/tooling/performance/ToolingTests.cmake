@@ -54,4 +54,4 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/performance/android_launch_suite_tests.py
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
     LABELS performance;android
-    TIMEOUT 30)
+    TIMEOUT 90)

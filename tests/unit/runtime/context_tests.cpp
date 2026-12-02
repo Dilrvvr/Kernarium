@@ -27,6 +27,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <fcntl.h>
 #include <poll.h>
 #include <ranges>
 #include <span>
@@ -1079,11 +1080,45 @@ void test_stated_memory_limit_sizes_the_gadget_cache_budget()
 	(void)uml::runtime::set_gadget_cache_budget(0, std::size_t{1} << 30, 1);
 }
 
+/* The question whether the JIT's memory is prepared for a guest changes
+ * nothing, the once-only line of a malformed memory-limit setting included:
+ * the first start that reports it still does. */
+void test_jit_query_does_not_report_a_malformed_memory_limit()
+{
+	constexpr std::size_t mib = 1024U * 1024U;
+	const char *saved = std::getenv(uml::platform::memory_limit_variable);
+	const std::string kept = saved != nullptr ? saved : "";
+	uml::runtime::set_process_memory_limit(0);
+	::setenv(uml::platform::memory_limit_variable, "not-a-number", 1);
+	std::fflush(stderr);
+	int channel[2];
+	require(::pipe(channel) == 0, "no pipe");
+	const int before = ::dup(STDERR_FILENO);
+	::dup2(channel[1], STDERR_FILENO);
+	::close(channel[1]);
+	const bool prepared =
+		uml::runtime::jit_memory_prepared_for(1536 * mib, 4, 64 * mib);
+	std::fflush(stderr);
+	::dup2(before, STDERR_FILENO);
+	::close(before);
+	::fcntl(channel[0], F_SETFL, O_NONBLOCK);
+	char buffer[64];
+	const auto count = ::read(channel[0], buffer, sizeof buffer);
+	::close(channel[0]);
+	if (saved != nullptr)
+		::setenv(uml::platform::memory_limit_variable, kept.c_str(), 1);
+	else
+		::unsetenv(uml::platform::memory_limit_variable);
+	require(!prepared, "a process with no preparation answered yes");
+	require(count <= 0, "the query reported a malformed memory limit");
+}
+
 } // namespace
 
 int main()
 {
 	try {
+		test_jit_query_does_not_report_a_malformed_memory_limit();
 		test_pre_run_memory_domain_is_retired_before_run();
 		test_pre_run_execution_states_do_not_cross_run_boundary();
 		test_rejected_begin_preserves_active_execution_state();

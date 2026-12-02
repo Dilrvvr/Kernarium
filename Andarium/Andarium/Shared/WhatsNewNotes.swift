@@ -8,17 +8,20 @@ import SwiftUI
 struct WhatsNewSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    /// The releases as they were when the notes opened: the ribbon may be
-    /// put away while they show.
+    /// The launch's releases as they were when the notes opened, with every
+    /// entry: the ribbon may be put away while they show, and what the device
+    /// shows may still change (`WhatsNewModel.shown`), which the body asks
+    /// each time. The sheet takes them from the model itself, so it is never
+    /// handed a list already cut to what the device showed at that moment.
     @State private var releases: [WhatsNewRelease]
 
-    init(releases: [WhatsNewRelease]) {
-        _releases = State(initialValue: releases)
+    init(opening whatsNew: WhatsNewModel) {
+        _releases = State(initialValue: whatsNew.pending)
     }
 
     var body: some View {
         NavigationStack {
-            WhatsNewNotesList(releases: releases)
+            WhatsNewNotesList(releases: model.whatsNew.shown(releases))
                 .navigationTitle("What\u{2019}s New")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

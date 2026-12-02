@@ -145,7 +145,7 @@ share:
   template-owned and can be disabled per program through `BuildOptions`.
   `UML_GADGET_EXECUTION_HISTOGRAM` is a default-off diagnostic build whose
   streams measure instruction mix, never speed.
-- **JIT.** Private and shared translation caches derive from one process
+- **JIT.** Each executor's translation cache derives from one process
   budget (`cpu/arm64/jit/jit_cache_geometry.hpp`). Links live in
   executor-private writable data outside executable mappings and are scoped to
   an address space. The semantic slow path performs each atomic, exclusive and

@@ -4,14 +4,14 @@ import AndariumCore
 import UIKit
 
 /// The release notes and the stored record of the preview's What's New
-/// screens. The notes of builds 16, 12, 11 and 9 are the bundled ones; those
-/// of builds 5 and 4 are made up, to stand in for releases a person skipped
-/// (the application bundles notes from build 9 on). A device keeps the record
-/// in its defaults.
+/// screens. The notes of builds 19, 16, 12, 11 and 9 are the bundled ones;
+/// those of builds 5 and 4 are made up, to stand in for releases a person
+/// skipped (the application bundles notes from build 9 on). A device keeps the
+/// record in its defaults.
 enum WhatsNewPreview {
     /// The build the preview's What's New screens run.
-    static let currentBuild = 16
-    static let appVersion = "1.1 (16)"
+    static let currentBuild = 19
+    static let appVersion = "1.2 (19)"
 
     static let releases: [WhatsNewRelease] = WhatsNewCatalog.load() + [
         WhatsNewRelease(build: 5, version: "1.0 (5)", date: "2026-11-09", entries: [
@@ -42,10 +42,10 @@ enum WhatsNewPreview {
 
     /// The screens of the design, and what each one stands for.
     static let screens: Set<String> = [
-        "whatsnew",                // first launch after the update to build 16
+        "whatsnew",                // first launch after the update to build 19
         "whatsnew-open",           // its notes, opened from the ribbon
-        "whatsnew-skipped",        // first launch after skipping builds 4 to 15
-        "whatsnew-skipped-open",   // the notes of all six
+        "whatsnew-skipped",        // first launch after skipping builds 4 to 18
+        "whatsnew-skipped-open",   // the notes of all seven
         "whatsnew-update",         // the update also carries a new Android release
         "whatsnew-limited",        // a device that offers no more than 4 GiB
         "whatsnew-dismissed",      // the ribbon put away: Home as always
@@ -62,17 +62,18 @@ enum WhatsNewPreview {
     private static let unsupportedScreens: Set<String> = ["whatsnew-unsupported", "whatsnew-unsupported-open"]
 
     /// The record a screen's launch finds, and whether the install has a
-    /// guest: a record of build 12 is the update to 16, of build 5 the update
-    /// from the first public release, of build 3 an update that skipped
-    /// five releases.
+    /// guest: a record of build 16 is the update to 19, of build 12 the update
+    /// that also carries build 16's notes, of build 5 the update from the first
+    /// public release, of build 3 an update that skipped six releases.
     private static func stored(for screen: String) -> WhatsNewRecord? {
         switch screen {
         case "whatsnew-skipped", "whatsnew-skipped-open": WhatsNewRecord(seenBuild: 3)
         case "whatsnew-limited": WhatsNewRecord(seenBuild: 5)
+        case "whatsnew-unsupported", "whatsnew-unsupported-open": WhatsNewRecord(seenBuild: 12)
         case "whatsnew-dismissed", "whatsnew-info", "whatsnew-history":
             WhatsNewRecord(seenBuild: currentBuild)
         case "whatsnew-fresh": nil
-        default: WhatsNewRecord(seenBuild: 12)
+        default: WhatsNewRecord(seenBuild: 16)
         }
     }
 
@@ -93,7 +94,8 @@ enum WhatsNewPreview {
                 graphicsMiB: { memory, _ in max(limitMiB - 900 - memory, 352) }
             ),
             freeStorageBytes: UInt64((pad ? 118.3 : 41.6) * Double(Limits.bytesPerGiB)),
-            idiom: pad ? .pad : .phone, hasHaptics: !pad, hasCompass: true, hasCamera: true
+            idiom: pad ? .pad : .phone, hasHaptics: !pad, hasCompass: true, hasCamera: true,
+            memoryEntitlements: .notApplicable
         )
     }
 

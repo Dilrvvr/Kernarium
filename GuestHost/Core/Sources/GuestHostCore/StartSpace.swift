@@ -28,8 +28,7 @@ public struct StartSpace: Equatable, Sendable {
     /// What is the matter, in the figures the device has now; `device` is
     /// what the screen calls it: "iPad", "iPhone".
     public func message(device: String) -> String {
-        "Starting needs \(Formats.size(bytes: neededBytes)) free for the guest's own writes. "
-            + "This \(device) has \(Formats.size(bytes: freeBytes)) free."
+        "Starting needs \(Formats.size(bytes: neededBytes)) free; this \(device) has \(Formats.size(bytes: freeBytes))."
     }
 
     /// The way on, where the screen cannot say it any other way.

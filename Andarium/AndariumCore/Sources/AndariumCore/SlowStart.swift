@@ -16,7 +16,10 @@ import Foundation
 /// A guest's first start, and the first start after an update, do work that a
 /// later start does not (Android sets itself up, or optimizes its apps): they
 /// are given longer before the notice, and the notice does not say the start
-/// is slower than usual.
+/// is slower than usual. An update that boots Magisk is the exception to the
+/// longer wait: a Magisk module can keep Android from finishing it with the
+/// kernel alive, and Stop is where the person reaches a safe start, so such a
+/// start shows the notice after the ordinary time and keeps the plain wording.
 ///
 /// The type holds readings of one monotonic clock that does not count the time
 /// the guest is held (`GuestRunClock`) and nothing else: whoever owns it
@@ -33,6 +36,9 @@ public struct SlowStart: Equatable, Sendable {
     /// The start is one that is long by its nature: a first start, or the
     /// first after an update.
     public private(set) var longByNature = false
+    /// The start is an update that boots the Magisk ramdisk: it waits as long
+    /// as an ordinary start before the notice, and says what a long start says.
+    public private(set) var rootedUpdate = false
     /// The notice is up.
     public private(set) var showing = false
     /// The person asked to stop the start, and the run has not ended yet.
@@ -44,7 +50,7 @@ public struct SlowStart: Equatable, Sendable {
 
     /// How long the start under way runs before the notice.
     public var patience: TimeInterval {
-        longByNature ? Self.firstStartThreshold : Self.threshold
+        longByNature && !rootedUpdate ? Self.firstStartThreshold : Self.threshold
     }
 
     /// Whether a start of `kind` is long by its nature.
@@ -56,11 +62,16 @@ public struct SlowStart: Equatable, Sendable {
     /// `firstBootPending` says that the guest's first Android boot has not been
     /// seen to complete (`InstanceFiles.firstBootPending`): an ordinary start
     /// of such a guest is its first still, though the data disk exists. A
-    /// Recovery start is not the boot that completes it.
-    public mutating func begin(at reading: TimeInterval, kind: BootKind = .normal, firstBootPending: Bool = false) {
+    /// Recovery start is not the boot that completes it. `rooted` says that the
+    /// start boots the Magisk ramdisk: with an update (`.upgrade`) it has the
+    /// ordinary patience.
+    public mutating func begin(
+        at reading: TimeInterval, kind: BootKind = .normal, firstBootPending: Bool = false, rooted: Bool = false
+    ) {
         self = SlowStart()
         began = reading
         longByNature = Self.isLongByNature(kind) || (kind == .normal && firstBootPending)
+        rootedUpdate = rooted && kind == .upgrade
     }
 
     /// Android restarted the guest in place. The start continues when it was

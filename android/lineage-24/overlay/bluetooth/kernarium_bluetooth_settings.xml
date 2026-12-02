@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!--
+     The Settings pages that need Bluetooth. Their manifest disables them (a device without
+     Bluetooth has nothing to show there), and SystemConfig applies this file to the packages it
+     scans only when it reads this directory, which is for a host that offers Bluetooth: no
+     component state is written, so none survives into a boot without the host's controller.
+     Settings' BluetoothComponentReset returns these components to the default state once
+     after an image update, so a state that an earlier image stored does not win over this file.
+     The first six are the connected devices, connection preferences, Bluetooth dashboard,
+     device details, previously connected and the Bluetooth settings alias; the last is the
+     old connected devices shortcut. The pairing, device picker, hearing device and audio
+     sharing pages stay disabled.
+-->
+<permissions>
+    <component-override package="com.android.settings">
+        <component class="com.android.settings.Settings$ConnectedDeviceDashboardActivity" enabled="true" />
+        <component class="com.android.settings.Settings$AdvancedConnectedDeviceActivity" enabled="true" />
+        <component class="com.android.settings.Settings$BluetoothDashboardActivity" enabled="true" />
+        <component class="com.android.settings.Settings$BluetoothDeviceDetailActivity" enabled="true" />
+        <component class="com.android.settings.Settings$PreviouslyConnectedDeviceActivity" enabled="true" />
+        <component class="com.android.settings.bluetooth.BluetoothSettings" enabled="true" />
+        <component class="com.android.settings.Settings$BluetoothSettingsActivity" enabled="true" />
+    </component-override>
+</permissions>

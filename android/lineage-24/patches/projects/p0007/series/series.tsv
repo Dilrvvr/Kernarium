@@ -21,3 +21,7 @@ patch	display-use-the-default-configuration-s-refresh-rate-throttling-map.patch
 patch	SystemConfig-read-the-compass-feature-only-when-the-host-has-a-magne.patch
 patch	SensorPrivacy-no-reminder-for-a-camera-that-the-hardware-toggle-bloc.patch
 patch	ActivityThread-load-the-old-app-layer-for-apps-switched-on.patch
+patch	CutoutSpecification-read-an-unparsable-specification-as-no-cutout.patch
+patch	Idmap2Service-sync-the-files-of-a-fabricated-overlay.patch
+patch	SystemConfig-read-Bluetooth-only-when-the-host-has-a-controller.patch
+patch	OverlayManagerService-take-the-display-edges-shape-the-host-states-a.patch

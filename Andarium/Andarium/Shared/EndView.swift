@@ -88,7 +88,7 @@ struct EndWords: Equatable {
             headline = String(localized: "The virtual machine could not start")
             advice = end.canLowerMemory(leastOfferedMiB: leastOfferedMiB)
                 ? String(
-                    localized: "This device could not give it \(Formats.size(mib: memoryRefusedMiB)) of memory. Close Andarium in the App Switcher and open it again, then lower the memory with Edit under Virtual machine."
+                    localized: "This device couldn’t give it \(Formats.size(mib: memoryRefusedMiB)) of memory. Close Andarium in the App Switcher and reopen it, then lower the memory with Edit under Virtual machine."
                 )
                 : again
         } else {

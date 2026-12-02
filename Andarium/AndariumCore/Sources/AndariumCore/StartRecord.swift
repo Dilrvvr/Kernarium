@@ -13,8 +13,12 @@ import Foundation
 /// that finds a start record and no session record of its own marks the start
 /// `orphaned`, which belongs to no session whatever its process and time say.
 public struct StartRecord: Equatable, Sendable {
-    /// The first line.
-    public static let layout = "uml-start 1"
+    /// The first line. The first layout (`uml-start 1`) had no engine line and
+    /// could carry the retired word `not-used-with-jit`; the app still reads
+    /// it, so that an older record in a report parses, and a record read from
+    /// it is written back as it was.
+    public static let layout = "uml-start 2"
+    private static let firstLayout = "uml-start 1"
 
     /// The longest a record is read: it has a few short lines.
     public static let maximumBytes = 1024
@@ -24,8 +28,20 @@ public struct StartRecord: Equatable, Sendable {
     /// them is not a time any clock gave.
     public static let seconds = 0...(1 << 53)
 
+    /// The engine a start ran on.
+    public enum Engine: String, Equatable, Sendable, CaseIterable {
+        /// The JIT engine.
+        case jit
+        /// The gadget engine: what runs when no debugger prepared the JIT's
+        /// memory, or when the launch keeps the gadgets.
+        case gadgets
+    }
+
     /// Whether the translated system libraries were on for the start.
     public var translatedLibraries: TranslatedLibrariesStart.Word
+    /// The engine the start ran on, which is what ran and not what was asked
+    /// for; nil in a record of the first layout, which did not say.
+    public var engine: Engine?
     /// The process that made the start.
     public var processID: Int
     /// When it made it, to the second, as the session record's own times are.
@@ -35,8 +51,12 @@ public struct StartRecord: Equatable, Sendable {
     /// unmatched, though a retained session's process and time may also fit.
     public var orphaned: Bool
 
-    public init(translatedLibraries: TranslatedLibrariesStart.Word, processID: Int, at: Date, orphaned: Bool = false) {
+    public init(
+        translatedLibraries: TranslatedLibrariesStart.Word, engine: Engine?, processID: Int, at: Date,
+        orphaned: Bool = false
+    ) {
         self.translatedLibraries = translatedLibraries
+        self.engine = engine
         self.processID = processID
         self.at = Date(timeIntervalSince1970: at.timeIntervalSince1970.rounded(.down))
         self.orphaned = orphaned
@@ -44,7 +64,11 @@ public struct StartRecord: Equatable, Sendable {
 
     /// The file's text.
     public var text: String {
-        "\(Self.layout)\ntranslated-libraries \(translatedLibraries.rawValue)\n"
+        // The first layout cannot say the engine, so a record read from it is
+        // written as it was.
+        let layout = engine == nil ? Self.firstLayout : Self.layout
+        let engineLine = engine.map { "engine \($0.rawValue)\n" } ?? ""
+        return "\(layout)\ntranslated-libraries \(translatedLibraries.rawValue)\n\(engineLine)"
             + "process \(processID)\nat \(Int(at.timeIntervalSince1970))\n" + (orphaned ? "orphan 1\n" : "")
     }
 
@@ -61,8 +85,10 @@ public struct StartRecord: Equatable, Sendable {
     /// Reads a record's text; nil when it is not one.
     public init?(text: String) {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
-        guard lines.first == Substring(Self.layout) else { return nil }
+        let second = lines.first == Substring(Self.layout)
+        guard second || lines.first == Substring(Self.firstLayout) else { return nil }
         var word: TranslatedLibrariesStart.Word?
+        var engine: Engine?
         var process: Int?
         var seconds: Int?
         var orphan = false
@@ -71,6 +97,7 @@ public struct StartRecord: Equatable, Sendable {
             let value = String(line[line.index(after: space)...])
             switch line[..<space] {
             case "translated-libraries": word = TranslatedLibrariesStart.Word(rawValue: value)
+            case "engine" where second: engine = Engine(rawValue: value)
             case "process": process = Int(value)
             case "at": seconds = Int(value)
             case "orphan": orphan = value == "1"
@@ -80,7 +107,11 @@ public struct StartRecord: Equatable, Sendable {
         // A record that does not say whose start it is cannot be told from
         // another's, so it is not one.
         guard let word, let process, let seconds, Self.seconds.contains(seconds) else { return nil }
+        // The second layout says the engine and retired the word the first one
+        // used for a start on the JIT.
+        guard !second || (engine != nil && word != .notUsedWithJit) else { return nil }
         translatedLibraries = word
+        self.engine = engine
         processID = process
         at = Date(timeIntervalSince1970: TimeInterval(seconds))
         orphaned = orphan

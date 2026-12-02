@@ -7,6 +7,8 @@
 #include "memory/guest_ram_commitment.hpp"
 #include "named_spinner.hpp"
 #include "named_tests.hpp"
+#include "platform/audio_figures.hpp"
+#include "platform/background_figures.hpp"
 #include "platform/frame_figures.hpp"
 #include "platform/host_state_figures.hpp"
 #include "require.hpp"
@@ -329,6 +331,197 @@ void frames_and_the_longest_gap_across_a_checkpoint()
 	platform::forgetFrameGaps();
 }
 
+/* The host output's underruns are the sound device's own count, read where it
+ * was noted; the figure is a total, which the record differences. */
+void the_audio_underruns_are_the_output_s_own_count()
+{
+	using uml::runtime::RunFigures;
+	namespace platform = uml::platform;
+	const auto before = uml::runtime::run_figures(false);
+	require((before.sources & RunFigures::audio) != 0 &&
+		before.audio_underruns == platform::audioFigures().underruns,
+		"the figures do not read the output's count");
+	platform::noteAudioUnderrun();
+	platform::noteAudioUnderrun();
+	platform::noteAudioUnderrun();
+	const auto after = uml::runtime::run_figures(false);
+	require(after.audio_underruns == before.audio_underruns + 3,
+		"the underruns the output noted were not counted");
+	require(uml::runtime::run_figures(true).audio_underruns ==
+			after.audio_underruns,
+		"a new session reset a total");
+}
+
+/* How long the application held the vCPUs down and raised them is its own
+ * count, read where it was noted: the stretch in progress counts, and a total
+ * does not fall. */
+void the_background_times_are_the_applications_own_count()
+{
+	using uml::runtime::RunFigures;
+	namespace platform = uml::platform;
+	platform::forgetBackgroundFigures();
+	/* On a clock the test moves. */
+	platform::noteBackgroundThrottle(true, 1'000);
+	platform::noteBackgroundRaise(true, 4'000);
+	auto figures = platform::backgroundFigures(6'000);
+	require(figures.throttle_ns == 5'000 && figures.raise_ns == 2'000,
+		"the stretches in progress were not counted");
+	platform::noteBackgroundRaise(false, 7'000);
+	platform::noteBackgroundThrottle(true, 7'500);
+	figures = platform::backgroundFigures(9'000);
+	require(figures.throttle_ns == 8'000 && figures.raise_ns == 3'000,
+		"an end or a repeated note changed what was counted");
+	platform::noteBackgroundThrottle(false, 9'500);
+	platform::noteBackgroundThrottle(false, 9'900);
+	platform::noteBackgroundRaise(true, 10'000);
+	platform::noteBackgroundRaise(false, 10'250);
+	figures = platform::backgroundFigures(20'000);
+	require(figures.throttle_ns == 8'500 && figures.raise_ns == 3'250,
+		"a stretch that ended kept counting, or a second one was lost");
+	/* The run figures read the same count, and a source that answers says so. */
+	platform::forgetBackgroundFigures();
+	platform::noteBackgroundThrottle(true);
+	const auto before = uml::runtime::run_figures(false);
+	std::this_thread::sleep_for(std::chrono::milliseconds{30});
+	const auto after = uml::runtime::run_figures(false);
+	require((after.sources & RunFigures::background) != 0,
+		"the background times were not read");
+	require(after.throttle_ns >= before.throttle_ns + 25'000'000ULL &&
+			after.raise_ns == 0,
+		"a throttle in force was not counted in the run figures");
+	platform::noteBackgroundThrottle(false);
+	const auto ended = uml::runtime::run_figures(false);
+	std::this_thread::sleep_for(std::chrono::milliseconds{10});
+	require(uml::runtime::run_figures(true).throttle_ns == ended.throttle_ns,
+		"a throttle that ended went on counting, or a new session reset a total");
+	platform::forgetBackgroundFigures();
+}
+
+/* A reader never meets a writer in the middle of a change, because the count
+ * is one word: the sequence that a writer paused inside its change used to give
+ * (10000 ms, then 0, then 12000 ms, which the row then charged to its two
+ * seconds) cannot be read, and what is read at any moment is the count of the
+ * moment. */
+void the_background_times_have_no_half_changed_state()
+{
+	namespace platform = uml::platform;
+	constexpr std::uint64_t ms = 1'000'000ULL;
+	platform::forgetBackgroundFigures();
+	platform::noteBackgroundThrottle(true, 0);
+	require(platform::backgroundFigures(10'000 * ms).throttle_ns == 10'000 * ms,
+		"a stretch in progress was not counted to the moment");
+	/* The writer ends the stretch at 11 s; a reader before and after reads the
+	 * same totals as the stretch's own, with nothing lost and nothing twice. */
+	require(platform::backgroundFigures(10'900 * ms).throttle_ns == 10'900 * ms,
+		"a reading before the end was not the stretch so far");
+	platform::noteBackgroundThrottle(false, 11'000 * ms);
+	require(platform::backgroundFigures(11'500 * ms).throttle_ns == 11'000 * ms,
+		"a reading after the end was not the whole stretch");
+	require(platform::backgroundFigures(12'000 * ms).throttle_ns == 11'000 * ms,
+		"a total went on counting after the end");
+	platform::forgetBackgroundFigures();
+}
+
+/* The reader takes its clock before it loads the words, so a writer that
+ * finishes in between leaves a reading that the meter keeps: the sequence that
+ * took the clock after the word (a pause in between, then a row of 19 ms with
+ * 103 ms of throttle in it, then a total that fell to 18 ms) gives a row that
+ * is within its span, and the readings after it do not fall. A stretch that
+ * begins in between counts nothing yet, and is not a total that wrapped. */
+void the_background_times_are_a_total_the_meter_keeps()
+{
+	namespace platform = uml::platform;
+	constexpr std::uint64_t ms = 1'000'000ULL;
+	platform::forgetBackgroundFigures();
+	platform::noteBackgroundThrottle(true, 0);
+	platform::noteBackgroundRaise(true, 0);
+	const auto first = platform::backgroundFigures(1 * ms);
+	/* The reader's clock reads 18 ms; the writers end both stretches at 18 ms
+	 * before it loads the words. */
+	const std::uint64_t clock = 18 * ms;
+	platform::noteBackgroundThrottle(false, 18 * ms);
+	platform::noteBackgroundRaise(false, 18 * ms);
+	const auto second = platform::backgroundFigures(clock);
+	const std::uint64_t span = clock - 1 * ms;
+	require(second.throttle_ns - first.throttle_ns <= span &&
+			second.raise_ns - first.raise_ns <= span,
+		"a row counted more than its span of a stretch that ended in the read");
+	const auto third = platform::backgroundFigures(40 * ms);
+	require(third.throttle_ns == 18 * ms && third.raise_ns == 18 * ms,
+		"the meter did not end with the stretch's own total");
+	require(second.throttle_ns <= third.throttle_ns && second.raise_ns <= third.raise_ns &&
+			second.throttle_ns >= first.throttle_ns && second.raise_ns >= first.raise_ns,
+		"a reading passed the total the meter keeps, or fell below an earlier one");
+	/* A stretch that began after the reader's clock: 1 ms were counted before
+	 * it, and the stretch began at 5 ms, the clock read 3 ms. */
+	platform::forgetBackgroundFigures();
+	platform::noteBackgroundThrottle(true, 0);
+	platform::noteBackgroundThrottle(false, 1 * ms);
+	platform::noteBackgroundThrottle(true, 5 * ms);
+	const auto early = platform::backgroundFigures(3 * ms);
+	require(early.throttle_ns <= 1 * ms,
+		"a stretch that began after the reader's clock was counted, or wrapped");
+	require(platform::backgroundFigures(7 * ms).throttle_ns == 3 * ms,
+		"the stretch was not counted from its beginning");
+	platform::forgetBackgroundFigures();
+}
+
+/* Writers that change the counts as fast as they can, each on a clock of its
+ * own that the test moves, and a reader that reads as fast as it can: no
+ * reading passes the clock it counts to, and when the writers are done the
+ * totals are exactly the stretches they made, so that nothing a reader met in
+ * the middle of a change is lost. */
+void the_background_times_hold_under_writers()
+{
+	namespace platform = uml::platform;
+	constexpr std::uint64_t changes = 200'000;
+	constexpr std::uint64_t quantum = 1'000;
+	platform::forgetBackgroundFigures();
+	std::atomic<std::uint64_t> throttle_clock{0};
+	std::atomic<std::uint64_t> raise_clock{0};
+	std::thread throttle{[&] {
+		for (std::uint64_t index = 0; index < changes; ++index)
+			platform::noteBackgroundThrottle(index % 2 == 0,
+				throttle_clock.fetch_add(quantum) + quantum);
+	}};
+	std::thread raise{[&] {
+		for (std::uint64_t index = 0; index < changes; ++index)
+			platform::noteBackgroundRaise(index % 2 == 0,
+				raise_clock.fetch_add(quantum) + quantum);
+	}};
+	std::uint64_t reads = 0;
+	const auto read_once = [&] {
+		/* The clocks first and the words after, as the figures read them; a
+		 * writer that changes a word in between is later than the clock, so
+		 * the reading may be a total of a moment after it, which the clocks
+		 * read after the words still cover. */
+		const std::uint64_t throttle_now = throttle_clock.load();
+		const std::uint64_t raise_now = raise_clock.load();
+		const auto throttle_word = uml::platform::detail::throttleMeter.load();
+		const auto raise_word = uml::platform::detail::raiseMeter.load();
+		const std::uint64_t throttle_after = throttle_clock.load();
+		const std::uint64_t raise_after = raise_clock.load();
+		require(throttle_word.at(throttle_now) <= throttle_after &&
+				raise_word.at(raise_now) <= raise_after,
+			"a total passed the clock it counted to");
+		++reads;
+	};
+	while (throttle_clock.load() < changes * quantum ||
+		raise_clock.load() < changes * quantum)
+		read_once();
+	throttle.join();
+	raise.join();
+	read_once();
+	require(reads > 1000, "the reader did not run");
+	/* Every stretch is one quantum long, and half the changes began one. */
+	const auto ended = platform::backgroundFigures(
+		std::max(throttle_clock.load(), raise_clock.load()) + quantum);
+	require(ended.throttle_ns == changes / 2 * quantum &&
+			ended.raise_ns == changes / 2 * quantum,
+		"a stretch was lost, or counted twice, under concurrent readers");
+	platform::forgetBackgroundFigures();
+}
+
 /* The host's state is the stall watch's own observation, read where it was
  * published; nothing is known until it is. */
 void the_host_state_is_the_one_the_watch_published()
@@ -460,6 +653,16 @@ int main()
 			a_hand_back_in_progress_is_not_waited_for},
 		{"frames-and-the-longest-gap-across-a-checkpoint",
 			frames_and_the_longest_gap_across_a_checkpoint},
+		{"the-audio-underruns-are-the-output-s-own-count",
+			the_audio_underruns_are_the_output_s_own_count},
+		{"the-background-times-are-the-application-s-own-count",
+			the_background_times_are_the_applications_own_count},
+		{"the-background-times-have-no-half-changed-state",
+			the_background_times_have_no_half_changed_state},
+		{"the-background-times-are-a-total-the-meter-keeps",
+			the_background_times_are_a_total_the_meter_keeps},
+		{"the-background-times-hold-under-writers",
+			the_background_times_hold_under_writers},
 		{"the-host-state-is-the-one-the-watch-published",
 			the_host_state_is_the_one_the_watch_published},
 		{"the-cache-ledger-is-read-after-a-forced-relief",

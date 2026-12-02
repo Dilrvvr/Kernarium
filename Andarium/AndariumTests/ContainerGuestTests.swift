@@ -786,9 +786,9 @@ struct ContainerGuestTests {
         case .installed:
             "<file> is installed in the virtual machine."
         case .installedWithoutData:
-            "<file> is installed in the virtual machine, but not all of its data files were copied. The app may not work without them. Install the file again to copy them."
+            "Some of <file>\u{2019}s data files weren\u{2019}t copied, so it may not work. Install the file again to copy them."
         case .installedDataNotPlaced:
-            "<file> is installed in the virtual machine, but not all of its data files were copied. The app may not work without them."
+            "Some of <file>\u{2019}s data files weren\u{2019}t copied, so it may not work."
         }
     }
 

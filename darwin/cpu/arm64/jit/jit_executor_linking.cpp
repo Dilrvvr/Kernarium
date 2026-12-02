@@ -55,19 +55,25 @@ JitExecutor::Implementation::indirect_link_for(std::uint64_t source_pc) {
 
 void JitExecutor::Implementation::train_indirect(std::uint64_t source_key,
                     const CompiledBlock &target) {
-  if (a32_targets_ != nullptr && aarch32::key_is_aarch32(target.key) &&
-      target.link != nullptr && target.link_epoch == link_epoch_ &&
+  if (indirect_targets_ != nullptr && link_is_current(target) &&
       target.link_target_safe) {
     const auto target_pc = translation_key_pc(target.key);
-    a32_targets_[jit_indirect_target_index(target_pc)] = {
-        .guest_pc = target_pc | jit_indirect_target_tag(link_epoch_),
-        .link = target.link};
+    if (aarch32::key_is_aarch32(target.key)) {
+      indirect_targets_[jit_indirect_target_index(target_pc)] = {
+          .guest_pc = target_pc | jit_indirect_target_tag(link_epoch_),
+          .link = target.link};
+    } else if (jit_a64_target_key_valid(target.key)) {
+      /* The record carries the epoch the lookup compares, so the entry is
+       * the target's only while the record stays active in this context. */
+      indirect_targets_[jit_a64_target_index(target_pc, source_key)] = {
+          .guest_pc = jit_a64_target_key(target.key), .link = target.link};
+    }
   }
   /* consume_pending_indirect() matched the target with the key of the
    * site's own mode, so the site never links to code of another mode. */
   auto *site = indirect_links_.find(source_key, link_generation_);
-  if (site == nullptr || target.link == nullptr ||
-      target.link_epoch != link_epoch_ || !target.link_target_safe) {
+  if (site == nullptr || !link_is_current(target) ||
+      !target.link_target_safe) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++indirect_link_diagnostics_.unsafe_target_refusals;
 #endif
@@ -121,6 +127,62 @@ void JitExecutor::Implementation::deactivate_links() noexcept {
   discard_links();
 }
 
+void JitExecutor::Implementation::deactivate_links_overlapping(
+    std::span<const darwin_uml_static_code_change> ranges) noexcept {
+  if (link_context_ == nullptr)
+    return;
+  auto **cursor = &link_context_->active_links;
+  while (auto *link = *cursor) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.link_records_walked;
+#endif
+    /* A record with no extent says nothing about what it was made from. */
+    bool covered = link->guest_span_bytes == 0;
+    if (!covered) {
+      const auto first = aarch32::key_fetch_address(link->guest_pc);
+      const auto last = first + link->guest_span_bytes;
+      for (const auto &range : ranges) {
+        const auto end = range.address + range.length;
+        if (range.address < last && (end < range.address || end > first)) {
+          covered = true;
+          break;
+        }
+      }
+    }
+    if (!covered) {
+      cursor = &link->next_active;
+      continue;
+    }
+    *cursor = link->next_active;
+    link->next_active = nullptr;
+    arena_.deactivate_links({&link, 1});
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.link_records_retired;
+#endif
+  }
+}
+
+[[nodiscard]] bool JitExecutor::Implementation::retire_changed_code(
+    unsigned long generation, std::uint64_t from, std::uint64_t to) noexcept {
+  /* The counters of one address space only grow; anything else is a context
+   * this history does not describe. */
+  if (link_context_ == nullptr || from >= to || execution_context_ == nullptr ||
+      execution_generation_ != generation)
+    return false;
+  std::array<darwin_uml_static_code_change, 32> ranges;
+  std::uint64_t current = 0;
+  const auto count = darwin_uml_static_vm_execution_context_code_change_ranges(
+      execution_context_, from, ranges.data(), ranges.size(), &current);
+  if (count < 0 || current < to)
+    return false;
+  for (int index = 0; index < count; ++index)
+    if (ranges[static_cast<std::size_t>(index)].length == 0)
+      return false;
+  deactivate_links_overlapping(
+      {ranges.data(), static_cast<std::size_t>(count)});
+  return true;
+}
+
 void JitExecutor::Implementation::deactivate_indirect_links() noexcept {
   if (link_context_ == nullptr)
     return;
@@ -141,9 +203,11 @@ void JitExecutor::Implementation::deactivate_indirect_links() noexcept {
   }
   JitBlockLinkActivation activation{
       .instruction_count = block.instruction_count,
+      .guest_span_bytes = static_cast<std::uint16_t>(
+          block.saved_units *
+          aarch32::isa_unit_bytes(aarch32::key_isa(block.key))),
       .epoch = link_epoch_,
   };
-  const auto first_activation = block.link->activation_epoch != link_epoch_;
   if (block.link_target_safe) {
     const auto requirements =
         link_state_requirements(block.accesses_fp_state, block.native_fp);
@@ -161,7 +225,11 @@ void JitExecutor::Implementation::deactivate_indirect_links() noexcept {
     activation.internal_entry = block.internal_entry;
   }
   arena_.activate_link(*block.link, activation);
-  if (activation.allowed_selectors != 0 && first_activation) {
+  /* The list holds every record that has been active since it was last
+   * emptied or unlinked, once: a record refreshed without selectors (and so
+   * not listed) can be refreshed with them later in the same epoch. */
+  if (activation.allowed_selectors != 0 && block.link->listed == 0) {
+    block.link->listed = 1;
     block.link->next_active = link_context_->active_links;
     link_context_->active_links = block.link;
   }

@@ -56,12 +56,6 @@ for PREFIX in "$SCRATCH/parent/absent" "$SCRATCH/absent-parent/prefix"; do
 	expect_read_only_failure "Apple GPU verification of $PREFIX" \
 		"$DEPENDENCIES/build-apple-gpu.sh" --verify-only \
 		--prefix "$PREFIX" --source-root "$SOURCES" --work-root "$WORK"
-	expect_read_only_failure "iOS storage verification of $PREFIX" \
-		"$DEPENDENCIES/build-ios-storage.sh" --verify-only \
-		--output "$PREFIX" --source-root "$SOURCES" --work-root "$WORK"
-	expect_read_only_failure "iOS zstd verification of $PREFIX" \
-		"$DEPENDENCIES/build-ios-zstd.sh" --verify-only \
-		--output "$PREFIX" --source-root "$SOURCES" --work-root "$WORK"
 	expect_read_only_failure "kernel host tools verification of $PREFIX" \
 		"$DEPENDENCIES/build-kernel-host-tools.sh" --verify-only \
 		--output "$PREFIX" --source-root "$SOURCES" --cache "$CACHE" \
@@ -113,12 +107,6 @@ expect_build_refused "iOS network build" \
 expect_build_refused "Apple GPU build" \
 	"$DEPENDENCIES/build-apple-gpu.sh" \
 	--prefix "$PREFIX" --source-root "$SOURCES" --work-root "$WORK"
-expect_build_refused "iOS storage build" \
-	"$DEPENDENCIES/build-ios-storage.sh" \
-	--output "$PREFIX" --source-root "$SOURCES" --work-root "$WORK"
-expect_build_refused "iOS zstd build" \
-	"$DEPENDENCIES/build-ios-zstd.sh" \
-	--output "$PREFIX" --source-root "$SOURCES" --work-root "$WORK"
 expect_build_refused "kernel host tools build" \
 	"$DEPENDENCIES/build-kernel-host-tools.sh" \
 	--output "$PREFIX" --source-root "$SOURCES" --cache "$CACHE" \

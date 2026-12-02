@@ -45,6 +45,17 @@ check above refuses, so the shots that raise the alert run last, and
 SpringBoard is restarted after each: rotate the iPad again before the next
 run.
 
+The shots of Send feedback exist only in a Preview built with the arrangement
+that turns the feature on, which gives it the example receiver and never reads
+the local file:
+
+    xcodebuild -project Andarium/Andarium.xcodeproj -scheme AndariumPreview \\
+        -destination 'generic/platform=iOS Simulator' \\
+        FEEDBACK_ADDRESS=feedback@example.com build
+
+Without it the Preview has no Send feedback, its shots are skipped and said
+so, and the rest is unaffected.
+
 The Info shots show Follow developer on X in a Preview built with
 `FOLLOW_X_HANDLE=example_handle` (and `FOLLOW_X_LOGO_SOURCE=local` for the real
 logo from `Config/Local/`); without it the row is absent from them.
@@ -103,6 +114,8 @@ class Shot:
     # The shot raises the system's own alert, which stays up over whatever launches next: it runs last, and
     # SpringBoard is restarted after it.
     alert: bool = False
+    # The screen is Send feedback's, which only a Preview built with FEEDBACK_ADDRESS has.
+    feedback: bool = False
 
     def launch_arguments(self, language: str | None = None) -> list[str]:
         arguments = ["-screen", self.screen, *self.args]
@@ -113,6 +126,11 @@ class Shot:
 
 def s(id: str, group: str, screen: str, description: str, *args: str, dark: bool = False, wait: float = 3.0) -> Shot:
     return Shot(id, group, screen, description, tuple(args), dark, wait)
+
+
+def feedback(id: str, screen: str, description: str, *args: str, dark: bool = False, wait: float = 14.0) -> Shot:
+    """A shot of Send feedback, which exists only in a Preview built with `FEEDBACK_ADDRESS=feedback@example.com`."""
+    return Shot(id, "Feedback", screen, description, tuple(args), dark, wait, feedback=True)
 
 
 SYSTEM = ("-systemMicrophone", "YES")
@@ -159,7 +177,9 @@ def boot_stages(prefix: str, screen: str, names: list[str], what: str, dark_step
 
 SHOTS: list[Shot] = [
     # Home
-    s("home", "Home", "home", "Home with a configured guest: Virtual machine (matched rows: CPU and memory with Edit, Resolution with Change, then Storage with its usage bar and Resize, and Snapshots), JIT (in the builds that have it), Capabilities, Backup, Erase virtual machine, and the Start bar.", dark=True),
+    s("home", "Home", "home", "Home with a configured guest: Virtual machine (matched rows: CPU and memory with Edit, Resolution with Change, then Storage with its usage bar and Resize, and Snapshots), Performance (JIT's status with its note, in the builds that have it), Capabilities, Backup, Erase virtual machine, and the Start bar.", dark=True),
+    s("home-screen-area", "Home", "home-screen-area", "Home scrolled to Virtual machine on a device that has something to gain: Screen area follows Resolution, states the choice the display will get (Whole screen by default, which a display with a housing gets as Extend to bottom while the installed release carries no display edges helper) and has Change; Resolution states the size that choice gives.", dark=True),
+    s("home-screen-area-helper", "Home", "home-screen-area", "The same row on a device whose installed release carries the display edges helper: Whole screen, the default, on every display.", "-displayEdges", "1"),
     s("home-welcome", "Home", "welcome", "Home before any guest exists: the welcome and Set up virtual machine. First screen of the initial setup."),
     s("home-first-start", "Home", "home-new", "A guest just created and not yet started: Home as it is before the first start."),
     s("home-resolution", "Home", "home-resolution", "Home scrolled to Virtual machine: the Resolution row between CPU and memory and Storage, with the guest's pixels (nobody has chosen, and the device states no memory limit: 320 dpi) and, where the choice is an end, its name, and Change.", dark=True),
@@ -169,25 +189,33 @@ SHOTS: list[Shot] = [
     s("home-resolution-fastest", "Home", "home-resolution", "The Resolution row with the fastest choice (one guest pixel to a point): the line says Fastest.", "-displayScale", "1"),
     s("home-resolution-middle", "Home", "home-resolution", "The Resolution row with a choice between the ends: the pixels alone.", "-displayScale", "1.5"),
     s("home-resolution-one-choice", "Home", "home-resolution", "The Resolution row on a screen with one choice (native scale 1.0): the resolution without a name, and Change dimmed.", "-displayNative", "1"),
-    s("home-capabilities", "Home", "home-capabilities", "Home scrolled to Capabilities: Location off, Microphone off, Camera off and, on an iPhone, Haptics on (their defaults), no notes.", dark=True),
-    s("home-jit", "Home", "home-jit", "Home scrolled to Performance on a screen that shows 60 frames a second: JIT alone, the toggle on and a debugger attached, so the note says it is ready for the next start.", dark=True),
-    s("home-jit-no-debugger", "Home", "home-jit-no-debugger", "JIT on with no debugger attached: the note says to open Andarium from StikDebug."),
-    s("home-jit-fallback", "Home", "home-jit-fallback", "Home after a start that ran without the JIT it was asked for: the note says StikDebug was not connected."),
-    s("home-aot", "Home", "home-aot", "Home scrolled to Performance on a screen that shows 120 frames a second, in a build that carries the translated libraries: 120 Hz off, the AOT row below it with its switch on (the default) and its note, then JIT.", dark=True),
-    s("home-aot-off", "Home", "home-aot-off", "The AOT row with its switch off."),
-    s("home-aot-60hz", "Home", "home-aot-60hz", "Performance on a screen that shows 60 frames a second, in a build that carries the translated libraries: the AOT group and the JIT group only."),
-    s("home-aot-jit", "Home", "home-aot-jit", "The AOT row while the next start runs on JIT: the row is dimmed and the line under the title says it is not used."),
+    s("home-capabilities", "Home", "home-capabilities", "Home scrolled to Capabilities: Location off, Microphone off, Camera off and, on an iPhone, Haptics on (their defaults); no Bluetooth LE row, as in every shipped build.", dark=True),
+    s("home-jit-off", "Home", "home-jit-off", "Home scrolled to Performance on a screen that shows 60 frames a second: JIT alone, off because no debugger prepared it, with the note under it that JIT is experimental: faster at heavy work, but apps may start more slowly, and 32-bit apps run much slower with it.", dark=True),
+    s("home-jit-preparing", "Home", "home-jit-preparing", "A debugger is preparing the JIT; the note stays under the status."),
+    s("home-jit-active", "Home", "home-jit-active", "The JIT is prepared for the guest: the next start uses it; the note stays under the status."),
+    s("home-jit-reopen", "Home", "home-jit-reopen", "The JIT was prepared for another CPU or memory setting: the next start runs on gadgets until Andarium is opened again; the note stays under the status."),
+    s("home-jit-failed", "Home", "home-jit-failed", "The debugger did not prepare the JIT: gadgets for the rest of this run of Andarium; the note stays under the status."),
+    s("home-jit-turn-on", "Home", "home-jit-turn-on", "JIT is off on a device that has StikDebug: the status, under it the Turn on JIT control, and under the group the note.", dark=True),
+    s("home-jit-waiting", "Home", "home-jit-waiting", "Home called StikDebug and waits for it to attach: Waiting for StikDebug, with a spinner on the tile and no control, and the note under the group.", dark=True),
+    s("home-jit-timeout", "Home", "home-jit-timeout", "StikDebug did not respond in time: JIT is off, the timeout's sentence, and the Turn on JIT control again, with the note under the group.", dark=True),
     s("home-capabilities-mic-on", "Home", "home-mic-on", "Capabilities with Microphone on, iOS having allowed it."),
     s("home-capabilities-mic-denied", "Home", "home-mic-denied", "Capabilities after iOS refused the microphone or its app permission was removed: the row is dimmed and says it is not allowed in Settings.", dark=True),
     s("home-capabilities-mic-alert", "Home", "home-mic-alert", "Turning Microphone on while iOS refuses it: the alert that offers Settings."),
     s("home-capabilities-haptics-off", "Home", "home-haptics-off", "Capabilities on an iPhone after Haptics was turned off; an iPad has no Haptics row.", dark=True),
-    s("home-root", "Home", "home-root", "Home with the Root section after Capabilities: Root access with its switch off, and the note that apps allowed in Magisk can run as root from the next start.", dark=True),
+    s("home-root", "Home", "home-root", "Home with the Root section after Capabilities: Root access with its switch off, and the note that apps allowed in Magisk can run as root from the next start and that root is turned off here and not with Uninstall in the Magisk app.", dark=True),
     s("home-root-on", "Home", "home-root-on", "The Root section with the switch on.", dark=True),
     s("home-root-warning", "Home", "home-root-warning", "The alert that asks before root is turned on: what apps allowed in Magisk can do, Turn On and Cancel."),
     s("home-root-paused", "Home", "home-root-paused", "The Root section after a start with root failed: the switch is still on and the line under it says Paused after a failed start."),
     s("home-root-notice-paused", "Home", "home-root-notice-paused", "Home's card after a start with root ended before Android booted: Root is paused, with Try with root again and Turn off root."),
     s("home-root-notice-turned-off", "Home", "home-root-notice-turned-off", "Home's card after a start with root ended before Android booted and root was turned off with it (the alternative behaviour)."),
     s("home-root-notice-stopped", "Home", "home-root-notice-stopped", "Home's card after the person stopped a start with root before Android booted: Start without root."),
+    s("home-root-safe-stopped", "Home", "home-root-safe-stopped", "Home's card after the person stopped a start with root, on a release that can start in safe mode: Start in safe mode and Start without root."),
+    s("home-root-safe-paused", "Home", "home-root-safe-paused", "Home's card after a start with root failed, on a release that can start in safe mode: Start in safe mode, Try with root again and Turn off root."),
+    s("home-root-safe-alert", "Home", "home-root-safe-alert", "The alert that asks before a safe start: Magisk turns its modules and Zygisk off until they are turned on again in the Magisk app, and Android starts in its own safe mode; Start and Cancel."),
+    s("home-root-safe-unfinished", "Home", "home-root-safe-unfinished", "Home's card for an update that did not finish, on a guest that boots Magisk: Start in safe mode and Restore."),
+    s("home-root-safe-unfinished-stopped", "Home", "home-root-safe-unfinished-stopped", "An update that did not finish, with a stopped start's card above it: the card carries Start in safe mode and the update card keeps Restore alone."),
+    s("home-root-update-notice", "Home", "home-root-update-notice", "Home before an update of a guest that boots Magisk: the Root is on card under System image updated, with Take snapshot and a close button."),
+    s("home-root-reinstall", "Home", "home-root-reinstall", "The Root section when the last start with root found the Magisk app absent: a Magisk app row, Not in Android, with Reinstall, and the note that root is turned off here and not with Uninstall in the Magisk app."),
     s("home-root-app-alert", "Home", "home-root-app-alert", "The alert after a start with root could not put the official Magisk app in the virtual machine."),
     s("boot-root", "Boot", "boot-root", "The boot screen of a start with root at its fifth step, Magisk app, which installs the official Magisk app before the screen ends.", wait=3.0),
     s("home-capabilities-location-on", "Home", "home-location-on", "Capabilities with Location on, iOS having allowed it with the exact position."),
@@ -205,6 +233,12 @@ SHOTS: list[Shot] = [
     s("home-capabilities-camera-restricted", "Home", "home-camera-restricted", "Capabilities on a device that restricts the camera (Screen Time or a profile): the row is dimmed and says it is restricted.", dark=True),
     s("home-capabilities-camera-restricted-alert", "Home", "home-camera-restricted-alert", "Turning Camera on while the device restricts it: the alert explains and has only OK.", dark=True),
     s("home-capabilities-camera-unavailable", "Home", "home-camera-unavailable", "Capabilities on a device with no camera (the Simulator, say): Camera is disabled and the note says there is no camera to share.", dark=True),
+    s("home-capabilities-bluetooth-on", "Home", "home-bluetooth-on", "Capabilities with Bluetooth LE on, iOS having allowed it: the row between Camera and Haptics, with its note about devices that need no pairing.", "-bluetoothLE", "on", dark=True),
+    s("home-capabilities-bluetooth-denied", "Home", "home-bluetooth-denied", "Capabilities after iOS refused Bluetooth or its app permission was removed: the row is dimmed and says it is not allowed in Settings.", "-bluetoothLE", "on", dark=True),
+    s("home-capabilities-bluetooth-alert", "Home", "home-bluetooth-alert", "Turning Bluetooth LE on while iOS refuses Bluetooth: the alert that offers Settings.", "-bluetoothLE", "on", dark=True),
+    s("home-capabilities-bluetooth-restricted", "Home", "home-bluetooth-restricted", "Capabilities on a device that restricts Bluetooth (Screen Time or a profile): the row is dimmed and says it is restricted.", "-bluetoothLE", "on", dark=True),
+    s("home-capabilities-bluetooth-restricted-alert", "Home", "home-bluetooth-restricted-alert", "Turning Bluetooth LE on while the device restricts Bluetooth: the alert explains and has only OK.", "-bluetoothLE", "on", dark=True),
+    s("home-capabilities-bluetooth-unavailable", "Home", "home-bluetooth-unavailable", "Capabilities on a device with no Bluetooth (the Simulator, say): Bluetooth LE is disabled and the note says there is none to share.", "-bluetoothLE", "on", dark=True),
     s("home-backup", "Home", "home-backup", "Home scrolled to Backup: the Include in backups switch and the note under it."),
     s("home-erase", "Home", "home-erase", "Home scrolled to the end: Erase virtual machine in a card of its own, with no heading.", dark=True),
     s("home-storage-grow", "Home", "home-grow", "Virtual machine with a larger storage size chosen: the Storage row's bar outlines the new size and the note under it says the growth takes effect at the next start.", dark=True),
@@ -219,6 +253,10 @@ SHOTS: list[Shot] = [
     s("home-notice-ended", "Home", "home-ended", "The notice shown at the launch after Android's previous session ended badly, here in a kernel panic."),
     s("home-notice-low-space", "Home", "home-low-space", "The low free space notice on Home."),
     s("home-notice-memory-high", "Home", "home-memory-warning", "A guest with more memory than a new one gets (the most the device offers): the notice above Virtual machine says iOS is likely to close Andarium and what is safer.", dark=True),
+    s("home-notice-entitlement-iml", "Home", "home", "The card that this copy was installed without Increased Memory Limit, below the chip card's place and above Virtual machine, with its How to fix button and no close button.", "-entitlements", "iml", dark=True),
+    s("home-notice-entitlement-eva", "Home", "home", "The card that this copy was installed without Extended Virtual Addressing, shown only where the address space holds no virtual machine at all.", "-entitlements", "eva", dark=True),
+    s("home-notice-entitlements-memory-high", "Home", "home-memory-warning", "The tallest stack of Home's notices: the card for the missing Increased Memory Limit above the notice that iOS is likely to close Andarium at this memory.", "-entitlements", "iml", dark=True),
+    s("welcome-notice-entitlements", "Home", "welcome-entitlements", "Welcome, before any virtual machine exists, with the card for the missing Increased Memory Limit above Set up virtual machine.", dark=True),
     s("busy-create", "Operations", "busy-create", "The overlay while the guest is created: title, detail and progress."),
     s("busy-erase", "Operations", "busy-erase", "The overlay while the guest is erased."),
     s("alert-error", "Alerts", "alert-error", "An error alert (an operation that failed with the system's message)."),
@@ -236,6 +274,9 @@ SHOTS: list[Shot] = [
     s("system-edit-camera-on-phone", "Sheets", "system-edit-camera", "The System sheet on an iPhone 18 Pro Max mock with Camera on and allowed: the VRAM estimate is the budget less what the layout of the cameras holds (197 MiB, the ceiling, in this mock).", "-device", "iphone-18-pro-max"),
     s("system-edit-ipad-mini", "Sheets", "system-edit", "The System sheet on an iPad mini 6 mock at its default memory (1.5 GiB): the two sizes coincide, so no graphics warning shows and the VRAM estimate is plain.", "-device", "ipad-mini-6"),
     s("system-edit-memory-mac-64", "Sheets", "system-edit", "The System sheet on a Mac mock with 64 GiB and a guest of 24 GiB: the memory ruler has about a thousand positions, so its labels thin out to round numbers of gibibytes that do not touch, and no short ticks are drawn.", "-device", "mac-64-gib", "-memoryMiB", "24576"),
+    s("screen-area-sheet", "Sheets", "screen-area-sheet", "The Screen area sheet, opened from Change, on a release that carries the display edges helper: a picture, name and line for Safe area, Extend to bottom and Whole screen (ticked, the default), and the footer that a change takes effect at the next start.", "-displayEdges", "1", dark=True),
+    s("screen-area-sheet-no-helper", "Sheets", "screen-area-sheet", "The same sheet on a release without the helper: Extend to bottom is ticked, and Whole screen is dimmed and says Needs a newer Android version.", dark=True),
+    s("screen-area-sheet-safe-area", "Sheets", "screen-area-sheet", "The sheet of someone who chose Safe area: it is ticked.", "-displayEdges", "1", "-screenArea", "safeArea"),
     s("resolution-sheet", "Sheets", "resolution-sheet", "The Resolution sheet, opened from Change: every choice with its pixels, and under them its density and, at the ends, Native and Fastest; the current choice is ticked (nobody has chosen, and the device states no memory limit: 320 dpi).", dark=True),
     s("resolution-sheet-low-memory", "Sheets", "resolution-sheet", "The sheet of someone who never chose, on a device held to 2,867 MiB of memory: 240 dpi is ticked.", "-memoryLimitMiB", "2867"),
     s("resolution-sheet-native-2", "Sheets", "resolution-sheet", "The sheet of someone who never chose, on a screen of native scale 2.0 with no memory limit: 1.0, 1.5 and native, with native (320 dpi) ticked.", "-displayNative", "2", "-displayPoints", "744x1133"),
@@ -254,7 +295,8 @@ SHOTS: list[Shot] = [
     s("snapshots", "Snapshots", "snapshots", "The Snapshots sheet over Home with mock snapshots: the list newest first, the space they use and Take snapshot at the foot.", dark=True),
     s("snapshots-detail", "Snapshots", "snapshots-detail", "One snapshot's page: its name, when it was taken, what deleting frees, Restore and Delete."),
     s("whatsnew-open", "What's New", "whatsnew-open", "The notes of the update, opened from the ribbon above Start."),
-    s("whatsnew-open-unsupported", "What's New", "whatsnew-unsupported-open", "The notes of the update on a 60 Hz screen with iOS 26: the Add to Home Screen entry, which that device does not show, is left out; the 120 Hz entry stays."),
+    s("whatsnew-open-unsupported", "What's New", "whatsnew-unsupported-open", "The notes of the update from build 12 on a 60 Hz screen with iOS 26, with build 19's entries left out of the picture so that build 16's show: the Add to Home Screen entry, which that device does not show, is left out; the 120 Hz entry stays.", "-whatsNewFrom", "7"),
+    s("whatsnew-history", "What's New", "whatsnew-history", "Info's What's New page, newest release first: the six entries of 1.2 (19) are on top, above build 16's notes."),
     # The update notice of a sideloaded build (Preview/UpdatePreview.swift: a made-up version file read by the real rules)
     s("update-card", "Update notice", "update-card", "Home with the update card first among the notices: Update available, one line with the installed and the new version, Get Update and the close button.", dark=True),
     s("update-card-closed", "Update notice", "update-card-closed", "Home after the card was put away: no card, Home as always.", dark=True),
@@ -271,7 +313,7 @@ SHOTS: list[Shot] = [
     s("boot-first-start", "Boot", "boot-first", "First start: Storage prepares the disk and Startup sets up for the first time; the panel last in the column, below the note, says Android has no Google apps, on purpose."),
     s("boot-update", "Boot", "boot-upgrade", "The first start after an update: Startup updates the apps."),
     s("boot-restart", "Boot", "boot-restart", "The guest restarting."),
-    s("boot-slow", "Boot", "boot-slow", "A start that has run 3 minutes 17 seconds, still at Startup: the notice above the steps says it is taking longer than usual, that it can be waited out or stopped, and that stopping needs Andarium closed in the App Switcher and opened again to start again; a red Stop. The steps stay in view below it.", dark=True),
+    s("boot-slow", "Boot", "boot-slow", "A start that has run 3 minutes 17 seconds, still at Startup: the notice above the steps says it is taking longer than usual, that it can be waited out or stopped, and that stopping needs Andarium closed in the App Switcher and opened again to start again; a red Stop and, in a build with Send feedback, Send feedback, both of one width. The steps stay in view below it.", dark=True),
     s("boot-slow-clock-early", "Boot", "boot-slow-live", "The notice over a start that began 3 minutes 17 seconds ago, the clock running, 3 seconds after the launch: the status line and the notice show one time.", wait=3.0),
     s("boot-slow-clock-later", "Boot", "boot-slow-live", "The same launch 9 seconds after it: the status line and the notice have both moved on by the same seconds.", wait=9.0),
     s("boot-slow-first-start", "Boot", "boot-slow-first", "A first start 8 minutes 17 seconds in: the notice comes at eight minutes and its title does not say the start is slower than usual; the first-start note stays under the steps."),
@@ -281,13 +323,21 @@ SHOTS: list[Shot] = [
     s("boot-slow-recovery-stop-dialog", "Boot", "boot-slow-recovery-stop", "Stop chosen on a Recovery start's notice: the same dialog over Recovery's own screen, which follows the system's appearance, and so does the dialog.", dark=True),
     s("boot-slow-storage", "Boot", "boot-slow-storage", "The notice over an earlier step (Storage under way): the step and the time name where the start is.", "-bootStage", "2"),
     s("boot-slow-stopping", "Boot", "boot-slow-stopping", "Stop confirmed: the status line says Stopping\u2026, Stop's label says it too (with a spinner where the buttons are side by side) and is disabled until the run ends, and the buttons keep their size."),
+    feedback("feedback-boot", "feedback-boot", "Send feedback opened from the slow-start notice: the sheet the root presents over the boot screen. The card says a bug report and a screenshot need the virtual machine to finish starting and that the start log is attached; the log is a row of its own with its size and a remove button, and the information block carries the start's step, time and restarts."),
+    feedback("feedback-boot-filled", "feedback-boot-filled", "The same sheet with a typed problem, details and a photo: the start log stays the first row, counted in the total."),
+    feedback("feedback-boot-details", "feedback-boot-details", "The same sheet with the information block expanded: the Boot line says the step and time of the start."),
+    feedback("feedback-boot-removed", "feedback-boot-removed", "The same sheet after the start log was taken out: no row, no total, and the sheet does not attach it again."),
+    feedback("feedback-boot-finished", "feedback-boot-finished", "The sheet opened over the boot screen with a typed draft, after the start finished: it is still open, with the draft and the start log, over the running session, where the card now offers the bug report."),
     s("boot-jit", "Boot", "boot-jit", "The debugger preparing the JIT: the System image step says Preparing JIT."),
-    s("boot-jit-fallback", "Boot", "boot-jit-fallback", "A boot that ran without the JIT it was asked for: a note under the steps says why."),
     *boot_stages("boot-recovery", "boot-recovery", ["System image", "Linux kernel", "Storage", "Recovery"], "Recovery boot (opaque, own stage list, no progress bar)", dark_step=3),
     # Running guest
     s("session", "Guest", "session", "The running guest with the side keys closed."),
     s("session-tip", "Guest", "session-tip", "The side-keys tip over the running guest: the keys line and the line that says Settings holds Install APK.", "-resetTips", "YES"),
     s("session-tip-left", "Guest", "session-tip-left", "The side-keys tip beside the keys on the left edge: the popover opens to the right of them.", "-resetTips", "YES"),
+    s("session-side-keys-60-light", "Guest", "session", "The closed side keys after they faded to 60%, the default, over a light Android screen; a fade ends after the wait and its 0.6 s, so the shot waits longer.", "-sideKeysIdleOpacity", "60", "-androidScreen", "light", wait=5.0),
+    s("session-side-keys-60-dark", "Guest", "session", "The closed side keys faded to 60% over a dark Android screen.", "-sideKeysIdleOpacity", "60", "-androidScreen", "dark", wait=5.0),
+    s("session-side-keys-20-light", "Guest", "session", "The closed side keys faded to 20%, the floor, over a light Android screen.", "-sideKeysIdleOpacity", "20", "-androidScreen", "light", wait=5.0),
+    s("session-side-keys-20-dark", "Guest", "session", "The closed side keys faded to 20% over a dark Android screen.", "-sideKeysIdleOpacity", "20", "-androidScreen", "dark", wait=5.0),
     s("session-side-keys", "Guest", "session-open", "The side keys open: Power, volume, Back, Home and Settings."),
     s("session-left-edge", "Guest", "session-left", "The side keys on the left edge."),
     s("session-volume", "Guest", "session-volume", "The volume panel after a volume key press."),
@@ -298,6 +348,8 @@ SHOTS: list[Shot] = [
     s("session-stats-vram-high", "Guest", "session-stats", "The readout with VRAM at 93% of its budget: its bar is orange.", "-statsReadings", "10", "-statsVramMiB", "498"),
     s("session-stats-short", "Guest", "session-stats", "The readout after three CPU readings: the bars fill from the right, the older slots stay dimmed floor bars.", "-statsReadings", "3"),
     s("session-graphics-notice", "Guest", "session-graphics-notice", "The notice over the running guest that Android ran out of graphics memory."),
+    s("session-edges-notice", "Guest", "session-edges-notice", "The notice over the running guest that Android kept to the safe area and could not take the whole screen this time.", "-displayEdges", "1", "-screenArea", "whole"),
+    s("session-edges-notice-bottom", "Guest", "session-edges-notice", "The notice over the running guest that Android may be partly covered, because it could not be told the screen's edges this time and keeps the area of Extend to bottom.", "-displayEdges", "1", "-screenArea", "bottom"),
     s("session-thermal-notice", "Guest", "session-thermal-notice", "The notice over the running guest that the frame rate is lowered while the device is hot: its words end in a chevron and open the alert, and Dismiss only dismisses."),
     s("session-thermal-alert", "Guest", "session-thermal-alert", "The alert the thermal notice's words open: Turn off the frame rate limit?, what it costs and where to turn it back on, with Turn Off (red) and Cancel."),
     s("session-thermal-off", "Guest", "session-thermal-off", "The session after Turn Off: the frame rate limit is off and no notice shows, whatever the heat."),
@@ -305,6 +357,13 @@ SHOTS: list[Shot] = [
     s("session-network-wifi", "Guest", "session-network-wifi", "The notice over the running guest that iOS denies Andarium Wi-Fi, with the way to Settings.", dark=True),
     s("session-camera-notice", "Guest", "session-camera-notice", "The notice over the running guest that the camera is paused while other apps share the screen (iPad Split View or Slide Over).", dark=True),
     s("session-camera-off-notice", "Guest", "session-camera-off-notice", "The notice over the running guest that Camera is off after an app in the guest opened a camera, with how to turn it on (shut down, then Capabilities).", dark=True),
+    s("session-location-off", "Guest", "session-location-off", "The notice over the running guest that Android asked for the location while Location is off, with Turn On and Not now.", dark=True),
+    s("session-location-not-allowed", "Guest", "session-location-not-allowed", "The notice that Android asked for the location and iOS does not allow Andarium to use it, with Open Settings and Not now.", dark=True),
+    s("session-location-services-off", "Guest", "session-location-services-off", "The notice that Android asked for the location and Location Services are off, with Open Settings and Not now.", dark=True),
+    s("session-location-on", "Guest", "session-location-on", "The confirmation that follows Turn On: Location is on, and to try again in the app if it is still searching.", dark=True),
+    s("session-notices-white", "Guest", "session-notices", "The six session notices (an app opening, an app that did not open, the network, graphics memory, heat and the camera) in one column over a white Android screen: each is an opaque card.", "-androidScreen", "white", dark=True),
+    s("session-notices-black", "Guest", "session-notices", "The six session notices in one column over a black Android screen.", "-androidScreen", "black", dark=True),
+    s("session-notices-photo", "Guest", "session-notices", "The six session notices in one column over a busy, photo-like Android screen.", "-androidScreen", "photo", dark=True),
     s("session-setup", "Guest", "session-setup", "The guest's own first-run setup screen."),
     s("session-off", "Guest", "session-off", "The guest's screen after it powered off."),
     s("space-pause", "Guest", "space-pause", "The running guest paused because the device is nearly out of space: the screen over it with Resume and Shut down.", dark=True),
@@ -319,14 +378,25 @@ SHOTS: list[Shot] = [
     s("settings-medium", "Settings", "settings-medium", "Settings as the side keys open it, at the medium detent: Apps (Install APK) and File browser at the top of the first screenful.", dark=True),
     s("settings-stats", "Settings", "settings-stats", "Settings scrolled to Stats: CPU, Memory and VRAM with bars of their share, and Frame rate.", dark=True),
     s("settings-stats-short", "Settings", "settings-stats", "Settings scrolled to Stats after three CPU readings: the bars fill from the right.", "-statsReadings", "3"),
+    s("settings-side-keys", "Settings", "settings-side-keys", "Settings scrolled to the side keys row at its default: the title and its value, 60%, and the slider in steps of 10%.", "-sideKeysIdleOpacity", "60"),
+    s("settings-side-keys-floor", "Settings", "settings-side-keys", "The side keys row at the floor of the slider: 20%.", "-sideKeysIdleOpacity", "20"),
     s("settings-performance", "Settings", "settings-performance", "Settings' Performance section after Stats, with the limit on: When hot reads Limit frame rate, and the footnote says what the limit does.", dark=True),
     s("settings-performance-menu", "Settings", "settings-performance-menu", "The When hot menu open: Limit frame rate (checked, Lets this device cool down) and Full frame rate (Hotter, and the battery drains faster)."),
     s("settings-performance-off", "Settings", "settings-performance-off", "Performance with the limit off: When hot reads Full frame rate, and the footnote warns what it costs."),
     s("settings-performance-hot", "Settings", "settings-performance-hot", "Performance while the device is held hot and the limit is on: an orange tile, a thermometer line that the frame rate is limited until it cools, and Frame rate at 30 fps."),
     s("settings-performance-hot-off", "Settings", "settings-performance-hot-off", "Performance while the device is held hot and the limit is off: the thermometer line says the frame rate is not limited, with the warning under it."),
     s("settings-performance-120", "Settings", "settings-performance-120", "Settings' Performance on a screen that shows 120 frames a second: When hot alone, with no 120 Hz switch (it is on Home)."),
-    s("home-performance", "Home", "home-performance", "Home on a screen that shows 120 frames a second: Performance holds the 120 Hz switch (off), with its short footnote, above JIT, whose note is beneath the panel."),
+    s("home-performance", "Home", "home-performance", "Home on a screen that shows 120 frames a second: Performance holds the 120 Hz switch (off) with its short footnote, then JIT's status with its note.", dark=True),
     s("home-performance-on", "Home", "home-performance-on", "The 120 Hz switch on."),
+    s("home-background", "Home", "home-background", "Home's Background section on an iPhone and an image that passes Android's media through: When you leave reads Keep media playing, with the note for it under the panel.", dark=True),
+    s("home-background-pause", "Home", "home-background-pause", "The same section with Pause Android chosen, and its note.", dark=True),
+    s("home-background-picture", "Home", "home-background-picture", "The same section with Picture in Picture chosen, and its note.", dark=True),
+    s("home-background-no-bridge", "Home", "home-background-no-bridge", "The section on an image that cannot pass Android's media through: the stored choice (Keep media playing) is not one of the choices there, so the closed row reads Pause Android, with the note for it. The menu's choices are checked by the UI test.", dark=True),
+    s("home-background-mac", "Home", "home-background-mac", "The section on a Mac whose system says it cannot show a Picture in Picture window (the Preview's own answer, not a measurement): the closed row reads Keep media playing, as on an iPhone. The menu's choices are checked by the UI test.", dark=True),
+    s("home-background-mac-picture", "Home", "home-background-mac-picture", "The section on a Mac whose system says it can show a window (the Preview's other answer): the closed row reads Keep media playing again, and the menu has Picture in Picture too, which the UI test checks.", dark=True),
+    s("settings-background-pause", "Settings", "settings-background-pause", "The session's Settings scrolled to its own Background section below the others, with Home's row: When you leave reads Pause Android, with the note for it.", dark=True),
+    s("settings-background-media", "Settings", "settings-background-media", "The same section with Keep media playing chosen, and its note.", dark=True),
+    s("settings-background-picture", "Settings", "settings-background-picture", "The same section with Picture in Picture chosen, and its note.", dark=True),
     system_mic("home-mic-system-prompt", "Capabilities", "home-mic-alert", "The system's own question when Microphone is turned on for the first time (the Simulator's alert).", "reset"),
     system_mic("home-mic-system-allowed", "Capabilities", "home-mic-on", "Microphone on after iOS allowed it.", "grant"),
     system_mic("home-mic-system-refused", "Capabilities", "home-capabilities", "Microphone after iOS refused it: the row is dimmed and says it is not allowed in Settings.", "revoke"),
@@ -338,8 +408,8 @@ SHOTS: list[Shot] = [
     system_location("home-location-system-settings-prompt", "Capabilities", "home-location-alert", "Turning Location on after a refusal: Andarium explains and offers Settings.", "revoke"),
     system_location("home-location-system-revoked", "Capabilities", "home-location-on", "Location on, access taken away in Settings while Andarium was in the background, Andarium active again: the switch is off and dimmed.", "grant", "background", "revoke", "foreground"),
     system_camera("home-camera-system-prompt", "Capabilities", "home-camera-ask", "The system's own question when Camera is turned on for the first time (the Simulator's alert), if the Simulator raises one without a camera."),
-    s("settings-adb", "Settings", "settings-adb", "Developer: ADB over network on, the address a computer connects to."),
-    s("settings-adb-no-address", "Settings", "settings-adb-no-address", "Developer: ADB over network on with no network address."),
+    s("settings-adb", "Settings", "settings-adb", "Developer: ADB over network on, the commands for a computer on the network and for an app on this device."),
+    s("settings-adb-no-address", "Settings", "settings-adb-no-address", "Developer: ADB over network on with no network address: the command for an app on this device only."),
     s("settings-adb-off", "Settings", "settings-adb-off", "Developer: ADB over network unavailable because USB debugging is off."),
     s("settings-old-apps", "Settings", "settings-old-apps", "Settings as the side keys open it: Apps has Install APK and the Old app compatibility row, saying On because one app has it.", dark=True),
     s("old-apps-page", "Old apps", "settings-old-apps-page", "Old app compatibility: Built for Android before 4.0, two made-up apps with their package names and a switch each (one on), and the footer.", dark=True, wait=4.0),
@@ -371,6 +441,33 @@ SHOTS: list[Shot] = [
     s("overlay-install-damaged", "Operations", "install-damaged", "A file that is damaged, cut short, or whose parts do not fit together, refused once it is read."),
     s("overlay-install-missing-split", "Operations", "install-missing-split", "The package manager's refusal of an app that lacks parts it requires."),
     s("overlay-install-part-too-large", "Operations", "install-part-too-large", "An app with a part of 4 GiB or more, which Android cannot install, refused once the file is read."),
+    # Send feedback: needs a Preview built with FEEDBACK_ADDRESS=feedback@example.com (see --help)
+    feedback("feedback-menu-home", "home-menu", "Home's toolbar menu open on a configured guest: Info, then Send feedback after a separator.", dark=True, wait=3.0),
+    feedback("feedback-menu-welcome", "welcome-menu", "The same menu open on the welcome screen, before any guest exists: Send feedback is reachable from the first screen.", dark=True, wait=3.0),
+    feedback("feedback-entrance-settings", "settings-feedback", "Settings scrolled to Diagnostics: Send feedback is the first row, above Create bug report.", dark=True, wait=3.0),
+    feedback("feedback-empty", "feedback", "Send feedback opened from a running session's Settings, empty: the subject and body lines, the information block folded, the card that asks for a bug report and the bar (Bug report, Screenshot, Add, Send feedback). Send is enabled: a tap with the problem or the details empty says which."),
+    feedback("feedback-filled", "feedback-filled", "Send feedback from a session with a problem and details, and three attachments (bug report, screenshot, photo) with their sizes and remove buttons and the total under them; the bar shows the bug report as attached.", dark=True),
+    feedback("feedback-install-menu", "feedback-install-menu", "The installation method's menu open on the empty sheet, from a running session's Settings: Not chosen first, then AltStore, SideStore, LiveContainer, Feather, Plume Impactor, Sideloadly and Other, with a check on the row in use."),
+    feedback("feedback-install-chosen", "feedback-install-chosen", "SideStore chosen as the installation method, a problem and details written, the information block open: its second line says Installed with: SideStore."),
+    feedback("feedback-ask", "feedback-ask", "Send tapped with the problem and the details written, no bug report attached and the virtual machine running: the alert asks before the mail opens, with two buttons, Create bug report (the preferred one) and Send without bug report, and says that without a bug report a problem will most likely not get fixed."),
+    feedback("feedback-report", "feedback-report", "Send feedback after Create bug report from that alert: the report is attached, its row leads in (a chevron, a hairline, then its remove button) and says its size and how many files it holds, and the sheet is still open with the draft as it was; no mail composer."),
+    feedback("feedback-viewer", "feedback-viewer", "The bug report's row opened inside the sheet's own navigation (Back, no Done): the file as it goes with the mail (its name, size, file count, unpacked size and the sentence that it goes as it is), then its top level as folders and files; a folder that holds one folder is one row, a text, a picture and an archive open, and a file that is not text is dimmed, says so and opens nothing.", dark=True),
+    feedback("feedback-viewer-folder", "feedback-viewer-folder", "A folder of the bug report opened: its files, each with its size and what it is, as Files shows a folder."),
+    feedback("feedback-viewer-text", "feedback-viewer-text", "A long text of the bug report opened: one page of plain lines that scrolls on, with its name and size in the bar and the thumb on the trailing edge held, saying where it points (a percentage and the bytes of the whole)."),
+    feedback("feedback-viewer-picture", "feedback-viewer-picture", "The screenshot of the bug report opened as a picture, scaled to fit with its pixels and size under it; nothing to zoom, share or save."),
+    feedback("feedback-viewer-nested", "feedback-viewer-nested", "An archive stored inside the bug report, opened like a folder: its name, size and file count, then its files."),
+    feedback("feedback-viewer-damaged", "feedback-viewer-damaged", "A bug report that is damaged (cut short): the first page says it can't be read, and the row on the sheet says nothing of files."),
+    feedback("feedback-details", "feedback-details", "Send feedback filled, with the app and device details opened in full at the end of the mail."),
+    feedback("feedback-large", "feedback-large", "Send feedback with attachments over 20 MiB: the total turns orange and says some mail services refuse mail over 20 MiB; Send still works."),
+    feedback("feedback-file", "feedback-file", "Send feedback with one file from Files attached, a ZIP: a document tile, its name and size, a remove button and the total under it. The bar has three buttons, Bug report, Screenshot and Add (a paperclip whose menu offers Photos and Files).", dark=True),
+    feedback("feedback-file-bar-xxxlarge", "feedback-file", "The same sheet at the largest standard text size: no label is cut in the bar.", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"),
+    feedback("feedback-file-long", "feedback-file-long", "A file with a long name (the end of the base cut in the middle, the extension kept) at the default text size."),
+    feedback("feedback-file-names", "feedback-file-names", "Two files named in Chinese and in Japanese: the rows keep the names as written, and so does the mail."),
+    feedback("feedback-file-mixed", "feedback-file-mixed", "Send feedback with a bug report, a screenshot, a photo and a file together, in the order they were added, one total under them."),
+    feedback("feedback-file-large", "feedback-file-large", "A file of about 1.9 GiB attached: its size is its own and the total turns orange with the warning that some mail services refuse mail over 20 MiB; Send still works. The file is mapped, never read, for the size.", dark=True),
+    feedback("feedback-file-copying", "feedback-file-copying", "The card over the sheet while a file that cannot be used where it is kept (its volume refuses mapping) is copied first: a progress bar and Cancel. Send and the bar are dimmed and the file's row is not there yet; the screenshot attached before stays.", dark=True),
+    feedback("feedback-file-refused", "feedback-file-refused", "The alert after a folder and an empty file were chosen: two items weren't added, one line for each reason.", dark=True),
+    feedback("feedback-file-refused-one", "feedback-file-refused-one", "The alert for one file that was not added: the title for one item and its reason."),
     s("add-home-row", "Add to Home Screen", "add-home-row", "Settings as the side keys open it while Android runs and lists apps: the Apps section has the Add to Home Screen row, Shortcuts on its right.", dark=True),
     s("add-home-page", "Add to Home Screen", "add-home-page", "The chooser: the apps Android lists with their icons, installed ones first and the ones built into Android after, each leading to the guide.", dark=True, wait=4.0),
     s("add-home-page-search", "Add to Home Screen", "add-home-page-search", "The chooser with a short list, so that its last section is in view: the switch for Search, on, and the sentence under it that the apps stay available in Shortcuts and Siri when it is off.", dark=True, wait=4.0),
@@ -392,6 +489,22 @@ SHOTS: list[Shot] = [
     s("add-home-banner-setup", "Add to Home Screen", "add-home-banner-setup", "The banner when Android's first-run setup is not finished: it names the app and offers Try again."),
     s("add-home-banner-tool", "Add to Home Screen", "add-home-banner-tool", "The banner when the installed Android has no tool that opens apps: a short title with the app, the text that says to update Andarium, and no Try again."),
     s("add-home-alert-no-android", "Add to Home Screen", "add-home-alert-no-android", "An icon used when there is no virtual machine (erased, or never set up): the alert that the app is not in Android and the icon works again once it is installed in a new virtual machine."),
+    feedback("feedback-file-refused-four", "feedback-file-refused-four", "The alert for four items that were not added for four different reasons: not enough space, a folder or a package, an empty file and a file that could not be read, a line each.", dark=True),
+    feedback("feedback-file-apk", "feedback-file-apk", "One pick of an ordinary file and an APK: the file is attached, and the alert says that mail services reject a message that carries an APK, so the APK was not attached, and asks for a download link in the details."),
+    feedback("feedback-file-apk-several", "feedback-file-apk-several", "One pick of a file and three Android packages (.apk, .apks, .xapk): the file is attached, and one alert says the packages were not attached, in the plural."),
+    feedback("feedback-file-gone", "feedback-file-gone", "Send, after the only file attached was deleted from where it was kept: Attachment not available, the file taken out of the list.", dark=True),
+    feedback("feedback-file-picker", "feedback-file-picker", "The system's document picker over the sheet, as a tap on Files in the Add menu opens it.", wait=20.0),
+    feedback("feedback-file-menu", "feedback-file-menu", "The bar's Add menu open: Photos and Files, anchored on the button."),
+    feedback("feedback-generating", "feedback-generating", "Send feedback while the bug report is made: the app's progress overlay with Cancel over the whole sheet, Settings still open beneath."),
+    feedback("feedback-sent", "feedback-sent", "Send feedback once the mail was sent: the Feedback sent card with Done over the sheet, which still shows the problem, the details, the attachments and the information block that were sent."),
+    feedback("feedback-missing-both", "feedback-missing-both", "Send tapped with the problem and the details both empty: Can't send yet, and what to write in each.", dark=True),
+    feedback("feedback-missing-problem", "feedback-missing-problem", "Send tapped with the details written and the problem empty: the alert asks for the Problem line."),
+    feedback("feedback-missing-details", "feedback-missing-details", "Send tapped with the problem written and the details empty: the alert asks for what was done and what happened."),
+    feedback("feedback-discard", "feedback-discard", "Cancel after something is typed or attached: Discard or Keep editing."),
+    feedback("feedback-nomail", "feedback-nomail", "Send feedback where Mail cannot send (no account): the error and the way to fix it, and every control disabled."),
+    feedback("feedback-home", "feedback-home", "Send feedback opened from Home's toolbar menu, where no virtual machine runs: the no-Google-apps line is at the top, collapsed; the card says that without a bug report a problem will most likely not get fixed and gives three steps to one (start the virtual machine, make the problem happen again, open Send feedback from there with a bug report attached); the rest of the form works.", dark=True),
+    feedback("feedback-home-answer", "feedback-home-answer", "Send feedback from Home with the no-Google-apps line opened in place: the question, That's on purpose, and the reason."),
+    feedback("feedback-home-filled", "feedback-home-filled", "Feedback that is not a bug, from Home: a suggestion with a photo; Send is ready."),
     # End: a clean power-off returns to Home; only a failed run keeps an end screen
     s("end-failed", "End", "failed", "The screen after the guest stopped unexpectedly."),
     s("end-stopped", "End", "stopped", "The screen after Stop on the slow-start notice: it says the person stopped the virtual machine and that Andarium must be closed in the App Switcher and opened again to start it; no fault mark, the report block starts Virtual machine ended.", dark=True),
@@ -492,6 +605,10 @@ def not_in_front(udid: str, pid: int, shot: Shot, *, after: bool = False) -> str
         return f"the app that reported is process {state.get('pid')}, not the launched {pid}"
     if state.get("screen") != shot.screen:
         return f"the app reported screen {state.get('screen')!r}, not {shot.screen!r}"
+    if shot.feedback and state.get("feedback") is not True:
+        return "this Preview has no Send feedback: build it with FEEDBACK_ADDRESS=feedback@example.com on the command line"
+    if shot.feedback and shot.screen.startswith("feedback") and state.get("feedbackReady") is not True:
+        return "the sheet of Send feedback is not open with its draft made"
     if state.get("state") != "active" and not (after and shot.alert):
         return f"the app is {state.get('state')}, not active: a system alert, another app or the Home screen is in front"
     return None
@@ -737,7 +854,16 @@ def capture_all(args: argparse.Namespace) -> int:
             print(f"capture-screens.py: {name} ({udid}): the Preview does not come to the front; nothing captured", file=sys.stderr)
             status = 1
             continue
-        wanted = selected
+        # The Preview reports (from the launch that preflight made) whether it was built with Send feedback.
+        reported = app_state(udid) or {}
+        has_feedback = reported.get("feedback") is True
+        wanted = [shot for shot in selected if has_feedback or not shot.feedback]
+        skipped = sum(1 for shot in selected if shot.feedback and not has_feedback)
+        if skipped:
+            print(
+                f"{name}: skipping {skipped} shots of Send feedback: this Preview was built without it (see --help)",
+                file=sys.stderr,
+            )
         # The shot of the system's own alert runs last: the alert outlives its shot and covers whatever launches next.
         plain = [shot for shot in wanted if not shot.alert]
         passes = [("light", plain), ("dark", [shot for shot in plain if shot.dark]),

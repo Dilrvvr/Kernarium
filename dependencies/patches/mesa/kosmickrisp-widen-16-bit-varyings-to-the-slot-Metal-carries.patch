@@ -210,10 +210,10 @@ index 0f701d680fcf5568dac65a84132da2f656ed028a..ec257e243bb6952916866aed58acbc95
      * path, link only the application pre-raster chain now; linking an
      * unmatched internal line input to the old final stage would discard it. */
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 2b05f2e146f9f6a5c6b64c3121d1ff7c9bf7d1b9..a18fcceaae9fe62d75c5fc33527889e9d8e326e0 100644
+index ee1b25169211bd930fe09046a6f12eb6994a2d88..940d1dd7e0db9ead6ef3ce27a703095a41247ac4 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -1150,6 +1150,20 @@ if with_tests
+@@ -1159,6 +1159,20 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  

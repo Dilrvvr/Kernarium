@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 03:56:55 +0900
+Subject: [PATCH] Launcher clear the taskbar cutout padding when the cutout
+ goes
+
+The phone-mode taskbar pads its drag layer by the safe insets of the
+display cutout its window is given, and returned early for no cutout,
+so a cutout that was removed while the taskbar was up (the display's
+shape changed) left its padding behind: a 68 px bottom band pushed the
+three buttons out of the 96 px window. No cutout is now no padding.
+
+The insets the taskbar provides to the system are calculated from the
+display's cutout when the taskbar is made, which a change of the
+display's shape can trail, so a taskbar made just before the cutout
+went kept the size of the cutout it saw (an inflated navigationBars
+frame under gesture navigation). They are calculated again when the
+window is first given a cutout (or none) and whenever it is given
+another. The calculation changes the provided insets in place, in
+arrays that the window's parameters share with the copy made for the
+last update, so that update found nothing different and skipped the
+window manager: the copy forgets them first.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../taskbar/TaskbarActivityContext.java       | 37 ++++++++++++++++++-
+ 1 file changed, 35 insertions(+), 2 deletions(-)
+
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
+index 3a56f95b9e1b0f0d2df4044c5648c3a99b777a1b..759c471b91e35ebc4d3814dd3d9449095296287f 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
+@@ -67,6 +67,7 @@ import android.content.Intent;
+ import android.content.pm.ActivityInfo.Config;
+ import android.content.pm.LauncherApps;
+ import android.content.res.Resources;
++import android.graphics.Insets;
+ import android.graphics.PixelFormat;
+ import android.graphics.Point;
+ import android.graphics.Rect;
+@@ -300,6 +301,12 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
+     private final boolean mIsNavbarHintEnabled;
+ 
+     private boolean mIsDestroyed = false;
++    /**
++     * The safe insets of the cutout that this taskbar's window was last given, or null before it was
++     * given any: the first delivery calculates the insets this taskbar provides again, whatever it
++     * holds, because they were calculated from the display's cutout when the taskbar was made.
++     */
++    private Insets mCutoutSafeInsets = null;
+ 
+     // The bounds of the taskbar items relative to TaskbarDragLayer
+     private final Rect mTransientTaskbarBounds = new Rect();
+@@ -395,11 +402,16 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
+         StashedHandleView bubbleHandleView = mDragLayer.findViewById(R.id.stashed_bubble_handle);
+ 
+         mDragLayer.setOnApplyWindowInsetsListener((v, insets) -> {
++            if (!isPhoneMode()) return insets;
++            // The padding is the cutout's, and no cutout is no padding: a cutout that goes while the
++            // taskbar is up (the display's shape changed) must not leave its padding behind, which
++            // would push the buttons out of the window.
+             DisplayCutout cutout = insets.getDisplayCutout();
+-            if (cutout == null || !isPhoneMode()) return insets;
+-            v.setPadding(
++            Insets safe = cutout == null ? Insets.NONE : Insets.of(
+                     cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(),
+                     cutout.getSafeInsetRight(), cutout.getSafeInsetBottom());
++            v.setPadding(safe.left, safe.top, safe.right, safe.bottom);
++            onCutoutInsetsChanged(safe);
+             return insets;
+         });
+ 
+@@ -1293,6 +1305,27 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
+         });
+     }
+ 
++    /**
++     * The window was given another cutout. The insets this taskbar provides to the system were
++     * calculated from the display's cutout when it was made, which a change of the display's shape
++     * can trail (a taskbar made just before the cutout went keeps the size of the cutout it saw):
++     * they are calculated again once the window has the cutout it is to have.
++     */
++    private void onCutoutInsetsChanged(Insets safe) {
++        if (safe.equals(mCutoutSafeInsets)) return;
++        mCutoutSafeInsets = safe;
++        mDragLayer.post(() -> {
++            if (!isDestroyed() && mDragLayer.isAttachedToWindow()) {
++                // The provided insets are calculated in place, in arrays that the window's
++                // parameters share with the copy made for the last update, so the update would find
++                // nothing different and skip the window manager: the copy forgets them first.
++                mLastUpdatedLayoutParams.providedInsets = null;
++                mControllers.taskbarInsetsController
++                        .onTaskbarOrBubblebarWindowHeightOrInsetsChanged();
++            }
++        });
++    }
++
+     public boolean isDestroyed() {
+         return mIsDestroyed;
+     }

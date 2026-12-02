@@ -108,6 +108,21 @@ public struct LocationFix: Equatable, Sendable {
         self.courseAccuracy = courseAccuracy
     }
 
+    /// What identifies a measurement: the same one offered again is the same,
+    /// whatever class it is tagged.
+    public struct Measurement: Hashable, Sendable {
+        let utcNanoseconds: Int64
+        let latitude: Double
+        let longitude: Double
+        let horizontalAccuracy: Double?
+    }
+
+    public var measurement: Measurement {
+        Measurement(
+            utcNanoseconds: utcNanoseconds, latitude: latitude, longitude: longitude,
+            horizontalAccuracy: horizontalAccuracy)
+    }
+
     /// The fix a reading makes, tagged `approximate` when iOS's accuracy
     /// authorization was reduced as the reading was delivered; nil when the
     /// reading holds no usable position (its horizontal accuracy is negative

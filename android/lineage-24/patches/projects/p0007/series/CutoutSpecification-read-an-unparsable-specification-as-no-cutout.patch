@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 07:53:40 +0000
+Subject: [PATCH] CutoutSpecification: read an unparsable specification as no
+ cutout
+
+The cutout specification is a resource that an overlay can replace
+with any string, and the path parser throws IllegalArgumentException
+for a path it cannot read. The exception reached the display service
+and DisplayCutout.getCutoutPath, so a bad string in a persisted
+overlay stopped system_server at boot.
+
+The path conversion now turns that failure into a private exception
+that Parser.parse catches, and the specification is read as no cutout
+at all: no path, no bound and no safe inset, including for the part
+that was parsed before the failure. Any other failure still
+propagates. The temporary region is recycled on every path, and a
+rejection is logged only a few times in a process.
+---
+ .../android/view/CutoutSpecification.java     | 51 ++++++++++++++++---
+ 1 file changed, 45 insertions(+), 6 deletions(-)
+
+diff --git a/core/java/android/view/CutoutSpecification.java b/core/java/android/view/CutoutSpecification.java
+index 3fc3b6a3ccb397a5333edf1ff45d00ba92b0f228..b7bb1e1c4b4f872d23f80ca54d45c442dbff5b4f 100644
+--- a/core/java/android/view/CutoutSpecification.java
++++ b/core/java/android/view/CutoutSpecification.java
+@@ -39,6 +39,7 @@ import com.android.internal.annotations.VisibleForTesting;
+ 
+ import java.util.Locale;
+ import java.util.Objects;
++import java.util.concurrent.atomic.AtomicInteger;
+ 
+ /**
+  * In order to accept the cutout specification for all of edges in devices, the specification
+@@ -201,6 +202,17 @@ public class CutoutSpecification {
+      */
+     @VisibleForTesting(visibility = PACKAGE)
+     public static class Parser {
++        /** How many specifications that do not parse are logged in a process. */
++        private static final int MAX_REJECTED_LOGS = 4;
++        private static final AtomicInteger sRejectedLogs = new AtomicInteger();
++
++        /** The path parser could not read a segment of the specification. */
++        private static final class UnreadableSpecificationException extends RuntimeException {
++            UnreadableSpecificationException(Throwable cause) {
++                super(null, cause, false, false);
++            }
++        }
++
+         private final boolean mIsShortEdgeOnTop;
+         private final float mStableDensity;
+         private final int mPhysicalDisplayWidth;
+@@ -396,7 +408,14 @@ public class CutoutSpecification {
+             }
+             translateMatrix();
+ 
+-            final Path newPath = PathParser.createPathFromPathData(spec);
++            final Path newPath;
++            try {
++                newPath = PathParser.createPathFromPathData(spec);
++            } catch (IllegalArgumentException e) {
++                // The path parser rejects a path that it cannot read, and the specification is a
++                // resource that an overlay can replace with any string.
++                throw new UnreadableSpecificationException(e);
++            }
+             newPath.transform(mMatrix);
+             computeBoundsRectAndAddToRegion(newPath, region, mTmpRect);
+ 
+@@ -426,8 +445,7 @@ public class CutoutSpecification {
+             setEdgeCutout(newPath);
+         }
+ 
+-        private void parseSpecWithoutDp(@NonNull String specWithoutDp) {
+-            Region region = Region.obtain();
++        private void parseSpecWithoutDp(@NonNull String specWithoutDp, Region region) {
+             StringBuilder sb = null;
+             int currentIndex = 0;
+             int lastIndex = 0;
+@@ -493,8 +511,6 @@ public class CutoutSpecification {
+                 sb.append(specWithoutDp, lastIndex, specWithoutDp.length());
+                 parseSvgPathSpec(region, sb.toString());
+             }
+-
+-            region.recycle();
+         }
+ 
+         /**
+@@ -517,7 +533,30 @@ public class CutoutSpecification {
+                 spec = originalSpec;
+             }
+ 
+-            parseSpecWithoutDp(spec);
++            final Region region = Region.obtain();
++            try {
++                parseSpecWithoutDp(spec, region);
++            } catch (UnreadableSpecificationException e) {
++                // Read a specification that does not parse as no cutout at all, whatever part of
++                // it was parsed before the failure, so that a bad string cannot stop
++                // system_server. It is logged a few times, not at every query of the display.
++                if (sRejectedLogs.get() < MAX_REJECTED_LOGS
++                        && sRejectedLogs.incrementAndGet() <= MAX_REJECTED_LOGS) {
++                    Log.e(TAG, "Ignoring a cutout specification that does not parse: "
++                            + e.getCause());
++                }
++                mPath = null;
++                mLeftBound = null;
++                mTopBound = null;
++                mRightBound = null;
++                mBottomBound = null;
++                mSafeInsetLeft = 0;
++                mSafeInsetTop = 0;
++                mSafeInsetRight = 0;
++                mSafeInsetBottom = 0;
++            } finally {
++                region.recycle();
++            }
+             mInsets = Insets.of(mSafeInsetLeft, mSafeInsetTop, mSafeInsetRight, mSafeInsetBottom);
+             return new CutoutSpecification(this);
+         }

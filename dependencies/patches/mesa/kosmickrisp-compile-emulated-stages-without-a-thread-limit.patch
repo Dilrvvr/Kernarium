@@ -268,7 +268,7 @@ index f04574b19f162d29a290723989b6feb4207e0f99..6a5e3ea4f75f3cc99baec3b0866ade5d
        result = kk_compile_graphics_pipeline(dev, shader);
     }
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 1bcd4a3b6c3a0f2eaf03458f0b97397f387a0bac..97cfe19cf16e39d0e554aaca62fa9b3cc13da341 100644
+index 487077991e5da860c0450e1085f107089eb75f30..590acd10b627eebc788466c3e751702e2bc9c55f 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -396,6 +396,20 @@ if with_tests

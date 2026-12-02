@@ -137,14 +137,33 @@ struct AppUpdateNoticeTests {
         return controller
     }
 
+    /// Scrolls the first scrolling view under `root` that has more below it by
+    /// a page, as a person reaches the rest of a list; false at its end.
+    private func scrollAPage(in root: UIView) -> Bool {
+        let scrollers = nodes(in: root).compactMap { $0 as? UIScrollView }
+        for scroller in scrollers {
+            let end = scroller.contentSize.height + scroller.adjustedContentInset.bottom - scroller.bounds.height
+            guard scroller.contentOffset.y < end - 1 else { continue }
+            let next = min(scroller.contentOffset.y + scroller.bounds.height * 0.8, end)
+            scroller.setContentOffset(CGPoint(x: scroller.contentOffset.x, y: next), animated: false)
+            return true
+        }
+        return false
+    }
+
     /// Waits until `words` are all on screen under `root`, so a run without
     /// application accessibility says so instead of failing on the first word.
+    /// A list taller than its display draws only the rows near it (the cover of
+    /// a folding iPhone is shorter than the detail), so while a word is
+    /// missing the wait scrolls on, a page at a time.
     private func drawn(_ words: [String], in root: UIView) async throws {
         let shown = await eventually {
             root.setNeedsLayout()
             root.layoutIfNeeded()
             let spoken = labels(in: root)
-            return words.allSatisfy { word in spoken.contains { $0.contains(word) } }
+            if words.allSatisfy({ word in spoken.contains { $0.contains(word) } }) { return true }
+            _ = scrollAPage(in: root)
+            return false
         }
         try #require(shown, "\(words) are not all drawn; is ApplicationAccessibilityEnabled on? \(labels(in: root))")
     }
@@ -349,7 +368,7 @@ struct AppUpdateNoticeTests {
         let spoken = labels(in: controller.view)
         #expect(
             spoken.contains {
-                $0.contains("Checks once a day for a newer version. Sends no account, identifier or usage data.")
+                $0.contains("Checks once a day. Sends no account, identifier or usage data.")
             }, "\(spoken)")
         let row = try #require(element("Update Available", in: controller.view))
         #expect(row.accessibilityLabel?.contains("Update Available") == true && row.accessibilityLabel?.contains("1.1\u{A0}(16)") == true)
@@ -473,11 +492,12 @@ struct AppUpdateNoticeTests {
     /// `FollowXRowTests` is with its handle; a build without them has no keys
     /// and this test has nothing to read.
     @Test(.enabled(if: Bundle.main.object(forInfoDictionaryKey: UpdateConfiguration.hostKey) != nil))
-    func theBuildNamesTheArrangedAddressAndTheOriginalIdentifierAndAsksAboutBothTools() throws {
+    func theBuildNamesTheArrangedAddressAndTheOriginalIdentifierAndAsksAboutTheToolsItOffers() throws {
         let info = try #require(Bundle.main.infoDictionary)
         let configuration = try #require(UpdateConfiguration(info: info), "UPDATE_SOURCE_PATH=/source.json is not on the line")
         #expect(configuration.address.absoluteString == "https://example.com/source.json")
         #expect(info[UpdateConfiguration.appIdentifierKey] as? String == info["CFBundleIdentifier"] as? String)
-        #expect((info["LSApplicationQueriesSchemes"] as? [String])?.sorted() == ["altstore", "sidestore"])
+        // The two tools the notice offers, and StikDebug for Home's JIT control.
+        #expect((info["LSApplicationQueriesSchemes"] as? [String])?.sorted() == ["altstore", "sidestore", "stikdebug"])
     }
 }

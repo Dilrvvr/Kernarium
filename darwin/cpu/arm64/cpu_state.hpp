@@ -59,6 +59,41 @@ inline constexpr unsigned exclusive_key_reentered_bit = 63;
 inline constexpr std::uintptr_t exclusive_key_reentered =
 	std::uintptr_t{1} << exclusive_key_reentered_bit;
 
+/* The JIT's account of the software reservation that the exclusive fields
+ * hold: how long it has been open, and the load-exclusive sites whose
+ * reservation the executor must never cut short
+ * (jit/jit_reservation_life.hpp states the rule). Engine-private: the gadget
+ * engine neither reads nor writes it, and a guest entry leaves the learned
+ * sites standing. */
+struct JitReservationLife final {
+	/* Dispatches that ended, and guest instructions they retired, since
+	 * the dispatch that opened the reservation. */
+	std::uint32_t dispatches{};
+	std::uint32_t instructions{};
+	/* The PC (key) of the load-exclusive that opened it. */
+	std::uint64_t site{};
+	/* The site of the reservation the bound last cleared. */
+	std::uint64_t cleared_site{};
+	/* A filter of the sites whose reservation outlived the bound and was
+	 * then followed by its store-exclusive. Bits are only ever set. */
+	std::array<std::uint64_t, 4> long_sites{};
+	/* The executor opened the reservation held now, in the run that is
+	 * under way. A monitor a run began with, or one a host test supplied,
+	 * is not the executor's to age. */
+	bool open{};
+	/* The load-exclusive ended the current dispatch: its reservation has not
+	 * aged yet. */
+	bool fresh{};
+	/* The bound cleared a reservation in the run under way, and no
+	 * load-exclusive, store-exclusive or CLREX has run since. AOT code stays
+	 * out while it stands. */
+	bool cleared{};
+	/* A store-exclusive marked a site that no store-exclusive had marked, in
+	 * the run under way: the engine's loop ends the run at the next return
+	 * from translated code, so that the retry starts with a fresh slice. */
+	bool renew{};
+};
+
 struct alignas(16) VectorRegister final {
 	std::array<std::byte, 16> bytes{};
 };
@@ -214,6 +249,9 @@ struct CpuState final {
 	 * first page, then the first 32 of the second. It holds nothing between
 	 * two instructions. */
 	alignas(16) std::array<std::uint8_t, 64> a32_cross{};
+	/* The JIT's account of the open software reservation, appended so that
+	 * no earlier offset moves. */
+	JitReservationLife jit_reservation{};
 	[[nodiscard]] std::uint64_t untag_data_address(
 		std::uint64_t address) const noexcept
 	{

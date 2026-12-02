@@ -18,16 +18,20 @@ inline constexpr std::size_t default_jit_executor_cache_budget =
 inline constexpr std::size_t maximum_jit_executor_cache_budget =
 	256U * 1024U * 1024U;
 
-/* --aot-release=ID,MANIFEST,SYSTEM: the Android release a launch boots, as its
- * own files state it (its ID and the SHA-256, in lowercase hex, of its manifest
- * and of its system partition). The launcher that attaches the release states
- * it (device/block: Storage::releaseIdentity); a launch with none boots no
- * Android release, and the ahead-of-time component stays off. */
+/* --aot-release=ID,MANIFEST,SYSTEM[,AS_BUILT]: the Android release a launch
+ * boots, as its own files state it (its ID and the SHA-256, in lowercase hex,
+ * of its manifest and of its system partition; and, for a staged unsigned
+ * proof, of the manifest it was staged from). The launcher that attaches the
+ * release states it (device/block: Storage::releaseIdentity); a launch with
+ * none boots no Android release, and the ahead-of-time component stays off. */
 inline constexpr std::string_view aot_release_prefix{"--aot-release="};
 
-/* The argument that states a release; empty for an identity that is not one. */
+/* The argument that states a release; empty for an identity that is not one.
+ * `as_built_sha256` is empty for every release but a staged proof that states
+ * one. */
 [[nodiscard]] std::string aot_release_argument(std::string_view id,
-	std::string_view manifest_sha256, std::string_view system_sha256);
+	std::string_view manifest_sha256, std::string_view system_sha256,
+	std::string_view as_built_sha256 = {});
 
 /*
  * Kernel command-line policy is shared by every composition root.  Keeping
@@ -38,11 +42,15 @@ struct EmulatorOptions final {
 	std::vector<std::string> arguments;
 	::uml::runtime::ExecutionEngine engine{
 		::uml::runtime::ExecutionEngine::automatic};
-	/* Whole-process budget for translated-code caches. Zero selects half of
-	 * guest memory, which is what the guest's own mem= argument reports;
-	 * --jit-cache-budget= overrides it. Private executor caches are capped
-	 * separately so the shared tier receives the remaining budget, when that
-	 * is enough for one (cpu/arm64/jit/jit_cache_geometry.hpp).
+	/* Whole-process budget for translated-code caches, read only by a run
+	 * on the JIT. --jit-cache-budget= states it. Otherwise it is half of
+	 * guest memory, which is what the guest's own mem= argument reports,
+	 * and under a process memory limit (--memory-limit=,
+	 * UML_MEMORY_LIMIT_MIB or the host's own) the gadget cache's budget at
+	 * the vCPU count, the figure the iOS runtime states
+	 * (runtime::jit_cache_budget_for). Each executor's cache is capped
+	 * separately; a budget beyond the caps is not allocated
+	 * (cpu/arm64/jit/jit_cache_geometry.hpp).
 	 */
 	std::size_t jit_cache_budget{};
 	std::size_t jit_executor_cache_budget{
@@ -81,6 +89,8 @@ struct EmulatorOptions final {
 	std::string aot_release_id;
 	std::array<std::uint8_t, 32> aot_manifest_sha256{};
 	std::array<std::uint8_t, 32> aot_system_sha256{};
+	bool aot_as_built_stated{};
+	std::array<std::uint8_t, 32> aot_as_built_manifest_sha256{};
 	std::size_t guest_memory_bytes{};
 	unsigned guest_cpus{1};
 	/* Whether the engines ignore the top byte of a data address. On for every

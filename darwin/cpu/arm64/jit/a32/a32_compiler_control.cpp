@@ -76,7 +76,12 @@ A32Compiler::Flow A32Compiler::emit_operation() {
   case Op::clrex:
     emit(0xd503'3f5fU); // clrex
     clear_exclusive_monitor();
-    return Flow::next;
+    /* The monitor is over: the block ends here, so that the executor, which
+     * ends the vCPU's reservation when a block returns, does so before the
+     * code after the CLREX runs, and not as the store-tracked variant the
+     * reservation calls for. A linked successor takes the chain on. */
+    exit_direct(next_key());
+    return Flow::end;
   case Op::ldr: case Op::ldrb: case Op::ldrh: case Op::ldrsb: case Op::ldrsh:
   case Op::ldrd: case Op::ldm: case Op::str: case Op::strb: case Op::strh:
   case Op::strd: case Op::stm: case Op::ldrt: case Op::ldrbt: case Op::ldrht:

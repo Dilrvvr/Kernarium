@@ -35,6 +35,8 @@ using kernarium::statistics::GraphicsFigures;
 using kernarium::statistics::GraphicsHolderFigures;
 using kernarium::statistics::graphicsReading;
 using kernarium::statistics::GpuMemoryFigures;
+using kernarium::statistics::GpuWaiterFigures;
+using kernarium::statistics::gpuWaitersReading;
 using kernarium::statistics::displayActive;
 using kernarium::statistics::guestMemoryResult;
 using kernarium::statistics::memoryRefusal;
@@ -155,6 +157,40 @@ void noHoldersAndTooManyHoldersFitTheTable()
         "the entries past the table's room were not dropped");
 }
 
+/* The processes that wait on the held GPU are handed up with a command name
+ * cut to the room it has, one with no pid is dropped, and no more than the
+ * table holds are carried, in the order they were given. */
+void theWaitersReadingBoundsTheNamesAndTheCount()
+{
+    const std::array<GpuWaiterFigures, 3> waiters {{
+        {.pid = 2400U, .command = "ileged_process0"},
+        {.pid = 0U, .command = "no-process"},
+        {.pid = 2500U, .command = "a-command-name-the-guest-made-very-long"},
+    }};
+    const auto reading = gpuWaitersReading(true, waiters);
+    require(reading.struct_size == sizeof(reading) && reading.held == 1U);
+    require(reading.count == 2U, "a waiter with no pid was carried");
+    require(reading.waiters[0].pid == 2400U &&
+            std::string_view {reading.waiters[0].command} == "ileged_process0");
+    require(reading.waiters[1].pid == 2500U &&
+            std::string_view {reading.waiters[1].command} == "a-command-name-",
+        "a long command name was not cut to the room the entry has");
+    require(reading.waiters[2].pid == 0U && reading.waiters[2].command[0] == '\0',
+        "an unused entry was not empty");
+
+    const auto open = gpuWaitersReading(false, {});
+    require(open.held == 0U && open.count == 0U);
+
+    std::array<GpuWaiterFigures, 40> many {};
+    for (std::uint32_t index = 0; index < many.size(); ++index)
+        many[index] = {.pid = index + 1U, .command = "x"};
+    const auto full = gpuWaitersReading(true, many);
+    require(full.count == KERNARIUM_RUNTIME_GPU_WAITERS &&
+            full.waiters[KERNARIUM_RUNTIME_GPU_WAITERS - 1U].pid ==
+                KERNARIUM_RUNTIME_GPU_WAITERS,
+        "the entries past the table's room were not dropped");
+}
+
 void theScreenReadsAsOneZeroOrUnknown()
 {
     require(displayActive(true) == 1);
@@ -229,6 +265,8 @@ int main()
             aGraphicsReadingCarriesTheServicesFigures},
         {"no-holders-and-too-many-holders-fit-the-table",
             noHoldersAndTooManyHoldersFitTheTable},
+        {"the-waiters-reading-bounds-the-names-and-the-count",
+            theWaitersReadingBoundsTheNamesAndTheCount},
         {"the-screen-reads-as-one-zero-or-unknown",
             theScreenReadsAsOneZeroOrUnknown},
         {"the-emulators-answers-become-the-runtimes",

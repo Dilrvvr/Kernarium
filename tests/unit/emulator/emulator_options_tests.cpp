@@ -2,6 +2,7 @@
 #include "mach_vm_region_test_support.hpp"
 #include "native_window_test_support.hpp"
 #include "options.hpp"
+#include "platform/host_environment.hpp"
 #include "require.hpp"
 #include "runtime/guest_memory_budget.hpp"
 #include "runtime/native_kernel_layout.hpp"
@@ -14,10 +15,12 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <sys/mman.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
+#include <vector>
 
 namespace {
 
@@ -353,6 +356,30 @@ void test_aot_release_option()
 		!contains(options, stated) && contains(options, "ip=dhcp"),
 		"--aot-release= was not consumed as the release a launch boots");
 
+	/* A staged unsigned proof states the digest of the manifest it was staged
+	 * from as a fourth word, which a release that states none leaves out. */
+	const std::string as_built(64, 'b');
+	const auto staged = uml::emulator::aot_release_argument(
+		"unsigned-proof-x1", manifest, system, as_built);
+	require(staged == "--aot-release=unsigned-proof-x1," + manifest + "," +
+		system + "," + as_built, "the staged release is not the argument's form");
+	const char *staged_arguments[]{"uml-test", staged.c_str()};
+	options = uml::emulator::prepare_emulator_options(
+		2, staged_arguments, "/tmp/rootfs.erofs");
+	require(options.valid && options.aot_release_stated &&
+		options.aot_as_built_stated &&
+		options.aot_manifest_sha256[0] == 0xaa &&
+		options.aot_system_sha256[0] == 0 &&
+		options.aot_as_built_manifest_sha256[0] == 0xbb &&
+		options.aot_as_built_manifest_sha256[31] == 0xbb &&
+		!contains(options, staged),
+		"the staged-from digest was not consumed with the release");
+	const char *plain[]{"uml-test", stated.c_str()};
+	options = uml::emulator::prepare_emulator_options(
+		2, plain, "/tmp/rootfs.erofs");
+	require(options.valid && !options.aot_as_built_stated,
+		"a release that states no staged-from digest stated one");
+
 	const char *twice[]{"uml-test", stated.c_str(), stated.c_str()};
 	require(!uml::emulator::prepare_emulator_options(
 		3, twice, "/tmp/rootfs.erofs").valid,
@@ -368,6 +395,10 @@ void test_aot_release_option()
 		"--aot-release=id," + std::string(63, 'a') + "g," + system,
 		"--aot-release=id," + manifest,
 		"--aot-release=id," + manifest + "," + system + ",x",
+		"--aot-release=id," + manifest + "," + system + "," + as_built.substr(1),
+		"--aot-release=id," + manifest + "," + system + "," + std::string(64, 'B'),
+		"--aot-release=id," + manifest + "," + system + "," + as_built + ",x",
+		"--aot-release=id," + manifest + "," + system + ",",
 		"--aot-release=" + std::string(65, 'x') + "," + manifest + "," + system}) {
 		const char *arguments[]{"uml-test", bad.c_str()};
 		require(!uml::emulator::prepare_emulator_options(
@@ -376,6 +407,9 @@ void test_aot_release_option()
 	}
 	require(uml::emulator::aot_release_argument("id", "ab", system).empty(),
 		"a short digest made an argument");
+	require(uml::emulator::aot_release_argument(
+		"id", manifest, system, "ab").empty(),
+		"a short staged-from digest made an argument");
 }
 
 void test_memory_limit_option()
@@ -397,6 +431,144 @@ void test_memory_limit_option()
 		require(!uml::emulator::prepare_emulator_options(
 			2, arguments, "/tmp/rootfs.erofs").valid, refused);
 	}
+}
+
+/* The options a launch of `guest_mib` MiB and `cpus` vCPUs prepares, with a
+ * --memory-limit= and a --jit-cache-budget= argument when given. */
+uml::emulator::EmulatorOptions prepared_for(std::size_t guest_mib,
+	unsigned cpus, const char *limit = nullptr,
+	const char *budget = nullptr)
+{
+	const auto memory = "mem=" + std::to_string(guest_mib) + "M";
+	const auto count = "ncpus=" + std::to_string(cpus);
+	std::vector<const char *> arguments{
+		"uml-test", memory.c_str(), count.c_str()};
+	if (limit != nullptr)
+		arguments.push_back(limit);
+	if (budget != nullptr)
+		arguments.push_back(budget);
+	const auto options = uml::emulator::prepare_emulator_options(
+		static_cast<int>(arguments.size()), arguments.data(),
+		"/tmp/rootfs.erofs");
+	require(options.valid && options.guest_cpus == cpus &&
+		options.guest_memory_bytes == guest_mib * 1024U * 1024U,
+		"the launch was not prepared as stated");
+	return options;
+}
+
+/* The JIT cache budget a launch of `guest_mib` MiB and `cpus` vCPUs prepares
+ * by default. */
+std::size_t default_jit_budget(std::size_t guest_mib, unsigned cpus,
+	const char *limit = nullptr)
+{
+	return prepared_for(guest_mib, cpus, limit).jit_cache_budget;
+}
+
+/* What the iOS runtime passes as the JIT's whole-process cache budget for the
+ * same guest RAM, limit and vCPU count (KernariumRuntime's
+ * readyJitCacheBudget): runtime::jit_cache_budget_for under the limit. */
+std::size_t ios_jit_budget(
+	std::size_t guest_mib, unsigned cpus, std::size_t limit_mib)
+{
+	constexpr std::size_t mib = 1024U * 1024U;
+	uml::runtime::set_process_memory_limit(limit_mib * mib);
+	const auto budget = uml::runtime::jit_cache_budget_for(
+		guest_mib * mib, cpus);
+	uml::runtime::set_process_memory_limit(0);
+	return budget;
+}
+
+/* A launch that states no --jit-cache-budget= takes half of the guest's RAM
+ * where no process limit applies, and under a limit (--memory-limit=, or
+ * UML_MEMORY_LIMIT_MIB) what the iOS runtime passes for the same guest RAM,
+ * limit and vCPU count, so that a Mac run holds the cache the GPU budget plan
+ * counted. */
+void test_default_jit_cache_budget_follows_the_memory_limit()
+{
+	namespace platform = uml::platform;
+	constexpr std::size_t mib = 1024U * 1024U;
+	::unsetenv(platform::memory_limit_variable);
+	platform::set_configured_process_memory_limit(0);
+	if (platform::process_memory_limit_bytes() != 0) {
+		std::puts("unsupported: the host enforces its own limit");
+		return;
+	}
+	struct Limit final {
+		const char *option;
+		std::size_t mib;
+	};
+	constexpr std::array limits{Limit{"--memory-limit=6144M", 6144},
+		Limit{"--memory-limit=2867M", 2867},
+		Limit{"--memory-limit=1024M", 1024}};
+	for (const std::size_t guest : {std::size_t{4096}, std::size_t{1536}}) {
+		for (const unsigned cpus : {1U, 6U, 8U}) {
+			for (const auto &limit : limits)
+				require(default_jit_budget(guest, cpus,
+						limit.option) ==
+						ios_jit_budget(guest, cpus,
+							limit.mib),
+					"under a limit the default JIT cache "
+					"budget is not the iOS runtime's");
+			require(default_jit_budget(guest, cpus) ==
+					guest * mib / 2U,
+				"with no limit the default JIT cache budget "
+				"is not half of the guest's RAM");
+		}
+	}
+
+	/* The figures themselves: the cap of the vCPU count, or an eighth of
+	 * the limit where that is less. */
+	struct Pinned final {
+		std::size_t guest;
+		unsigned cpus;
+		const char *option;
+		std::size_t budget;
+	};
+	for (const auto &row : {
+		     Pinned{4096, 1, "--memory-limit=6144M", 160 * mib},
+		     Pinned{4096, 6, "--memory-limit=6144M", 272 * mib},
+		     Pinned{4096, 8, "--memory-limit=6144M", 304 * mib},
+		     Pinned{1536, 1, "--memory-limit=2867M", 160 * mib},
+		     Pinned{1536, 6, "--memory-limit=2867M", 272 * mib},
+		     Pinned{1536, 8, "--memory-limit=2867M", 304 * mib},
+		     Pinned{1536, 6, "--memory-limit=1024M", 128 * mib},
+	     })
+		require(default_jit_budget(row.guest, row.cpus, row.option) ==
+				row.budget,
+			"under a limit the default JIT cache budget is not "
+			"the gadget cache's at that vCPU count");
+
+	/* The budget the launch names is its own, with or without a limit. */
+	require(prepared_for(4096, 6, "--memory-limit=6144M",
+			"--jit-cache-budget=96M").jit_cache_budget ==
+			96 * mib &&
+		prepared_for(4096, 6, nullptr, "--jit-cache-budget=96M")
+				.jit_cache_budget == 96 * mib,
+		"an explicit JIT cache budget was overridden");
+
+	/* The variable states the limit as well, and the option beats it. */
+	require(::setenv(platform::memory_limit_variable, "6144", 1) == 0);
+	require(default_jit_budget(1536, 6) == ios_jit_budget(1536, 6, 6144),
+		"the variable's limit did not bound the default JIT cache "
+		"budget");
+	require(::setenv(platform::memory_limit_variable, "1024", 1) == 0);
+	require(default_jit_budget(1536, 6, "--memory-limit=6144M") ==
+			ios_jit_budget(1536, 6, 6144) &&
+		default_jit_budget(1536, 6) == ios_jit_budget(1536, 6, 1024),
+		"the option did not beat the variable for the default JIT "
+		"cache budget");
+	require(::setenv(platform::memory_limit_variable, "lots", 1) == 0);
+	require(default_jit_budget(1536, 6) == 1536 * mib / 2U,
+		"a malformed variable bounded the default JIT cache budget");
+	::unsetenv(platform::memory_limit_variable);
+
+	/* A limit an earlier run's option published does not outlive that run:
+	 * this one states none. */
+	platform::set_configured_process_memory_limit(2867 * mib);
+	require(default_jit_budget(1536, 6) == 1536 * mib / 2U,
+		"an earlier run's limit bounded this run's default JIT cache "
+		"budget");
+	platform::set_configured_process_memory_limit(0);
 }
 
 void test_guest_hibernation_option()
@@ -774,6 +946,47 @@ void test_native_guest_memory_trial_leaves_the_window_whole()
 		"the refused trial left a mapping behind");
 }
 
+/* A window the host places takes the host page at or below its geometry's
+ * start, which on a device is only guest-page aligned: Darwin rounds a hint up
+ * to the host page, so a hint of the start itself is never what it answers.
+ * An exact window still takes that start or nothing. */
+void test_placed_window_takes_the_host_page_at_its_start()
+{
+	constexpr std::uint64_t gib = 1024ULL * 1024ULL * 1024ULL;
+	const auto host_page = static_cast<std::uintptr_t>(getpagesize());
+	using Macos = uml::runtime::MacosNativeKernelGeometry;
+	const auto packed = Macos::derive(gib);
+	require(packed.valid, "the one-gibibyte window did not derive");
+	const std::size_t length = packed.window_end - packed.window_start;
+	const std::size_t reservation =
+		(length + host_page - 1U) & ~(host_page - 1U);
+	/* A span of the test band that is free now, whatever the tests above
+	 * hold: found, then given back for the window to take. */
+	const std::size_t span = reservation + host_page;
+	const std::uintptr_t free_start =
+		uml::testing::reserve_native_test_window(span);
+	require(free_start != 0 && (free_start & (host_page - 1U)) == 0 &&
+			uml::testing::release_native_test_window(free_start, span),
+		"the test band has no free span for a placed window");
+	const auto geometry =
+		Macos::derive_at(gib, free_start + DARWIN_UML_GUEST_PAGE_SIZE);
+	require(geometry.valid &&
+			(geometry.window_start & (host_page - 1U)) != 0,
+		"the guest-page aligned window did not derive");
+	require(!uml::runtime::reserve_native_kernel_window(geometry,
+			uml::runtime::WindowPlacement::exact).valid,
+		"an exact window accepted a start off the host page");
+	const std::uintptr_t expected = geometry.window_start & ~(host_page - 1U);
+	const auto window = uml::runtime::reserve_native_kernel_window(geometry,
+		uml::runtime::WindowPlacement::anywhere);
+	require(window.valid && window.reserved &&
+		window.window_start == expected &&
+		window.window_end == expected + length &&
+		window.load_bias == expected - DARWIN_UML_NATIVE_LINK_ADDRESS,
+		"a placed window did not take the host page at its start");
+	munmap(reinterpret_cast<void *>(window.window_start), reservation);
+}
+
 void test_guest_cpu_count_matches_kernel_policy()
 {
 	const auto online = sysconf(_SC_NPROCESSORS_ONLN);
@@ -931,6 +1144,9 @@ void test_invalid_and_informational_inputs()
 int main()
 {
 	try {
+		/* The default budgets below are those of a launch that states
+		 * no process limit, whatever the caller's environment says. */
+		::unsetenv(uml::platform::memory_limit_variable);
 		test_defaults_and_engine_selection();
 		test_explicit_defaults_are_preserved();
 		test_x86_64_kernel_memory_accounting_policy();
@@ -939,12 +1155,14 @@ int main()
 		test_aot_option();
 		test_aot_release_option();
 		test_memory_limit_option();
+		test_default_jit_cache_budget_follows_the_memory_limit();
 		test_jit_tier_option();
 		test_guest_hibernation_option();
 		test_session_record_option();
 		test_scalable_native_kernel_layout_geometry();
 		test_process_native_window_is_one_reservation();
 		test_native_guest_memory_trial_leaves_the_window_whole();
+		test_placed_window_takes_the_host_page_at_its_start();
 		test_guest_cpu_count_matches_kernel_policy();
 		test_application_default_cpu_count_is_the_physical_cores_at_most_eight();
 		test_launch_guest_cpu_count_is_the_count_the_launch_boots_with();

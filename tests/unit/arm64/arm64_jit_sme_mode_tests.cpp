@@ -86,12 +86,15 @@ void mode_zero_is_the_translation_without_sme() {
 }
 
 struct SmeRun final {
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::SmeRegisterFile registers{64};
   arm64::CpuState cpu{};
 
-  SmeRun() : executor{arm64::JitExecutorOptions{.host_capabilities = sme_host()}} {
+  SmeRun()
+      : executor{arm64::JitExecutorOptions{
+            .host_capabilities = sme_host(),
+            .jit_backend = ::uml::cpu::JitBackend::legacy}} {
     cpu.bind_sme_registers(registers);
   }
 

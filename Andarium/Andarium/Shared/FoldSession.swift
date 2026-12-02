@@ -31,10 +31,15 @@ struct FoldSessionOverlay: View {
                 case .edge:
                     SideKeysOverlay(
                         mode: mode, lit: lit, open: $model.session.sideKeysOpen, leading: keysLeading,
+                        clearance: plan.keysClearance,
                         tip: SideKeysTip(offersInstall: model.capabilities.offersApkInstall(in: mode)), actions: actions
                     )
-                    .frame(width: plan.guest.width, height: plan.guest.height)
-                    .offset(x: plan.guest.minX - origin.x, y: plan.guest.minY - origin.y)
+                    // The keys keep to the plan's frame for them: the session's
+                    // safe area, whatever the guest takes, but on the cover
+                    // under Whole screen, from the start of a run, the display's
+                    // own edge (`SessionPlan.keysFrame`).
+                    .frame(width: plan.keysFrame.width, height: plan.keysFrame.height)
+                    .offset(x: plan.keysFrame.minX - origin.x, y: plan.keysFrame.minY - origin.y)
                     .transition(.opacity)
                     hud
                         .frame(width: plan.hud.width, height: plan.hud.height, alignment: .top)
@@ -78,6 +83,14 @@ struct FoldSessionOverlay: View {
         }
         .ignoresSafeArea()
         .animation(.snappy, value: plan)
+        // Only keys on an edge name one to the way back to VoiceOver
+        // (`ScreenReaderWords.wayBack`); the column and the deck, which take
+        // their place, name none. The form is the plan's, whether or not the
+        // keys' own view came and went with it: the side they chose is theirs
+        // (`SessionState.keysSide`) and stays through a change that returns.
+        .onChange(of: plan.keys, initial: true) { _, keys in
+            model.session.keysOnAnEdge = keys == .edge
+        }
     }
 
     /// The statistics capsule and the notices below it, from the top of

@@ -110,22 +110,22 @@ enum LocationWords {
         case .denied:
             Alert(
                 title: String(localized: "Allow location access"),
-                message: String(localized: "iOS is not allowing Andarium to use this device\u{2019}s location. Turn on Location for Andarium in Settings, then come back to use it."),
+                message: String(localized: "Turn on Location for Andarium in Settings."),
                 offersSettings: true)
         case .servicesOff:
             Alert(
                 title: String(localized: "Location Services are off"),
-                message: String(localized: "Location Services are turned off on this device. Turn them on in Settings, under Privacy & Security, then come back to use Location."),
+                message: String(localized: "Turn them on in Settings, under Privacy & Security."),
                 offersSettings: true)
         case .restricted:
             Alert(
                 title: String(localized: "Location is restricted"),
-                message: String(localized: "This device\u{2019}s settings, such as Screen Time or a profile, do not let apps use the location, so Andarium cannot share it."),
+                message: String(localized: "Screen Time or a profile on this device doesn\u{2019}t allow it."),
                 offersSettings: false)
         case .approximate:
             Alert(
                 title: String(localized: "Approximate location"),
-                message: String(localized: "iOS is giving Andarium only the area you are in, because Precise Location is off for it. Apps in the virtual machine see a wide area. To share the exact position, turn on Precise Location for Andarium in Settings."),
+                message: String(localized: "Precise Location is off, so Android sees only your area. Turn it on for Andarium in Settings."),
                 offersSettings: true)
         case .precise, .notDetermined:
             nil

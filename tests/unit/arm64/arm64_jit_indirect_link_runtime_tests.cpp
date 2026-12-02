@@ -87,7 +87,7 @@ void monomorphic_and_bimorphic_sites_chain() {
   backing.put32(third - base, move_immediate(0, 33));
   backing.put32(third - base + 4, system_call);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -152,14 +152,18 @@ void monomorphic_and_bimorphic_sites_chain() {
   require(run.executed == 3);
   require(cpu.registers[0] == 22);
 
+  /* The cells dropped the first target, but the executor's table, which
+   * every miss trained, has it: the site finds it there and the chain goes
+   * on, with no miss. */
   cpu.pc = base;
   cpu.registers[5] = first;
+  cpu.registers[0] = 0;
   run = run_block(executor, memory, generation, cpu);
-  require(run.event == ::uml::cpu::EngineEvent::continued);
-  require(run.executed == 1);
-  require(cpu.pc == first);
+  require(run.event == ::uml::cpu::EngineEvent::system_call);
+  require(run.executed == 3);
+  require(cpu.registers[0] == 11);
   const auto diagnostics = executor.indirect_link_diagnostics();
-  require(diagnostics.misses == 4);
+  require(diagnostics.misses == 3);
   require(diagnostics.trains == 3);
   executor.end_execution();
 }
@@ -175,7 +179,7 @@ void resident_blr_x30_and_ret_chain_correctly() {
   backing.put32(8, system_call);
   backing.put32(16, return_register());
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -207,7 +211,7 @@ void resident_blr_x30_and_ret_chain_correctly() {
   executor.end_execution();
 }
 
-void target_mutation_deactivates_and_retrains_site() {
+void target_mutation_leaves_the_site_trained() {
   constexpr unsigned long generation = 8203;
   constexpr std::uint64_t base = 0xc8'0000;
   constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
@@ -217,7 +221,7 @@ void target_mutation_deactivates_and_retrains_site() {
   backing.put32(page, move_immediate(0, 1));
   backing.put32(page + 4, system_call);
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -249,10 +253,13 @@ void target_mutation_deactivates_and_retrains_site() {
   require(run.event == ::uml::cpu::EngineEvent::system_call);
   require(run.executed == 3);
   require(cpu.registers[0] == 2);
+  /* The change retired only the target's record: the site's cell names it,
+   * the record is the same one after the new code is translated, and the
+   * site never missed again or trained again. */
   const auto diagnostics = executor.indirect_link_diagnostics();
-  require(diagnostics.misses == 2);
-  require(diagnostics.trains == 2);
-  require(diagnostics.deactivated_sites >= 1);
+  require(diagnostics.misses == 1);
+  require(diagnostics.trains == 1);
+  require(diagnostics.deactivated_sites == 0);
   executor.end_execution();
 }
 
@@ -265,7 +272,7 @@ void permission_loss_and_unmapped_host_value_never_branch_natively() {
   backing.put32(0, branch_register(5));
   backing.put32(page, system_call);
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -322,7 +329,7 @@ void unsafe_target_is_never_trained() {
   backing.put32(page + 4, system_call);
   backing.put64(page + 64, 0x1234);
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -359,7 +366,7 @@ void stateful_target_trains_and_links_with_matching_capability() {
                 0x4ea1'8442U); // add v2.4s, v2.4s, v1.4s
   backing.put32(target - base + 4, system_call);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -394,7 +401,7 @@ void trained_target_with_missing_native_environment_falls_back() {
                 0x1e61'2842U); // fadd d2, d2, d1
   backing.put32(target - base + 4, system_call);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -426,7 +433,7 @@ void pending_training_does_not_cross_task_boundary() {
   backing.put32(0, branch_register(5));
   backing.put32(target - base, system_call);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState first{};
   first.pc = base;
@@ -469,7 +476,7 @@ void trained_sites_remain_scoped_to_their_address_space() {
   second_backing.put32(target - base + 4, system_call);
   JitMapping first_mapping{first, base, first_backing, 1};
   JitMapping second_mapping{second, base, second_backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   const auto run = [&](unsigned long generation, bool linked,
@@ -505,7 +512,9 @@ void trained_sites_remain_scoped_to_their_address_space() {
   run(second, true, 22);
   run(first, false, 33);
   run(first, true, 33);
-  require(executor.indirect_link_diagnostics().deactivated_sites == 1);
+  /* The change retired the records of its page, in one address space and not
+   * the other; the sites keep the targets they were trained on. */
+  require(executor.indirect_link_diagnostics().deactivated_sites == 0);
 }
 
 /* The checkpoint stores the target PC. With top-byte ignore the matched
@@ -518,7 +527,7 @@ void indirect_cycles_obey_fairness_checkpoint(bool top_byte_ignore) {
   backing.put32(0, branch_register(5));
   backing.put32(other - base, branch_register(6));
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -553,7 +562,7 @@ int main() {
   require(jit_available() == 1);
   monomorphic_and_bimorphic_sites_chain();
   resident_blr_x30_and_ret_chain_correctly();
-  target_mutation_deactivates_and_retrains_site();
+  target_mutation_leaves_the_site_trained();
   permission_loss_and_unmapped_host_value_never_branch_natively();
   unsafe_target_is_never_trained();
   stateful_target_trains_and_links_with_matching_capability();

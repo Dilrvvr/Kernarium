@@ -12,7 +12,9 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fcntl.h>
 #include <limits>
 #include <mutex>
@@ -55,6 +57,27 @@ std::atomic<WaitClock::time_point (*)() noexcept> testingWaitClock {nullptr};
 std::atomic<std::int64_t> testingWaitBoundMilliseconds {0};
 std::atomic<int> testingWaitIntervalMilliseconds {0};
 #endif
+
+/* Whether the server says, when a closed gate opens, what its requests were
+ * (`logWaitingRequests`). A debug aid for the study of what a held guest
+ * queued: off unless the variable is set. */
+[[nodiscard]] bool heldRequestLogEnabled() noexcept
+{
+    static const bool enabled =
+        std::getenv("UML_GPU_HELD_REQUEST_LOG") != nullptr;
+    return enabled;
+}
+
+/* What a held gate keeps out of its rings for a device that parks requests is
+ * bounded twice. A ring parks no more requests than it has descriptors (a
+ * driver that follows the protocol cannot have more in flight, and one that
+ * republishes a chain gets no more than that held for it), and the host memory
+ * the parked requests keep is counted in bytes: each one's request, the
+ * descriptor segments of its chain and a fixed cost for its entries. A request
+ * that would pass either stays in its ring, with the ones behind it, as it does
+ * for a device that does not park. */
+constexpr std::size_t maximumParkedRequestBytes = std::size_t {4} << 20U;
+constexpr std::size_t parkedEntryCost = 512;
 
 /* The clock the polls of a backend wait are timed by. It measures one poll at a
  * time and is never compared with an earlier reading, so it needs no property
@@ -535,6 +558,22 @@ void VhostUserServer::setSharedMemoryRegions(
 void VhostUserServer::setRequestGate(std::shared_ptr<RequestGate> gate)
 {
     requestGate_ = std::move(gate);
+    if (requestGate_) {
+        requestGate_->noticeHolds(device_->wantsHoldNotice());
+        holdsNoticed_ = requestGate_->holds();
+    }
+}
+
+void VhostUserServer::noticeHold()
+{
+    if (!requestGate_ || !device_->wantsHoldNotice())
+        return;
+    const auto holds = requestGate_->holds();
+    if (holds == holdsNoticed_ || !requestGate_->held())
+        return;
+    holdsNoticed_ = holds;
+    device_->holdBegun();
+    drainQueueCompletions();
 }
 
 void VhostUserServer::setStopShutsDownConnection() noexcept
@@ -587,7 +626,26 @@ void VhostUserServer::resetDeviceState() noexcept
     }
     device_->reset();
     pendingRequests_.clear();
+    parked_.clear();
+    parkedBytes_ = 0;
+    /* What waited went with it. */
+    if (requestGate_)
+        requestGate_->clearWaiters();
+    parkedBlocking_ = 0;
+    parkedCounts_ = {};
+    parkedReadbacks_ = 0;
+    parkedResources_.clear();
     heldCompletions_.clear();
+    changeDeferredOwed(0);
+}
+
+/* What the request gate is told of the requests the device still owes an
+ * answer: a guest that waits behind a renderer fence is not quiet. */
+void VhostUserServer::changeDeferredOwed(std::size_t count) noexcept
+{
+    deferredOwed_ = count;
+    if (requestGate_)
+        requestGate_->setOwed(count);
 }
 
 /* The one reset a guest's suspend can cause without a word, and it loses
@@ -631,9 +689,11 @@ void VhostUserServer::retireHeldRequests() noexcept
  * when their flags are reserved. */
 void VhostUserServer::retireDisabledRings() noexcept
 {
-    for (auto& queue : queues_) {
-        if (!queue.enabled)
-            queue.started = false;
+    for (std::uint32_t index = 0; index < queues_.size(); ++index) {
+        if (!queues_[index].enabled) {
+            queues_[index].started = false;
+            dropNotification(index);
+        }
     }
 }
 
@@ -948,6 +1008,11 @@ void VhostUserServer::signalQueue(std::uint32_t index)
     if (index >= queues_.size())
         throw std::runtime_error("invalid vhost-user completion queue");
     if (queues_[index].callDescriptor.get() >= 0) {
+        if (device_->keepsBlockedNotificationsPending()) {
+            queues_[index].notificationPending = true;
+            flushNotification(index);
+            return;
+        }
         constexpr std::uint64_t completionCount = 1;
         writeExact(
             WriteTarget::descriptor,
@@ -1379,6 +1444,9 @@ void VhostUserServer::drainQueueCompletions()
             continue;
         }
         const auto queueIndex = found->second.queueIndex;
+        /* The device has answered, whether or not the ring can take it now. */
+        if (deferredOwed_ != 0)
+            changeDeferredOwed(deferredOwed_ - 1U);
         if (queueIndex < queues_.size() && !queues_[queueIndex].enabled &&
             device_->keepsDeferredRequestsWhileDisabled()) {
             /* The guest suspended its ring while the device held this
@@ -1398,6 +1466,61 @@ void VhostUserServer::drainQueueCompletions()
         if (completedQueues[index])
             notifyQueue(index);
     }
+}
+
+bool VhostUserServer::notifiesInBand() const noexcept
+{
+    return std::any_of(queues_.begin(), queues_.end(), [](const Queue& queue) {
+        return queue.started && queue.callDescriptor.get() < 0 &&
+            !queue.callPolling;
+    });
+}
+
+void VhostUserServer::flushNotification(std::uint32_t index)
+{
+    auto& queue = queues_[index];
+    if (!queue.notificationPending)
+        return;
+    const int descriptor = queue.callDescriptor.get();
+    if (descriptor < 0) {
+        dropNotification(index);
+        return;
+    }
+    constexpr std::uint64_t completionCount = 1;
+    const auto* bytes =
+        reinterpret_cast<const std::uint8_t*>(&completionCount);
+    while (queue.notificationPending) {
+        const auto count = ::write(
+            descriptor,
+            bytes + queue.notificationWritten,
+            sizeof(completionCount) - queue.notificationWritten);
+        if (count < 0) {
+            if (errno == EINTR)
+                continue;
+            /* The guest has not read what it was sent. The descriptor's
+             * entry in the main poll set wakes the loop when it takes more;
+             * nothing else retries, so a guest that never reads costs no
+             * work. */
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                return;
+            throwWriteFailure(
+                WriteTarget::descriptor, "vhost-user write failed", errno);
+        }
+        if (count == 0)
+            throw std::runtime_error("short vhost-user write");
+        queue.notificationWritten = static_cast<std::uint8_t>(
+            queue.notificationWritten + count);
+        if (queue.notificationWritten == sizeof(completionCount)) {
+            queue.notificationWritten = 0;
+            queue.notificationPending = false;
+        }
+    }
+}
+
+void VhostUserServer::dropNotification(std::uint32_t index) noexcept
+{
+    queues_[index].notificationPending = false;
+    queues_[index].notificationWritten = 0;
 }
 
 void VhostUserServer::publishHeldCompletions(std::uint32_t index)
@@ -1575,6 +1698,207 @@ std::size_t VhostUserServer::waitingBuffers(std::uint32_t index)
     return waiting > queue.size ? 0U : waiting;
 }
 
+std::string VhostUserServer::describeWaiting(
+    std::uint32_t index, std::size_t from, std::size_t& count)
+{
+    count = 0;
+    const auto waiting = waitingBuffers(index);
+    if (waiting <= from)
+        return {};
+    const auto& queue = queues_[index];
+    const auto* available = translate(
+        queue.availableAddress,
+        protocol::splitRingHeaderSize +
+            static_cast<std::size_t>(queue.size) * sizeof(std::uint16_t),
+        true);
+    if (available == nullptr)
+        return {};
+    std::string line;
+    std::string run;
+    std::size_t runLength = 0;
+    const auto endRun = [&] {
+        if (runLength == 0)
+            return;
+        if (!line.empty())
+            line += "; ";
+        line += run;
+        if (runLength > 1)
+            line += " x" + std::to_string(runLength);
+        runLength = 0;
+    };
+    try {
+        for (std::size_t position = from; position < waiting; ++position) {
+            const auto slot = static_cast<std::uint16_t>(
+                (queue.lastAvailable + position) % queue.size);
+            const auto head = loadUnaligned<std::uint16_t>(
+                available + protocol::splitRingHeaderSize +
+                static_cast<std::size_t>(slot) * sizeof(std::uint16_t));
+            const auto segments = descriptorChain(queue, head);
+            std::size_t requestSize = 0;
+            for (const auto& segment : segments) {
+                if (!segment.writable)
+                    requestSize += segment.length;
+            }
+            if (requestSize > maximumVhostUserMessagePayload)
+                break;
+            auto text = device_->describeRequest(
+                index, readRequest(segments, requestSize));
+            if (text.empty())
+                text = requestSize == 0 ? "buffer" : "request";
+            if (runLength != 0 && text != run)
+                endRun();
+            run = std::move(text);
+            ++runLength;
+            ++count;
+        }
+    } catch (const std::exception&) {
+        /* A debug log gives up on a chain it cannot read. */
+    }
+    endRun();
+    return line;
+}
+
+/* The wall-clock time of day, to the millisecond, so that the log lines of
+ * the host and those of a test that runs beside it can be put in order. */
+static std::string logTimeOfDay()
+{
+    const auto now = std::chrono::system_clock::now();
+    const auto time = std::chrono::system_clock::to_time_t(now);
+    const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(
+        now.time_since_epoch()).count() % 1000;
+    std::tm local {};
+    ::localtime_r(&time, &local);
+    char text[32];
+    std::snprintf(
+        text,
+        sizeof(text),
+        "%02d:%02d:%02d.%03d",
+        local.tm_hour,
+        local.tm_min,
+        local.tm_sec,
+        static_cast<int>(milliseconds));
+    return text;
+}
+
+void VhostUserServer::logParkedRequests(std::uint32_t index)
+{
+    if (index >= queues_.size())
+        return;
+    if (heldLogged_.size() < queues_.size())
+        heldLogged_.resize(queues_.size(), 0);
+    const auto waiting = waitingBuffers(index);
+    auto& logged = heldLogged_[index];
+    if (waiting < logged)
+        logged = 0;
+    if (waiting == logged)
+        return;
+    std::size_t count = 0;
+    const auto line = describeWaiting(index, logged, count);
+    logged = waiting;
+    std::fprintf(
+        stdout,
+        "[%s] %s request gate held: queue %u, %zu parked now, %zu new: %s\n",
+        logTimeOfDay().c_str(),
+        device_->name(),
+        index,
+        waiting,
+        count,
+        line.c_str());
+    (void)std::fflush(stdout);
+}
+
+/* Says on stdout what a pass parked: the descriptions of the requests it took
+ * out of the ring, runs of one description counted, and how many are parked
+ * now, in the ring and out of it. */
+void VhostUserServer::logParkedBatch(
+    std::uint32_t index, const std::vector<std::string>& texts)
+{
+    std::string line;
+    std::size_t runLength = 0;
+    std::string run;
+    const auto endRun = [&] {
+        if (runLength == 0)
+            return;
+        if (!line.empty())
+            line += "; ";
+        line += run;
+        if (runLength > 1)
+            line += " x" + std::to_string(runLength);
+        runLength = 0;
+    };
+    for (const auto& text : texts) {
+        if (runLength != 0 && text != run)
+            endRun();
+        run = text;
+        ++runLength;
+    }
+    endRun();
+    std::fprintf(
+        stdout,
+        "[%s] %s request gate held: queue %u, %zu parked now, %zu new: %s\n",
+        logTimeOfDay().c_str(),
+        device_->name(),
+        index,
+        parked_.size() + waitingBuffers(index),
+        texts.size(),
+        line.c_str());
+    (void)std::fflush(stdout);
+}
+
+void VhostUserServer::logWaitingRequests()
+{
+    heldLogged_.assign(queues_.size(), 0);
+    for (std::uint32_t index = 0; index < queues_.size(); ++index) {
+        /* What the gate took out of the ring comes first, as it runs first. */
+        std::vector<std::string> parkedTexts;
+        for (const auto& parked : parked_) {
+            if (parked.queueIndex != index)
+                continue;
+            auto text = device_->describeRequest(index, parked.request);
+            if (text.empty())
+                text = parked.request.empty() ? "buffer" : "request";
+            parkedTexts.push_back(std::move(text));
+        }
+        std::size_t count = 0;
+        auto line = describeWaiting(index, 0, count);
+        if (!parkedTexts.empty()) {
+            std::string head;
+            std::size_t runLength = 0;
+            std::string run;
+            const auto endRun = [&] {
+                if (runLength == 0)
+                    return;
+                if (!head.empty())
+                    head += "; ";
+                head += run;
+                if (runLength > 1)
+                    head += " x" + std::to_string(runLength);
+                runLength = 0;
+            };
+            for (const auto& text : parkedTexts) {
+                if (runLength != 0 && text != run)
+                    endRun();
+                run = text;
+                ++runLength;
+            }
+            endRun();
+            line = line.empty() ? head : head + "; " + line;
+            count += parkedTexts.size();
+        }
+        if (count == 0)
+            continue;
+        std::fprintf(
+            stdout,
+            "[%s] %s request gate opened, queue %u, %zu waiting, in order: %s\n",
+            logTimeOfDay().c_str(),
+            device_->name(),
+            index,
+            count,
+            line.c_str());
+    }
+    (void)std::fflush(stdout);
+}
+
 std::vector<std::uint8_t> VhostUserServer::readRequest(
     std::span<const DescriptorSegment> segments,
     std::size_t requestSize)
@@ -1591,10 +1915,233 @@ std::vector<std::uint8_t> VhostUserServer::readRequest(
     return request;
 }
 
+bool VhostUserServer::holdsWork() const noexcept
+{
+    return device_->hasHeldWork() || !parked_.empty();
+}
+
+void VhostUserServer::forgetParkedEffect(const ParkedRequest& request) noexcept
+{
+    if (request.readback && parkedReadbacks_ != 0)
+        --parkedReadbacks_;
+    if (request.resource != 0) {
+        if (const auto named = parkedResources_.find(request.resource);
+            named != parkedResources_.end() && --named->second == 0)
+            parkedResources_.erase(named);
+    }
+}
+
+void VhostUserServer::trackWaiter(
+    std::uint32_t index,
+    std::span<const std::uint8_t> request,
+    bool answered) noexcept
+{
+    if (!requestGate_)
+        return;
+    const auto requester = device_->requesterOf(index, request);
+    if (requester.id == 0)
+        return;
+    if (requester.ends) {
+        if (answered)
+            requestGate_->forgetWaiter(requester.id);
+        return;
+    }
+    if (!answered)
+        requestGate_->noteWaiter(requester.id);
+}
+
+void VhostUserServer::forgetParkedFront() noexcept
+{
+    const auto& front = parked_.front();
+    forgetParkedEffect(front);
+    parkedBytes_ -= front.cost;
+    if (front.queueIndex < parkedCounts_.size() &&
+        parkedCounts_[front.queueIndex] != 0)
+        --parkedCounts_[front.queueIndex];
+    if (front.blocksLater)
+        --parkedBlocking_;
+    parked_.pop_front();
+}
+
+bool VhostUserServer::runParkedFront(
+    std::array<bool, protocol::vhostVringIndexMask + 1U>& completedQueues)
+{
+    /* The device offers the answers that were ready before this request began
+     * first, as it does before a request taken from a ring. */
+    if (device_->retireDueWork() && !notifiesInBand())
+        drainQueueCompletions();
+    const auto requestId = parked_.front().requestId;
+    const auto queueIndex = parked_.front().queueIndex;
+    const auto found = pendingRequests_.find(requestId);
+    if (found == pendingRequests_.end()) {
+        /* A reset took it. */
+        forgetParkedFront();
+        return true;
+    }
+    /* A ring the guest has suspended takes nothing: the request runs once the
+     * ring is enabled again, in its place. */
+    if (queueIndex >= queues_.size() || !queues_[queueIndex].enabled)
+        return false;
+    uml::virtio::VhostUserQueueResult result;
+    try {
+        result = device_->processQueue(
+            queueIndex,
+            requestId,
+            parked_.front().request,
+            found->second.responseCapacity);
+        dispatchSharedMemoryActions();
+    } catch (...) {
+        pendingRequests_.erase(requestId);
+        forgetParkedFront();
+        throw;
+    }
+    switch (result.action) {
+    case uml::virtio::VhostUserQueueAction::retry:
+        return false;
+    case uml::virtio::VhostUserQueueAction::defer:
+        if (!result.response.empty())
+            throw std::runtime_error("deferred request returned a response");
+        changeDeferredOwed(deferredOwed_ + 1U);
+        forgetParkedFront();
+        return true;
+    case uml::virtio::VhostUserQueueAction::complete:
+        if (result.response.size() > found->second.responseCapacity)
+            throw std::runtime_error("short virtio response buffer");
+        completeRequest(found->second, result.response);
+        pendingRequests_.erase(found);
+        forgetParkedFront();
+        completedQueues[queueIndex] = true;
+        return true;
+    }
+    return false;
+}
+
+void VhostUserServer::adoptParked(std::deque<ParkedRequest> parked) noexcept
+{
+    parked_ = std::move(parked);
+    parkedBytes_ = 0;
+    parkedBlocking_ = 0;
+    parkedCounts_ = {};
+    parkedReadbacks_ = 0;
+    parkedResources_.clear();
+    for (const auto& request : parked_) {
+        parkedBytes_ += request.cost;
+        ++parkedCounts_[request.queueIndex];
+        if (request.blocksLater)
+            ++parkedBlocking_;
+        if (request.readback)
+            ++parkedReadbacks_;
+        if (request.resource != 0)
+            ++parkedResources_[request.resource];
+    }
+}
+
+/* The ring is stopped (GET_VRING_BASE) while the gate holds requests that a
+ * device parks: the chains the ring had taken and not answered end with the
+ * stop, as those a deferred request holds do at a reset, and the base the front
+ * end is given counts them as taken, so that it does not offer them again.
+ * What other rings parked keeps its place and its answer, and the device is not
+ * reset, so that nothing reaches its renderer while the gate is held. */
+void VhostUserServer::retireParkedRequests(std::uint32_t index)
+{
+    for (auto pending = pendingRequests_.begin(); pending != pendingRequests_.end();) {
+        if (pending->second.queueIndex == index)
+            pending = pendingRequests_.erase(pending);
+        else
+            ++pending;
+    }
+    std::erase_if(heldCompletions_, [this](const HeldCompletion& held) {
+        return !pendingRequests_.contains(held.requestId);
+    });
+    std::deque<ParkedRequest> remaining;
+    for (auto& request : parked_) {
+        if (request.queueIndex != index)
+            remaining.push_back(std::move(request));
+    }
+    adoptParked(std::move(remaining));
+}
+
+void VhostUserServer::discardParked()
+{
+    std::array<bool, protocol::vhostVringIndexMask + 1U> completedQueues {};
+    std::deque<ParkedRequest> remaining;
+    for (auto& parked : parked_) {
+        const auto found = pendingRequests_.find(parked.requestId);
+        if (found == pendingRequests_.end())
+            continue;
+        const auto queueIndex = found->second.queueIndex;
+        if (queueIndex >= queues_.size() || !queues_[queueIndex].enabled) {
+            /* A ring the guest disabled is one it no longer waits on, and its
+             * requests are left alone, as those still in the ring are: the
+             * request is completed if the ring is enabled again. */
+            remaining.push_back(std::move(parked));
+            continue;
+        }
+        auto response = device_->discardedResponse(queueIndex, parked.request);
+        if (response.size() > found->second.responseCapacity)
+            response.clear();
+        completeRequest(found->second, response);
+        completedQueues[queueIndex] = true;
+        pendingRequests_.erase(found);
+    }
+    adoptParked(std::move(remaining));
+    for (std::uint32_t index = 0; index < queues_.size(); ++index) {
+        if (completedQueues[index])
+            notifyQueue(index);
+    }
+}
+
+bool VhostUserServer::runDeviceHeldWork()
+{
+    const auto state = requestGate_
+        ? requestGate_->state()
+        : RequestGate::State::discarding;
+    if (state == RequestGate::State::discarding) {
+        device_->dropHeldWork();
+        discardParked();
+        return true;
+    }
+    if (state == RequestGate::State::held)
+        return false;
+    /* What the device kept and what it parked run in the order they came: a
+     * parked request runs once the device has run what it had taken before the
+     * request. */
+    std::array<bool, protocol::vhostVringIndexMask + 1U> completedQueues {};
+    bool done = true;
+    while (holdsWork()) {
+        auto entry = requestGate_->enter();
+        if (!entry) {
+            done = false;
+            break;
+        }
+        const bool parkedNext = !parked_.empty() &&
+            (!device_->hasHeldWork() ||
+             device_->heldWorkRun() >= parked_.front().keptBefore);
+        if (parkedNext) {
+            if (!runParkedFront(completedQueues)) {
+                done = false;
+                break;
+            }
+        } else {
+            device_->runHeldWork();
+            /* What a kept command asked of the front-end's memory (the
+             * unmap of a blob a parked request mapped, say) goes out now, as
+             * it does for a request that runs. */
+            dispatchSharedMemoryActions();
+        }
+    }
+    for (std::uint32_t index = 0; index < queues_.size(); ++index) {
+        if (completedQueues[index])
+            notifyQueue(index);
+    }
+    return done;
+}
+
 void VhostUserServer::processQueue(std::uint32_t index)
 {
     if (index >= queues_.size())
         throw std::runtime_error("invalid virtqueue index");
+    noticeHold();
     auto& queue = queues_[index];
     if (!queue.started || queue.size == 0)
         return;
@@ -1634,7 +2181,18 @@ void VhostUserServer::processQueue(std::uint32_t index)
     if (pending > queue.size)
         throw std::runtime_error("virtqueue producer advanced beyond ring size");
 
+    /* What the device answered while the gate was held and has yet to do runs
+     * before any request taken now, whatever order the gate's opening and the
+     * kicks come in. */
+    bool heldWorkPossible = holdsWork();
+    if (heldWorkPossible &&
+        (!requestGate_ || requestGate_->state() != RequestGate::State::held)) {
+        heldWorkPossible = !runDeviceHeldWork();
+    }
+
     bool completed = false;
+    /* What this pass parked, for the debug log. */
+    std::vector<std::string> parkedLog;
     while (queue.lastAvailable != availableIndex) {
         const auto ringOffset =
             protocol::splitRingHeaderSize +
@@ -1662,11 +2220,103 @@ void VhostUserServer::processQueue(std::uint32_t index)
          * ending, consumes them instead, from an enabled ring: the guest's
          * shutdown waits for the ring to drain, and a disabled ring is one it
          * no longer waits on. */
-        const auto gateState = requestSize != 0 && requestGate_
+        const bool gated = requestGate_ &&
+            (requestSize != 0 || device_->gatesRequestsWithoutReadableBytes());
+        const auto gateState = gated
             ? requestGate_->state()
             : RequestGate::State::open;
+        /* A gate that opened while this pass answered requests puts what the
+         * device did for them ahead of the next request. */
+        if (heldWorkPossible && gateState != RequestGate::State::held) {
+            if (!runDeviceHeldWork())
+                break;
+            heldWorkPossible = false;
+        }
+        if (gateState == RequestGate::State::held && queue.enabled) {
+            /* A device may answer what needs no GPU while the gate is held.
+             * What it does not answer stays, and so do the requests behind
+             * it, unless the device parks requests: then the request is taken
+             * out of the ring and kept in order, and the ones behind it are
+             * offered to the device in their turn. */
+            /* The gate may have closed while this pass ran an earlier request
+             * (a gate that waits for a busy guest does that): what the device
+             * owes the guest is settled before it is offered anything held. */
+            noticeHold();
+            auto request = readRequest(segments, requestSize);
+            const bool parks = device_->parksRequestsWhileHeld();
+            auto answer = device_->answerWhileHeld(
+                index, request, responseCapacity,
+                {.fenced = parkedBlocking_ != 0,
+                 .readback = parkedReadbacks_ != 0,
+                 .resources = &parkedResources_});
+            trackWaiter(index, request, answer.answered);
+            if (answer.answered && answer.response.size() <= responseCapacity) {
+                const PendingRequest answered {
+                    .requestId = 0,
+                    .queueIndex = index,
+                    .head = head,
+                    .responseCapacity = responseCapacity,
+                    .segments = std::move(segments),
+                };
+                completeRequest(answered, answer.response);
+                ++queue.lastAvailable;
+                completed = true;
+                heldWorkPossible = true;
+                continue;
+            }
+            const auto cost = request.size() +
+                segments.size() * sizeof(DescriptorSegment) + parkedEntryCost;
+            if (parks && parkedCounts_[index] < queue.size &&
+                parkedBytes_ + cost <= maximumParkedRequestBytes) {
+                /* Its chain is pending, as a deferred request's is: the ring
+                 * state messages that refuse to change under such a request
+                 * refuse under this one. */
+                const auto requestId = allocateRequestId();
+                const auto [position, inserted] = pendingRequests_.emplace(
+                    requestId,
+                    PendingRequest {
+                        .requestId = requestId,
+                        .queueIndex = index,
+                        .head = head,
+                        .responseCapacity = responseCapacity,
+                        .segments = std::move(segments),
+                    });
+                (void)position;
+                if (!inserted)
+                    throw std::runtime_error("duplicate vhost-user request identifier");
+                if (heldRequestLogEnabled()) {
+                    auto text = device_->describeRequest(index, request);
+                    if (text.empty())
+                        text = request.empty() ? "buffer" : "request";
+                    parkedLog.push_back(std::move(text));
+                }
+                parkedBytes_ += cost;
+                ++parkedCounts_[index];
+                if (answer.blocksLater)
+                    ++parkedBlocking_;
+                if (answer.readback)
+                    ++parkedReadbacks_;
+                if (answer.resource != 0)
+                    ++parkedResources_[answer.resource];
+                parked_.push_back(ParkedRequest {
+                    .requestId = requestId,
+                    .queueIndex = index,
+                    .request = std::move(request),
+                    .keptBefore = device_->heldWorkAdded(),
+                    .blocksLater = answer.blocksLater,
+                    .cost = cost,
+                    .readback = answer.readback,
+                    .resource = answer.resource,
+                });
+                ++queue.lastAvailable;
+                heldWorkPossible = true;
+                continue;
+            }
+        }
         if (gateState == RequestGate::State::held ||
             (gateState == RequestGate::State::discarding && !queue.enabled)) {
+            if (gateState == RequestGate::State::held && heldRequestLogEnabled())
+                logParkedRequests(index);
             break;
         }
         if (gateState == RequestGate::State::discarding) {
@@ -1720,11 +2370,24 @@ void VhostUserServer::processQueue(std::uint32_t index)
         /* The device call and the shared-memory map or unmap it can raise are
          * the work a closed gate waits out. */
         RequestGate::Entry gateEntry;
-        if (requestGate_ && requestSize != 0) {
+        if (gated) {
             gateEntry = requestGate_->enter();
-            if (!gateEntry)
-                break;
+            if (!gateEntry) {
+                /* The gate closed since it was read, which sent the first
+                 * request it kept here. This one is met again under the
+                 * state the gate has now: what a held gate answers, it
+                 * answers, and what it does not stays in the ring. */
+                continue;
+            }
         }
+
+        /* Answers that were ready before this request began go out before
+         * it runs, however long it takes. A queue notified in-band waits for
+         * the front-end's handshake, which this does not start: the device
+         * keeps what it retired, and the drain that follows the request
+         * publishes it as it always did. */
+        if (device_->retireDueWork() && !notifiesInBand())
+            drainQueueCompletions();
 
         const auto requestId = allocateRequestId();
         PendingRequest accepted {
@@ -1763,6 +2426,9 @@ void VhostUserServer::processQueue(std::uint32_t index)
         case uml::virtio::VhostUserQueueAction::defer:
             if (!result.response.empty())
                 throw std::runtime_error("deferred request returned a response");
+            /* Counted before the gate entry ends, so that the guest is never
+             * seen quiet with this request neither running nor owed. */
+            changeDeferredOwed(deferredOwed_ + 1U);
             ++queue.lastAvailable;
             break;
         case uml::virtio::VhostUserQueueAction::complete:
@@ -1775,6 +2441,8 @@ void VhostUserServer::processQueue(std::uint32_t index)
             break;
         }
     }
+    if (!parkedLog.empty())
+        logParkedBatch(index, parkedLog);
     if (completed)
         notifyQueue(index);
 }
@@ -2012,9 +2680,10 @@ void VhostUserServer::handleMessage(
          * object that may refer to guest memory before disabling the rings.
          */
         resetDeviceState();
-        for (auto& queue : queues_) {
-            queue.started = false;
-            queue.enabled = false;
+        for (std::uint32_t index = 0; index < queues_.size(); ++index) {
+            queues_[index].started = false;
+            queues_[index].enabled = false;
+            dropNotification(index);
         }
         break;
     case protocol::VhostRequest::setSlaveRequestFd:
@@ -2072,13 +2741,24 @@ void VhostUserServer::handleMessage(
             payloadAs<protocol::VringState>(message.payload);
         if (state.index >= queues_.size() || state.value != 0)
             throw std::runtime_error("invalid GET_VRING_BASE");
-        if (!pendingRequests_.empty())
-            resetDeviceState();
+        if (!pendingRequests_.empty()) {
+            if (requestGate_ && requestGate_->held() &&
+                device_->parksRequestsWhileHeld()) {
+                /* What the device owed the guest when the gate closed is
+                 * answered first, and then only this ring's parked chains end
+                 * with it. */
+                noticeHold();
+                retireParkedRequests(state.index);
+            } else {
+                resetDeviceState();
+            }
+        }
         const protocol::VringState reply {
             .index = state.index,
             .value = queues_[state.index].lastAvailable,
         };
         queues_[state.index].started = false;
+        dropNotification(state.index);
         sendReply(
             socket,
             message.header,
@@ -2175,6 +2855,8 @@ void VhostUserServer::handleMessage(
             (!noDescriptor && message.descriptors.size() != 1)) {
             throw std::runtime_error("invalid SET_VRING_CALL");
         }
+        /* What was pending was for the descriptor being replaced. */
+        dropNotification(static_cast<std::uint32_t>(index));
         if (noDescriptor) {
             queues_[index].callDescriptor.reset();
             queues_[index].callPolling = true;
@@ -2301,9 +2983,10 @@ void VhostUserServer::serveConnection(
             slot = nullptr;
         }
     } stopRegistration {connectionStopRequested_, *device_, stopRequested};
-    std::vector<pollfd> descriptors(queues_.size() + 3U);
+    std::vector<pollfd> descriptors(queues_.size() * 2U + 3U);
     const std::size_t deviceEventIndex = queues_.size() + 1U;
     const std::size_t gateWakeIndex = queues_.size() + 2U;
+    const std::size_t callIndex = queues_.size() + 3U;
     frontendDescriptor_ = ownedConnection.get();
     try {
         while (!stopRequested.load(std::memory_order_acquire)) {
@@ -2353,8 +3036,30 @@ void VhostUserServer::serveConnection(
                     .revents = 0,
                 };
             }
+            /* A notification the guest has not taken waits for its
+             * descriptor to take output. */
+            for (std::size_t index = 0; index < queues_.size(); ++index) {
+                const auto& queue = queues_[index];
+                descriptors[callIndex + index] = {
+                    .fd = queue.notificationPending
+                        ? queue.callDescriptor.get()
+                        : -1,
+                    .events = POLLOUT,
+                    .revents = 0,
+                };
+            }
+            /* A closed gate holds the device's own work as it holds the
+             * guest's requests: its timers (the idle trim, the memory report,
+             * the poll of the host's fences) and its completions touch the
+             * host's GPU, which the application may not use meanwhile. The
+             * event source stays readable and is taken up after the release.
+             * A discarding gate keeps it masked as well: the guest is ending,
+             * but the application is no nearer the host's GPU, and what the
+             * guest is owed is answered without it. */
             descriptors[deviceEventIndex] = {
-                .fd = device_->eventDescriptor(),
+                .fd = requestGate_ && requestGate_->held()
+                    ? -1
+                    : device_->eventDescriptor(),
                 .events = POLLIN,
                 .revents = 0,
             };
@@ -2387,6 +3092,17 @@ void VhostUserServer::serveConnection(
                 continue;
             }
             for (std::uint32_t index = 0; index < queues_.size(); ++index) {
+                const auto events = descriptors[callIndex + index].revents;
+                if ((events & POLLNVAL) != 0) {
+                    throw std::runtime_error(
+                        "invalid vhost-user call descriptor");
+                }
+                if (events == 0)
+                    continue;
+                /* Output, or a peer that closed, which the write reports. */
+                flushNotification(index);
+            }
+            for (std::uint32_t index = 0; index < queues_.size(); ++index) {
                 const auto events = descriptors[index + 1U].revents;
                 if ((events & POLLNVAL) != 0)
                     throw std::runtime_error("invalid vhost-user kick descriptor");
@@ -2396,12 +3112,31 @@ void VhostUserServer::serveConnection(
             const auto deviceEvents = descriptors[deviceEventIndex].revents;
             if ((deviceEvents & POLLNVAL) != 0)
                 throw std::runtime_error("invalid virtio device event descriptor");
-            if (deviceEvents != 0) {
-                device_->drainEventSource();
-                signalPendingConfigChange();
-                drainQueueCompletions();
-                for (std::uint32_t index = 0; index < queues_.size(); ++index)
-                    processQueue(index);
+            if (deviceEvents != 0 && !(requestGate_ && requestGate_->held())) {
+                /* The device's own work, its timers and its fences, is a call
+                 * like a request's: it runs inside the gate's entry, and a
+                 * gate that closed since the poll leaves it for the release.
+                 * The entry covers that work alone, and it is not the
+                 * guest's activity, so a timer that fires often does not keep
+                 * a hold waiting for the guest to be quiet. What the work
+                 * completed is published, and what is waiting is taken up,
+                 * outside it, each request under an entry of its own. */
+                bool ran = true;
+                if (requestGate_) {
+                    auto eventEntry =
+                        requestGate_->enter(RequestGate::Activity::timer);
+                    ran = static_cast<bool>(eventEntry);
+                    if (ran)
+                        device_->drainEventSource();
+                } else {
+                    device_->drainEventSource();
+                }
+                if (ran) {
+                    signalPendingConfigChange();
+                    drainQueueCompletions();
+                    for (std::uint32_t index = 0; index < queues_.size(); ++index)
+                        processQueue(index);
+                }
             }
             const auto gateEvents = descriptors[gateWakeIndex].revents;
             if ((gateEvents & POLLNVAL) != 0)
@@ -2413,8 +3148,9 @@ void VhostUserServer::serveConnection(
                  * would run them. A gate that closed again meanwhile has
                  * nothing for the server to do. */
                 requestGate_->acknowledgeWake();
+                noticeHold();
                 const auto gateState = requestGate_->state();
-                std::size_t waiting = 0;
+                std::size_t waiting = parked_.size();
                 for (std::uint32_t index = 0; index < queues_.size(); ++index)
                     waiting += waitingBuffers(index);
                 if (gateState != RequestGate::State::held) {
@@ -2427,6 +3163,21 @@ void VhostUserServer::serveConnection(
                             : "opened",
                         waiting);
                     (void)std::fflush(stdout);
+                    if (const auto report = device_->takeHeldReport(waiting);
+                        !report.empty()) {
+                        std::fprintf(stdout, "%s %s\n", device_->name(), report.c_str());
+                        (void)std::fflush(stdout);
+                    }
+                    if (waiting != 0 && heldRequestLogEnabled())
+                        logWaitingRequests();
+                }
+                if (gateState == RequestGate::State::discarding) {
+                    /* What the guest is owed behind a fence completes
+                     * without the host, and is published before the requests
+                     * that wait are consumed: the device's event source stays
+                     * masked while the gate is not open. */
+                    device_->dropHeldWork();
+                    drainQueueCompletions();
                 }
                 for (std::uint32_t index = 0; index < queues_.size(); ++index)
                     processQueue(index);

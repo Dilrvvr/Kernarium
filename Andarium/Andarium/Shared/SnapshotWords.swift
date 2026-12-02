@@ -111,11 +111,11 @@ enum SnapshotWords {
         switch item.restore {
         case .asIs:
             return Sentences.join(
-                [String(localized: "Replaces the virtual machine\u{2019}s current data with this snapshot.")]
+                [String(localized: "Replaces the current data with this snapshot.")]
                     + endingUpdate(endsUpdate))
-        case .updatesAtNextStart(let from, let to):
+        case .updatesAtNextStart(_, let to):
             return Sentences.join(
-                [String(localized: "Replaces the virtual machine\u{2019}s current data with this snapshot, which is from \(revision(of: from)).")]
+                [String(localized: "Replaces the current data with this snapshot.")]
                     + [updatesAtNextStart(to: revision(of: to))] + endingUpdate(endsUpdate))
         case .refused(let reason):
             return refusal(reason, snapshot: item, appRevision: appRevision)
@@ -143,7 +143,7 @@ enum SnapshotWords {
 
     static func restoreMessage(of item: SnapshotSummary, endsUpdate: Bool) -> String {
         var sentences = [
-            String(localized: "The virtual machine\u{2019}s current data is replaced by this snapshot from \(taken(item.created)), and anything not in it is deleted. Some apps may ask you to sign in again.")
+            String(localized: "Current data is replaced by this snapshot from \(taken(item.created)), and anything not in it is deleted. Some apps may ask you to sign in again.")
         ]
         if case .updatesAtNextStart(_, let to) = item.restore { sentences.append(updatesAtNextStart(to: revision(of: to))) }
         sentences += endingUpdate(endsUpdate)
@@ -167,7 +167,7 @@ enum SnapshotWords {
             cannotBeUndone)
     }
 
-    static let takeAlertMessage = String(localized: "A new snapshot takes no space. It grows as the virtual machine changes after it.")
+    static let takeAlertMessage = String(localized: "It takes no space at first and grows as the virtual machine changes.")
 
     // MARK: Home
 
@@ -177,8 +177,8 @@ enum SnapshotWords {
     static func restoredText(_ notice: RestoredSnapshotNotice) -> String {
         var sentences = [
             notice.name.isEmpty
-                ? String(localized: "The virtual machine\u{2019}s data is back to the snapshot from \(taken(notice.created)).")
-                : String(localized: "The virtual machine\u{2019}s data is back to \u{201C}\(notice.name)\u{201D} from \(taken(notice.created)).")
+                ? String(localized: "The data is back to the snapshot from \(taken(notice.created)).")
+                : String(localized: "The data is back to \u{201C}\(notice.name)\u{201D} from \(taken(notice.created)).")
         ]
         if let updatesTo = notice.updatesTo { sentences.append(updatesAtNextStart(to: updatesTo)) }
         return Sentences.join(sentences)
@@ -196,14 +196,14 @@ enum SnapshotWords {
         if kind == .named, let item {
             sentences = [
                 item.name.isEmpty
-                    ? String(localized: "Andarium could not finish restoring the snapshot from \(taken(item.created)). Starting finishes it.")
-                    : String(localized: "Andarium could not finish restoring \u{201C}\(item.name)\u{201D} from \(taken(item.created)). Starting finishes it.")
+                    ? String(localized: "Starting finishes restoring the snapshot from \(taken(item.created)).")
+                    : String(localized: "Starting finishes restoring \u{201C}\(item.name)\u{201D} from \(taken(item.created)).")
             ]
             if case .updatesAtNextStart(_, let to) = item.restore { sentences.append(updatesAtNextStart(to: revision(of: to))) }
         } else {
             sentences = [
                 unfinishedReason(kind == .lost ? .lost : .unreadable),
-                String(localized: "The virtual machine\u{2019}s data may be from before the restore or from the snapshot."),
+                String(localized: "The data may be from before the restore or from the snapshot."),
             ]
         }
         if let failure { sentences.append(String(localized: "The last attempt stopped: \(sentence(failure.description))")) }
@@ -222,32 +222,32 @@ enum SnapshotWords {
     static func eraseMessage(snapshots: Int) -> String {
         switch snapshots {
         case 0:
-            String(localized: "Everything the virtual machine has stored is deleted. This can\u{2019}t be undone.")
+            String(localized: "All its data is deleted. This can\u{2019}t be undone.")
         case 1:
-            String(localized: "Everything the virtual machine has stored is deleted, and its snapshot with it. This can\u{2019}t be undone.")
+            String(localized: "All its data and its snapshot are deleted. This can\u{2019}t be undone.")
         default:
-            String(localized: "Everything the virtual machine has stored is deleted, and its \(snapshots) snapshots with it. This can\u{2019}t be undone.")
+            String(localized: "All its data and its \(snapshots) snapshots are deleted. This can\u{2019}t be undone.")
         }
     }
 
     /// Low space says snapshots are a way out, when there are some.
     static func lowSpaceText(hasSnapshots: Bool, startReserve: String, device: String) -> String {
         hasSnapshots
-            ? String(localized: "The virtual machine needs \(startReserve) free to start. Free up space in Settings \u{203A} General \u{203A} \(device) Storage, or delete snapshots.")
-            : String(localized: "The virtual machine needs \(startReserve) free to start. Free up space in Settings \u{203A} General \u{203A} \(device) Storage.")
+            ? String(localized: "Starting needs \(startReserve) free. Free up space in Settings \u{203A} General \u{203A} \(device) Storage, or delete snapshots.")
+            : String(localized: "Starting needs \(startReserve) free. Free up space in Settings \u{203A} General \u{203A} \(device) Storage.")
     }
 
     /// The card for an app too old for the guest's data says an older snapshot
     /// is a way back, when there is one.
     static func blockedText(_ reason: StartBlock, hasOlderSnapshot: Bool) -> String {
         guard reason == .olderAndroid, hasOlderSnapshot else { return reason.explanation }
-        return String(localized: "This app version is older than the one the virtual machine last started with, and its data does not go back. Install a newer version of Andarium, restore an older snapshot, or erase the virtual machine to start again with this one.")
+        return String(localized: "It last ran with a newer Andarium. Install a newer version, restore an older snapshot, or erase the virtual machine to start over.")
     }
 
     /// Backup's note says snapshots are not in a backup, when there are some.
-    static func backupNote(device: String, hasSnapshots: Bool) -> String {
+    static func backupNote(hasSnapshots: Bool) -> String {
         Sentences.join(
-            [String(localized: "Puts the virtual machine’s apps and files in iCloud and computer backups of this \(device).")]
+            [String(localized: "Apps and files go into iCloud and computer backups.")]
                 + (hasSnapshots ? [String(localized: "Snapshots are not included.")] : []))
     }
 
@@ -262,11 +262,11 @@ enum SnapshotWords {
         case .busy: nil
         case .guestNotStopped: String(localized: "Not while the virtual machine is starting or running.")
         case .noData: String(localized: "Start the virtual machine once first. Until then there is no data to keep.")
-        case .unreadableRecord: String(localized: "The virtual machine\u{2019}s records cannot be read, so its data cannot be snapshotted.")
+        case .unreadableRecord: String(localized: "The virtual machine\u{2019}s records can\u{2019}t be read.")
         case .notShutDown:
-            String(localized: "Android wasn\u{2019}t shut down when the virtual machine last ran. Start the virtual machine and shut it down from Android, then take a snapshot.")
+            String(localized: "Android wasn\u{2019}t shut down last time. Start it and shut it down from Android first.")
         case .unfinishedUpdate:
-            String(localized: "Not while the system image update is unfinished. Update and start tries it again, or use Restore on Home.")
+            String(localized: "Not while the system image update is unfinished. Finish it or use Restore on Home.")
         case .mismatch: String(localized: "Not while the virtual machine\u{2019}s files do not match this app version.")
         case .volumeCannotClone: String(localized: "The virtual machine\u{2019}s data cannot be snapshotted (it needs an APFS volume).")
         case .restoreUnfinished: unfinishedReason(restore)
@@ -317,32 +317,32 @@ enum SnapshotWords {
     ) -> String {
         switch refusal {
         case .guestNotStopped:
-            return String(localized: "The virtual machine is starting or running. Snapshots can be taken, restored and deleted only while it is stopped.")
+            return String(localized: "This works only while the virtual machine is stopped.")
         case .busy:
             return String(localized: "Another snapshot operation is under way. Try again in a moment.")
         case .noData, .unreadableRecord, .notShutDown, .unfinishedUpdate, .mismatch, .volumeCannotClone:
             return takeReason(refusal, restore: restore) ?? ""
         case .notEnoughSpace:
-            return String(localized: "There is not enough free space on this \(device). Free up space in Settings \u{203A} General \u{203A} \(device) Storage and try again.")
+            return String(localized: "This \(device) is out of space. Free up some in Settings \u{203A} General \u{203A} \(device) Storage.")
         case .newerAndroid:
             if let snapshot {
-                return String(localized: "This snapshot is from \(revision(of: snapshot.releaseID)), newer than this app\u{2019}s \(appRevision). Update Andarium to restore it.")
+                return String(localized: "It\u{2019}s from \(revision(of: snapshot.releaseID)), newer than this app\u{2019}s \(appRevision). Update Andarium to restore it.")
             }
-            return String(localized: "This snapshot is from a newer release, newer than this app\u{2019}s \(appRevision). Update Andarium to restore it.")
+            return String(localized: "It\u{2019}s from a release newer than this app\u{2019}s \(appRevision). Update Andarium to restore it.")
         case .olderDataLayout:
-            return String(localized: "This snapshot\u{2019}s data uses a newer layout than this app version can open. Update Andarium to restore it.")
+            return String(localized: "Restoring it needs a newer Andarium.")
         case .differentSystem:
-            return String(localized: "This snapshot was taken with a different system image of the same release, so this app version can\u{2019}t restore it.")
+            return String(localized: "This app version can\u{2019}t restore it: it\u{2019}s from another system image.")
         case .diskSizeNotAccepted(let gib):
-            return String(localized: "This snapshot\u{2019}s disk is \(gib) GiB, a size this app version does not accept. It can only be deleted.")
+            return String(localized: "This app version can\u{2019}t use its \(gib) GiB disk. It can only be deleted.")
         case .incomplete:
-            return String(localized: "Some of this snapshot\u{2019}s files are missing, so it can\u{2019}t be restored. It can only be deleted.")
+            return String(localized: "Some of its files are missing. It can only be deleted.")
         case .missing:
             return String(localized: "This snapshot is not there any more.")
         case .restoreUnfinished:
             return unfinishedReason(restore)
         case .invalidName:
-            return String(localized: "A name has at most \(SnapshotRules.maximumNameLength) characters, and no line breaks, tabs or other control characters.")
+            return String(localized: "Use up to \(SnapshotRules.maximumNameLength) characters, with no line breaks or tabs.")
         }
     }
 
@@ -354,18 +354,18 @@ enum SnapshotWords {
     /// and the unfinished update apply only when they do.
     static func spaceParagraphs(device: String, lowerBound: Bool, hasUpdateCopy: Bool) -> [String] {
         var paragraphs = [
-            String(localized: "A new snapshot takes no space. When Android later changes or deletes data, the snapshot keeps the old version, so it grows as the virtual machine is used, and by a lot after an update of Android."),
-            String(localized: "The size beside a snapshot is what deleting it frees. Snapshots can share old data that none of them frees alone, so together they use more than their sizes add up to."),
+            String(localized: "A new snapshot takes no space. It grows as Android changes data, by a lot after an Android update."),
+            String(localized: "The size beside a snapshot is what deleting it frees. Shared old data makes the total larger than the sum."),
         ]
         if lowerBound {
-            paragraphs.append(String(localized: "This \(device) measures only part of what snapshots share, so they use at least the size shown."))
+            paragraphs.append(String(localized: "This \(device) can\u{2019}t measure all shared data, so snapshots use at least the size shown."))
         }
         if hasUpdateCopy {
             paragraphs.append(String(localized: "The unfinished system image update keeps its own copy until it ends. Restoring a snapshot ends it."))
         }
         paragraphs += [
-            String(localized: "Deleting files in Android frees nothing a snapshot still keeps. Deleting or restoring a snapshot gives space back."),
-            String(localized: "Snapshots stay on this \(device). They are not in backups, and Erase virtual machine deletes them."),
+            String(localized: "Deleting files in Android frees nothing a snapshot still keeps."),
+            String(localized: "Snapshots are not in backups, and Erase virtual machine deletes them."),
         ]
         return paragraphs
     }

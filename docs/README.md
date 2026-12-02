@@ -13,6 +13,7 @@ investigation date.
 | Platform hardware video encoder: discovery, cache, sessions, recovery | [`../darwin/platform/README.md`](../darwin/platform/README.md) |
 | Platform camera interface: discovery, sessions, controls, stills, the synthetic camera | [`../darwin/platform/README.md`](../darwin/platform/README.md) |
 | Virtio camera device: live and blocked sessions, frames, stills, metadata, calibration | [`../darwin/device/camera/README.md`](../darwin/device/camera/README.md) |
+| Virtio GPU device: what it answers while the request gate is held | [`../darwin/device/gpu/README.md`](../darwin/device/gpu/README.md) |
 | Virtio vsock: the host end of the guest's vsock device, for a service such as adbd | [`../darwin/device/vsock/README.md`](../darwin/device/vsock/README.md) |
 | Virtio GNSS: the guest's `/dev/gnssN`, its wire contract and the NMEA epoch | [`../darwin/device/gnss/README.md`](../darwin/device/gnss/README.md) |
 | Virtio input: the touchscreen, the hardware keyboard, mouse and pointer, their connected state | [`../darwin/device/input/README.md`](../darwin/device/input/README.md) and [`../kernel/common/input/README.md`](../kernel/common/input/README.md) |
@@ -32,7 +33,7 @@ investigation date.
 | Android guest storage on the host: layout file, partition tables, data disk, exactly two disks | [`../darwin/device/block/README.md`](../darwin/device/block/README.md) |
 | Kernarium iOS application | [`../Kernarium/README.md`](../Kernarium/README.md) |
 | Andarium iOS application (Android) | [`../Andarium/README.md`](../Andarium/README.md) |
-| Source both iOS applications share: the runtime loader, display and input, disk and zstd utilities | [`../GuestHost/README.md`](../GuestHost/README.md) |
+| Source both iOS applications share: the runtime loader, display and input, shader caches | [`../GuestHost/README.md`](../GuestHost/README.md) |
 | arm64 gadget engine internals | [`../darwin/cpu/arm64/gadgets/README.md`](../darwin/cpu/arm64/gadgets/README.md) |
 | arm64 JIT engine internals | [`../darwin/cpu/arm64/jit/README.md`](../darwin/cpu/arm64/jit/README.md) |
 | x86-64 gadget engine contracts | [`../darwin/cpu/x86_64/gadgets/README.md`](../darwin/cpu/x86_64/gadgets/README.md) |

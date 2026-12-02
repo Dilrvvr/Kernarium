@@ -30,6 +30,22 @@ store_exclusive(unsigned size, bool release, unsigned rs, unsigned rt,
          (release ? 0x8000U : 0U) | (rn << 5U) | rt;
 }
 
+/* LDXP and LDAXP, STXP and STLXP: `wide` pairs two X registers (sixteen
+ * bytes), otherwise two W registers (eight). */
+[[nodiscard]] constexpr std::uint32_t
+load_pair_exclusive(bool wide, bool acquire, unsigned rt, unsigned rt2,
+                    unsigned rn) noexcept {
+  return 0x887f'0000U | (wide ? 0x4000'0000U : 0U) | (acquire ? 0x8000U : 0U) |
+         (rt2 << 10U) | (rn << 5U) | rt;
+}
+
+[[nodiscard]] constexpr std::uint32_t
+store_pair_exclusive(bool wide, bool release, unsigned rs, unsigned rt,
+                     unsigned rt2, unsigned rn) noexcept {
+  return 0x8820'0000U | (wide ? 0x4000'0000U : 0U) | (rs << 16U) |
+         (release ? 0x8000U : 0U) | (rt2 << 10U) | (rn << 5U) | rt;
+}
+
 [[nodiscard]] constexpr std::uint32_t
 move_wide(bool wide, unsigned opc, unsigned rd, unsigned imm16,
           unsigned hw = 0) noexcept {

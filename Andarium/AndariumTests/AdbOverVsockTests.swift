@@ -19,7 +19,7 @@ import UIKit
 /// It checks a shell command, the multitouch features Android advertises to
 /// applications, two runtime touch contacts reaching Android's input reader
 /// through movement and independent release, the USB debugging setting and the
-/// channel with it on and off, a computer's connection through the bridge, a
+/// channel with it on and off, a client's connection through the bridge, a
 /// bug report (a zip above 1 MB, and its time), a cancel, a system APK pulled
 /// from the image and installed as an update (and its time), the image's key
 /// rule (the application's key accepted whatever the debugging setting; a
@@ -587,19 +587,14 @@ struct AdbOverVsockTests {
         #expect(setting != nil)
     }
 
-    /// A computer on the network, here a loopback client of the bridge that is
-    /// given another device's addresses so that the loopback is a computer
-    /// elsewhere, reaches the guest's adbd through a fresh stream: adbd answers
-    /// its CNXN with an AUTH challenge, since the computer's key is not the
-    /// host's.
-    @Test(.timeLimit(.minutes(20))) func theBridgeCarriesAComputersConnectionToAdbd() async throws {
+    /// A client of the bridge, here one on the device itself (a loopback
+    /// connection, as another application's adb makes), reaches the guest's
+    /// adbd through a fresh stream: adbd answers its CNXN with an AUTH
+    /// challenge, since the client's key is not the host's.
+    @Test(.timeLimit(.minutes(20))) func theBridgeCarriesAClientsConnectionToAdbd() async throws {
         guard Self.enabled else { return }
         _ = try await readyOperations()
-        let bridge = AdbNetworkBridge(
-            port: 0,
-            deviceAddresses: {
-                [InterfaceAddress(name: "en0", isActive: true, isLoopback: false, octets: [192, 0, 2, 10])]
-            }, opener: VsockConnector())
+        let bridge = AdbNetworkBridge(port: 0, opener: VsockConnector())
         let port = try bridge.start()
         defer { bridge.stop() }
         let descriptor = socket(AF_INET, SOCK_STREAM, 0)
@@ -802,8 +797,8 @@ struct AdbOverVsockTests {
         try await control.setDebugging(initial ?? false)
     }
 
-    /// A real adb on another computer against the bridge (it refuses the
-    /// device's own computer), for as long as the launch asks
+    /// A real adb, on another computer or on the device itself, against the
+    /// bridge, for as long as the launch asks
     /// (`ANDARIUM_ADB_NET_HOLD_SECONDS`, or until the file named
     /// `adb-net-done` appears in the printed folder). The application's own
     /// key is written there as `adbkey` for that adb to offer, since the
@@ -833,7 +828,7 @@ struct AdbOverVsockTests {
             peak = max(peak, bridge.peerCount)
             try await Task.sleep(for: .milliseconds(500))
         }
-        print("ADBVSOCK: bridge served at most \(peak) computers at once")
+        print("ADBVSOCK: bridge served at most \(peak) clients at once")
     }
 
     /// The key the application made for this boot changes when the guest is

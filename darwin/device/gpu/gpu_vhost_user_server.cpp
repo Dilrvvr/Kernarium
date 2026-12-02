@@ -15,6 +15,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -82,6 +83,9 @@ public:
               dotsPerInch)
         , hasEdid_(dotsPerInch != 0)
         , eventQueue_(::kqueue())
+#if UML_GPU_DEVICE_TESTING
+        , dependencies_(dependencies)
+#endif
     {
         if (eventQueue_.get() < 0)
             throw std::runtime_error("creating GPU event queue failed");
@@ -90,6 +94,11 @@ public:
             {.closeOnExec = true},
             "close-on-exec descriptor");
         addFenceTimer(eventQueue_.get());
+#if UML_GPU_DEVICE_TESTING
+        observeFenceTimer(eventQueue_.get(), [this](std::intptr_t microseconds) {
+            dependencies_.fenceTimerArmed(microseconds);
+        });
+#endif
         const int resizeDescriptor = display_.resizeEventDescriptor();
         if (resizeDescriptor >= 0) {
             struct kevent change {};
@@ -118,7 +127,13 @@ public:
 
     /* The ledger's observer reaches this device's queue from other threads,
      * so it goes before the queue does. */
-    ~GpuVhostUserDevice() override { gpu_.setMemoryWake({}); }
+    ~GpuVhostUserDevice() override
+    {
+        gpu_.setMemoryWake({});
+#if UML_GPU_DEVICE_TESTING
+        observeFenceTimer(eventQueue_.get(), {});
+#endif
+    }
 
     [[nodiscard]] const char* name() const noexcept override
     {
@@ -222,8 +237,8 @@ public:
         /* Holding the command once the device has run it must not fail. */
         if (mayDefer)
             fences_.reserveDefer();
-        if (mayDefer && fences_.empty())
-            armFenceTimer(eventQueue_.get());
+        /* Fences held already have the poll timer running. */
+        const bool pollRunning = !fences_.empty();
 
         auto result = gpu_.processWithDeferredFence(
             request, cursorQueue, requestId, responseCapacity);
@@ -234,8 +249,13 @@ public:
             const bool held = !fences_.empty();
             fences_.forgetContext(*result.destroyedContextId);
             if (held)
-                armFenceTimer(eventQueue_.get());
+                bringPollForward();
         }
+        /* A command that hands the host work may be what a held fence waits
+         * for, so a fence is likely to retire soon after it. */
+        const bool handedWork = result.fence.has_value() ||
+            (isSubmit3d(cursorQueue, request) &&
+             answeredOk(result.response));
         if (result.fence) {
             if (!mayDefer)
                 throw std::runtime_error("invalid deferred GPU fence");
@@ -245,11 +265,27 @@ public:
                 std::move(result.response),
                 *result.fence,
                 DeferredFences::Clock::now());
+        }
+        if (handedWork && !fences_.empty()) {
+            /* The poll starts once the fence is held: a timer armed before
+             * the device ran the command would spend its first interval on
+             * the host's own encoding of that command, which the fence is not
+             * waiting for yet. Every command that hands the host work starts
+             * the intervals over, and brings a tick that is due later than
+             * the first interval forward to it; a tick due sooner stays, so
+             * that no run of commands can put a completion off. */
+            fences_.restartBackoff();
+            if (pollRunning)
+                bringPollForward();
+            else
+                armPoll(fences_.nextPollMicroseconds());
+        }
+        if (result.fence) {
             armIdleTrimTimer();
             return {.action = uml::virtio::VhostUserQueueAction::defer};
         }
         if (fences_.empty() && gpu_.rendererHasPendingWork())
-            armFenceTimer(eventQueue_.get());
+            bringPollForward();
         armIdleTrimTimer();
         return {
             .action = uml::virtio::VhostUserQueueAction::complete,
@@ -262,11 +298,26 @@ public:
         return true;
     }
 
+    /* Neither queue holds a buffer the device only fills. */
+    [[nodiscard]] bool gatesRequestsWithoutReadableBytes() const noexcept override
+    {
+        return true;
+    }
+
     /* A fenced command can still be running on the host when the guest
      * suspends, and the guest's contexts and resources are alive across the
      * suspend: a ring disable must not reset the device under it. The
      * command's answer waits for the ring's enable. */
     [[nodiscard]] bool keepsDeferredRequestsWhileDisabled() const noexcept override
+    {
+        return true;
+    }
+
+    /* This worker also serves the renderer's fence timer and its commands. A
+     * guest that does not read its interrupts keeps its notifications pending
+     * and delays neither: the used entries are published, and the interrupt
+     * is written when the guest's descriptor takes it. */
+    [[nodiscard]] bool keepsBlockedNotificationsPending() const noexcept override
     {
         return true;
     }
@@ -285,11 +336,320 @@ public:
             request, index == protocol::gpuCursorQueue);
     }
 
+    [[nodiscard]] HeldAnswer answerWhileHeld(
+        std::uint32_t index,
+        std::span<const std::uint8_t> request,
+        std::size_t responseCapacity,
+        const HeldAhead& ahead) override
+    {
+        const bool cursorQueue = index == protocol::gpuCursorQueue;
+        auto answer = gpu_.processHeld(
+            request,
+            cursorQueue,
+            VirtioGpuDevice::HeldAhead {
+                .fenced = ahead.fenced,
+                .readback = ahead.readback,
+                .resources = ahead.resources,
+            },
+            responseCapacity);
+        if (!answer.answered) {
+            if (heldFirstParked_.empty())
+                heldFirstParked_ = describeRequest(index, request);
+            return {
+                .blocksLater = answer.fenced,
+                .readback = answer.readback,
+                .resource = answer.resource,
+            };
+        }
+        /* The evaluation of the memory report is a timer that waits in the
+         * event source, which a held gate does not read. */
+        if (isMemoryQuery(cursorQueue, request))
+            armMemoryDeadline();
+        return {.answered = true, .response = std::move(answer.response)};
+    }
+
+    /* The context a request belongs to, for the requesters the gate says are
+     * waiting; a context that the kept commands made or ended has an owner
+     * the host does not know yet, and is not named. */
+    [[nodiscard]] Requester requesterOf(
+        std::uint32_t index,
+        std::span<const std::uint8_t> request) const noexcept override
+    {
+        if (index == protocol::gpuCursorQueue ||
+            request.size() < sizeof(protocol::GpuControlHeader))
+            return {};
+        const auto header =
+            loadUnaligned<protocol::GpuControlHeader>(request.data());
+        const bool ends = static_cast<protocol::GpuCommand>(header.type) ==
+            protocol::GpuCommand::contextDestroy;
+        if (header.contextId == 0 ||
+            (!ends && gpu_.contextChangedWhileHeld(header.contextId)))
+            return {};
+        return {.id = header.contextId, .ends = ends};
+    }
+
+    /* What the device does not answer while the gate is held is taken out of
+     * its ring, so that a glFinish or a teardown behind it is answered. */
+    [[nodiscard]] bool parksRequestsWhileHeld() const noexcept override
+    {
+        return true;
+    }
+
+    [[nodiscard]] std::uint64_t heldWorkAdded() const noexcept override
+    {
+        return gpu_.spoolAdded();
+    }
+
+    [[nodiscard]] std::uint64_t heldWorkRun() const noexcept override
+    {
+        return gpu_.spoolRun();
+    }
+
+    [[nodiscard]] bool hasHeldWork() const noexcept override
+    {
+        return gpu_.hasSpooledWork();
+    }
+
+    /* One command of the spool runs on the renderer. What the last of them
+     * handed it is what the idle trim and the fence poll are for, as for a
+     * command that came from the guest. */
+    void runHeldWork() override
+    {
+        if (const auto destroyed = gpu_.replayOneSpooled()) {
+            /* As for a context the guest destroyed with the gate open. */
+            const bool held = !fences_.empty();
+            fences_.forgetContext(*destroyed);
+            if (held)
+                bringPollForward();
+        }
+        if (gpu_.hasSpooledWork())
+            return;
+        if (fences_.empty() && gpu_.rendererHasPendingWork())
+            bringPollForward();
+        armIdleTrimTimer();
+    }
+
+    /* The guest is ending while the gate keeps the host's GPU from it: what
+     * was kept never runs. What the guest was owed behind a fence was
+     * answered when the gate closed (holdBegun()), so its shutdown can
+     * finish. */
+    void dropHeldWork() noexcept override
+    {
+        gpu_.discardSpool();
+    }
+
+    [[nodiscard]] bool wantsHoldNotice() const noexcept override
+    {
+        return true;
+    }
+
+    /* The gate has closed with the host's GPU about to be taken from the
+     * guest, so no fence the guest is owed can retire for as long as it is
+     * closed: they are answered now, without the renderer, and nothing is
+     * owed for the length of a hold. A guest thread that waits for one (a
+     * glFinish at a context's teardown) goes on, and the fenced requests of
+     * the other threads are answered as the device answers any, by the order
+     * the guest sent them, with no earlier fence left to retire behind.
+     *
+     * The risk is the job in flight at the closing, which is more than one
+     * frame: a fence answered here may still have its host work queued, so the
+     * guest may read or write mapped blob memory while that job runs (wrong
+     * readback or compute data for it), and a layer the job was to draw that
+     * iOS dropped stays missing until the guest draws it again. Host memory is
+     * safe: the commands that end what the job uses are kept and run after
+     * it, and the host's GPU is idle again when the gate opens. */
+    void holdBegun() noexcept override
+    {
+        try {
+            (void)fences_.completeAll();
+        } catch (const std::exception&) {
+            /* A completion that cannot be queued is not answered, and the
+             * guest is not left waiting on a fence the device has forgotten:
+             * it is the same loss as the end of a guest's context. */
+            fences_.clear();
+        }
+    }
+
+    [[nodiscard]] std::string takeHeldReport(std::size_t waiting) override
+    {
+        const auto figures = gpu_.takeHeldFigures();
+        const auto firstParked = std::move(heldFirstParked_);
+        heldFirstParked_.clear();
+        if (waiting == 0 && figures.answered == 0 && figures.spooled == 0 &&
+            firstParked.empty()) {
+            return {};
+        }
+        char text[512];
+        (void)std::snprintf(
+            text,
+            sizeof(text),
+            "held requests: waited=%zu answered=%zu spooled=%zu "
+            "peak_entries=%zu peak_bytes=%zu%s first_parked=%s",
+            waiting,
+            figures.answered,
+            figures.spooled,
+            figures.peakEntries,
+            figures.peakBytes,
+            figures.boundReached ? " bound_reached=1" : "",
+            firstParked.empty() ? "none" : firstParked.c_str());
+        return text;
+    }
+
+    /* The command, its context and fence, and for a submission its size and
+     * first command word, which is a Virgl command's header: the command in
+     * its low byte, its length in words above bit 16. */
+    [[nodiscard]] std::string describeRequest(
+        std::uint32_t index,
+        std::span<const std::uint8_t> request) const override
+    {
+        if (request.size() < sizeof(protocol::GpuControlHeader))
+            return "short";
+        const auto header =
+            loadUnaligned<protocol::GpuControlHeader>(request.data());
+        const char* name = nullptr;
+        switch (static_cast<protocol::GpuCommand>(header.type)) {
+        case protocol::GpuCommand::getDisplayInfo: name = "GET_DISPLAY_INFO"; break;
+        case protocol::GpuCommand::resourceCreate2d: name = "RESOURCE_CREATE_2D"; break;
+        case protocol::GpuCommand::resourceUnref: name = "RESOURCE_UNREF"; break;
+        case protocol::GpuCommand::setScanout: name = "SET_SCANOUT"; break;
+        case protocol::GpuCommand::resourceFlush: name = "RESOURCE_FLUSH"; break;
+        case protocol::GpuCommand::transferToHost2d: name = "TRANSFER_TO_HOST_2D"; break;
+        case protocol::GpuCommand::resourceAttachBacking: name = "RESOURCE_ATTACH_BACKING"; break;
+        case protocol::GpuCommand::resourceDetachBacking: name = "RESOURCE_DETACH_BACKING"; break;
+        case protocol::GpuCommand::getCapsetInfo: name = "GET_CAPSET_INFO"; break;
+        case protocol::GpuCommand::getCapset: name = "GET_CAPSET"; break;
+        case protocol::GpuCommand::getEdid: name = "GET_EDID"; break;
+        case protocol::GpuCommand::resourceCreateBlob: name = "RESOURCE_CREATE_BLOB"; break;
+        case protocol::GpuCommand::setScanoutBlob: name = "SET_SCANOUT_BLOB"; break;
+        case protocol::GpuCommand::contextCreate: name = "CTX_CREATE"; break;
+        case protocol::GpuCommand::contextDestroy: name = "CTX_DESTROY"; break;
+        case protocol::GpuCommand::contextAttachResource: name = "CTX_ATTACH_RESOURCE"; break;
+        case protocol::GpuCommand::contextDetachResource: name = "CTX_DETACH_RESOURCE"; break;
+        case protocol::GpuCommand::resourceCreate3d: name = "RESOURCE_CREATE_3D"; break;
+        case protocol::GpuCommand::transferToHost3d: name = "TRANSFER_TO_HOST_3D"; break;
+        case protocol::GpuCommand::transferFromHost3d: name = "TRANSFER_FROM_HOST_3D"; break;
+        case protocol::GpuCommand::submit3d: name = "SUBMIT_3D"; break;
+        case protocol::GpuCommand::resourceMapBlob: name = "RESOURCE_MAP_BLOB"; break;
+        case protocol::GpuCommand::resourceUnmapBlob: name = "RESOURCE_UNMAP_BLOB"; break;
+        case protocol::GpuCommand::updateCursor: name = "UPDATE_CURSOR"; break;
+        case protocol::GpuCommand::moveCursor: name = "MOVE_CURSOR"; break;
+        case protocol::GpuCommand::umlGetMemory: name = "UML_GET_MEMORY"; break;
+        }
+        char text[320];
+        int length = name != nullptr
+            ? std::snprintf(text, sizeof(text), "%s", name)
+            : std::snprintf(text, sizeof(text), "0x%04x", header.type);
+        length += std::snprintf(
+            text + length,
+            sizeof(text) - static_cast<std::size_t>(length),
+            "%s ctx=%u%s",
+            index == protocol::gpuCursorQueue ? " cursorq" : "",
+            header.contextId,
+            (header.flags & protocol::gpuFlagFence) != 0 ? " fence" : "");
+        if (header.type ==
+                static_cast<std::uint32_t>(protocol::GpuCommand::submit3d) &&
+            request.size() >= sizeof(protocol::GpuSubmit3d)) {
+            const auto submit =
+                loadUnaligned<protocol::GpuSubmit3d>(request.data());
+            length += std::snprintf(
+                text + length,
+                sizeof(text) - static_cast<std::size_t>(length),
+                " size=%u",
+                submit.size);
+            if (submit.size >= sizeof(std::uint32_t) &&
+                request.size() >=
+                    sizeof(protocol::GpuSubmit3d) + sizeof(std::uint32_t)) {
+                const auto word = loadUnaligned<std::uint32_t>(
+                    request.data() + sizeof(protocol::GpuSubmit3d));
+                length += std::snprintf(
+                    text + length,
+                    sizeof(text) - static_cast<std::size_t>(length),
+                    " first=cmd%u/len%u",
+                    word & 0xffU,
+                    word >> 16U);
+                /* The commands the buffer holds, walked by their lengths:
+                 * each command once in the order it first appears, with its
+                 * count. A buffer that does not walk to its end says so. */
+                std::array<std::pair<std::uint32_t, std::size_t>, 12> kinds {};
+                std::size_t kindCount = 0;
+                bool tooMany = false;
+                bool walked = true;
+                /* The walk is bounded by the bytes that arrived: a size that
+                 * lies about them, or is not whole words, does not walk. */
+                const auto arrived =
+                    request.size() - sizeof(protocol::GpuSubmit3d);
+                const bool framed = submit.size <= arrived &&
+                    submit.size % sizeof(std::uint32_t) == 0;
+                const std::size_t words =
+                    framed ? submit.size / sizeof(std::uint32_t) : 0;
+                const auto* commands =
+                    request.data() + sizeof(protocol::GpuSubmit3d);
+                for (std::size_t at = 0, steps = 0; at < words; ++steps) {
+                    const auto header = loadUnaligned<std::uint32_t>(
+                        commands + at * sizeof(std::uint32_t));
+                    const auto commandLength = header >> 16U;
+                    if (at + 1U + commandLength > words || steps > (1U << 20U)) {
+                        walked = false;
+                        break;
+                    }
+                    const auto command = header & 0xffU;
+                    auto found = std::find_if(
+                        kinds.begin(),
+                        kinds.begin() + static_cast<std::ptrdiff_t>(kindCount),
+                        [&](const auto& kind) { return kind.first == command; });
+                    if (found != kinds.begin() + static_cast<std::ptrdiff_t>(kindCount)) {
+                        ++found->second;
+                    } else if (kindCount < kinds.size()) {
+                        kinds[kindCount++] = {command, 1U};
+                    } else {
+                        tooMany = true;
+                    }
+                    at += 1U + commandLength;
+                }
+                length += std::snprintf(
+                    text + length,
+                    sizeof(text) - static_cast<std::size_t>(length),
+                    " cmds=");
+                for (std::size_t kind = 0; kind < kindCount; ++kind) {
+                    const char* const separator = kind == 0 ? "" : ",";
+                    if (kinds[kind].second > 1) {
+                        length += std::snprintf(
+                            text + length,
+                            sizeof(text) - static_cast<std::size_t>(length),
+                            "%s%ux%zu",
+                            separator,
+                            kinds[kind].first,
+                            kinds[kind].second);
+                    } else {
+                        length += std::snprintf(
+                            text + length,
+                            sizeof(text) - static_cast<std::size_t>(length),
+                            "%s%u",
+                            separator,
+                            kinds[kind].first);
+                    }
+                    if (length >= static_cast<int>(sizeof(text)) - 24)
+                        break;
+                }
+                (void)std::snprintf(
+                    text + length,
+                    sizeof(text) - static_cast<std::size_t>(length),
+                    "%s%s",
+                    tooMany ? ",..." : "",
+                    !framed ? " (does not walk)"
+                            : walked ? "" : " (not walked to the end)");
+            }
+        }
+        return text;
+    }
+
     void reset() noexcept override
     {
         cancelFenceTimer(eventQueue_.get());
+        pollDeadline_.disarmed();
         fences_.clear();
         gpu_.reset();
+        heldFirstParked_.clear();
         configChangePending_ = false;
         memoryChangePending_ = false;
     }
@@ -379,6 +739,8 @@ public:
         }
         if (!fenceTimerReady)
             return;
+        /* A dispatched timer is disabled once it has fired. */
+        pollDeadline_.disarmed();
         if (fences_.empty()) {
             /* A guest thread blocked on a query result spins on the buffer
              * the renderer fills and issues no further commands, so no fence
@@ -389,25 +751,33 @@ public:
             if (gpu_.pollRenderer() != 0)
                 throw std::runtime_error("polling GPU fences failed");
             if (gpu_.rendererHasPendingWork())
-                armFenceTimer(eventQueue_.get());
+                armPoll(fencePollSchedule.front());
             return;
         }
 
-        /* A Virgl context retires through the renderer-wide fence scan, so
-         * one poll drains every Virgl context. A Venus context owns its own
-         * render-server timeline and retires only when it is polled itself,
-         * so each distinct pending context needs its own poll. */
-        fences_.forEachContext([this](std::uint32_t contextId) {
-            if (gpu_.pollContextFences(contextId) != 0)
-                throw std::runtime_error("polling GPU fences failed");
-        });
-        fences_.retire(
-            DeferredFences::Clock::now(),
-            [this](const DeferredFence& fence) {
-                return gpu_.contextFenceStatus(fence);
-            });
-        if (!fences_.empty() || gpu_.rendererHasPendingWork())
-            armFenceTimer(eventQueue_.get());
+        (void)pollHeldFences(DeferredFences::Clock::now(), true);
+        if (!fences_.empty())
+            armPoll(fences_.nextPollMicroseconds());
+        else if (gpu_.rendererHasPendingWork())
+            armPoll(fencePollSchedule.front());
+    }
+
+    /* A command is about to run, and it may run for long. If a look at the
+     * held fences is due, a fence that is ready is completed and published
+     * before it, as the tick that the command would delay would have. A look
+     * that finds every fence busy leaves the poll's intervals as they are;
+     * one that retires a fence starts them over. */
+    [[nodiscard]] bool retireDueWork() override
+    {
+        if (fences_.empty())
+            return false;
+        const auto now = DeferredFences::Clock::now();
+        if (!fences_.lookDue(now))
+            return false;
+        const bool retired = pollHeldFences(now, false);
+        if (retired && !fences_.empty())
+            bringPollForward();
+        return fences_.hasCompletion();
     }
 
     [[nodiscard]] bool takeQueueCompletion(
@@ -525,6 +895,71 @@ public:
     }
 
 private:
+    /* Looks at the held fences once: polls the renderer for them, and
+     * completes those it has retired. A Virgl context retires through the
+     * renderer-wide fence scan, so one poll drains every Virgl context. A
+     * Venus context owns its own render-server timeline and retires only
+     * when it is polled itself, so each distinct pending Venus context needs
+     * its own poll. `backOff` is a tick of the poll timer, which waits longer
+     * after a look that finds everything busy. Whether a fence retired. */
+    bool pollHeldFences(DeferredFences::Clock::time_point now, bool backOff)
+    {
+        bool polledVirgl = false;
+        fences_.forEachContext([this, &polledVirgl](std::uint32_t contextId) {
+            if (!gpu_.isVenusContext(contextId)) {
+                if (polledVirgl)
+                    return;
+                polledVirgl = true;
+            }
+            if (gpu_.pollContextFences(contextId) != 0)
+                throw std::runtime_error("polling GPU fences failed");
+        });
+        return fences_.retire(
+            now,
+            [this](const DeferredFence& fence) {
+                return gpu_.contextFenceStatus(fence);
+            },
+            backOff);
+    }
+
+    /* Arms the poll timer to fire `microseconds` from now, restarting a timer
+     * that is armed. */
+    void armPoll(std::intptr_t microseconds)
+    {
+        pollDeadline_.arm(
+            DeferredFences::Clock::now(),
+            microseconds,
+            [this](std::intptr_t interval) {
+                armFenceTimer(eventQueue_.get(), interval);
+            });
+    }
+
+    /* Has the poll timer fire within the first interval, unless it is due
+     * sooner already: arming it again would restart it and put its tick off. */
+    void bringPollForward()
+    {
+        if (pollDeadline_.needsBringingForward(DeferredFences::Clock::now()))
+            armPoll(fencePollSchedule.front());
+    }
+
+    [[nodiscard]] static bool isSubmit3d(
+        bool cursorQueue, std::span<const std::uint8_t> request) noexcept
+    {
+        if (cursorQueue || request.size() < sizeof(protocol::GpuControlHeader))
+            return false;
+        return loadUnaligned<protocol::GpuControlHeader>(request.data()).type ==
+            static_cast<std::uint32_t>(protocol::GpuCommand::submit3d);
+    }
+
+    [[nodiscard]] static bool answeredOk(
+        const std::vector<std::uint8_t>& response) noexcept
+    {
+        if (response.size() < sizeof(protocol::GpuControlHeader))
+            return false;
+        return loadUnaligned<protocol::GpuControlHeader>(response.data()).type ==
+            static_cast<std::uint32_t>(protocol::GpuResponse::okNoData);
+    }
+
     /* Arms the evaluation of the memory report, unless it is armed already.
      * Any thread: the ledger's observer calls it when graphics memory changes
      * while the guest is subscribed. A burst of changes costs one evaluation,
@@ -672,10 +1107,18 @@ private:
     bool displayLocked_ {};
     bool deliveredDisplay_ {};
     bool deliveredMemory_ {};
+    /* The first request a held gate left in its ring, until the gate's
+     * opening reports it. */
+    std::string heldFirstParked_;
     std::atomic_bool memoryTickArmed_ {};
     bool idleTrimTimerArmed_ {};
     UniqueDescriptor eventQueue_;
     DeferredFences fences_;
+    /* When the fence poll timer is due, as this thread last programmed it. */
+    FencePollDeadline pollDeadline_;
+#if UML_GPU_DEVICE_TESTING
+    testing::VirtioGpuDeviceDependencies& dependencies_;
+#endif
 };
 
 } // namespace

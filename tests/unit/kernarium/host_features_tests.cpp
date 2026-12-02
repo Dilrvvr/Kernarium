@@ -7,6 +7,7 @@
 #include "require.hpp"
 #include "scratch_directory.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -52,7 +53,9 @@ void everyBitIsOneBitOfItsOwn()
     require((knownBits() & KERNARIUM_RUNTIME_ANDROID_HOST_COMPASS) != 0U);
     require(KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH == 8U);
     require((knownBits() & KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH) != 0U);
-    require(knownBits() == 15U);
+    require(KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH == 16U);
+    require((knownBits() & KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH) != 0U);
+    require(knownBits() == 31U);
 }
 
 void aCollisionBetweenTwoRowsIsDetected()
@@ -182,6 +185,48 @@ void theHighRefreshBitBecomesTheArgumentTheGuestsSchedulerWillRead()
                                       "androidboot.kernarium.high_refresh=1"});
 }
 
+void theBluetoothBitBecomesTheArgumentTheImageGatesItsStackOn()
+{
+    require(kernelArguments(KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH) ==
+            std::vector<std::string> {"androidboot.kernarium.bluetooth=1"});
+    /* init makes "ro.boot.kernarium.bluetooth" of this argument, the property
+     * the image's feature declaration and its HAL's start are keyed by. */
+    const std::string argument =
+        kernelArguments(KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH).front();
+    require(argument.starts_with("androidboot."));
+    const std::string name = argument.substr(
+        std::string_view {"androidboot."}.size(),
+        argument.find('=') - std::string_view {"androidboot."}.size());
+    require("ro.boot." + name == "ro.boot.kernarium.bluetooth");
+    /* The other bits never make it, and without the bit no argument is
+     * composed: a host with no controller to serve leaves the guest no
+     * Bluetooth at all. */
+    for (const std::uint32_t bit : {KERNARIUM_RUNTIME_ANDROID_HOST_HAPTICS,
+                                    KERNARIUM_RUNTIME_ANDROID_HOST_ORIENTATION,
+                                    KERNARIUM_RUNTIME_ANDROID_HOST_COMPASS,
+                                    KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH}) {
+        for (const std::string& other : kernelArguments(bit))
+            require(!other.starts_with("androidboot.kernarium.bluetooth="));
+    }
+    require(kernelArguments(0).empty());
+    require(kernelArguments(KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH |
+                            KERNARIUM_RUNTIME_ANDROID_HOST_COMPASS) ==
+            std::vector<std::string> {"androidboot.kernarium.compass=1",
+                                      "androidboot.kernarium.bluetooth=1"});
+    /* Every argument the table composes states a feature, and none states a
+     * value of the installation's identity: the controller's address and salt
+     * stay in the identity file. */
+    for (const std::string& each : kernelArguments(knownBits())) {
+        require(each.find("address") == std::string::npos);
+        require(each.find("salt") == std::string::npos);
+    }
+    /* A release's own command line cannot set it, and the launcher reserves it. */
+    const auto prefixes = launcherPrefixes();
+    require(std::find(prefixes.begin(), prefixes.end(),
+                      std::string_view {"androidboot.kernarium.bluetooth="}) !=
+            prefixes.end());
+}
+
 void everyKnownBitMakesOneArgumentInTableOrder()
 {
     const auto arguments = kernelArguments(knownBits());
@@ -262,6 +307,8 @@ int main()
          theCompassBitBecomesTheArgumentTheSubHalWillRead},
         {"the-high-refresh-bit-becomes-the-argument-the-guests-scheduler-will-read",
          theHighRefreshBitBecomesTheArgumentTheGuestsSchedulerWillRead},
+        {"the-bluetooth-bit-becomes-the-argument-the-image-gates-its-stack-on",
+         theBluetoothBitBecomesTheArgumentTheImageGatesItsStackOn},
         {"every-known-bit-makes-one-argument-in-table-order",
          everyKnownBitMakesOneArgumentInTableOrder},
         {"bits-the-runtime-has-no-row-for-are-reported-and-make-nothing",

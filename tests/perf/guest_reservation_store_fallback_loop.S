@@ -3,8 +3,10 @@
  * Freestanding arm64/Linux software-reservation publication control.
  *
  * The harmless register moves deliberately keep the reservation sequence
- * outside the JIT's bounded native three-instruction pattern. Ten private
- * copies therefore exercise the correctness fallback and its helper/store
+ * outside the JIT's native exclusive run, which fuses at most four
+ * register-only words between the load and the store
+ * (maximum_exclusive_run_middles). Five stand between them here, so ten
+ * private copies exercise the correctness fallback and its helper/store
  * phase without guest-visible data sharing.
  */
 
@@ -25,6 +27,8 @@
 
 .Literation:
 	ldxr	x0, [x20]
+	mov	x0, x0
+	mov	x0, x0
 	mov	x0, x0
 	mov	x0, x0
 	add	x0, x0, #1

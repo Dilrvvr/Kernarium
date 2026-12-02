@@ -188,6 +188,9 @@ struct FollowXRowTests {
         func titleWidth(_ size: DynamicTypeSize) async throws -> CGFloat {
             let controller = UIHostingController(
                 rootView: FollowXTitle().environment(\.dynamicTypeSize, size).fixedSize())
+            // The title's own width: the window's safe area (the strip a folding
+            // iPhone keeps for its camera) is no part of it.
+            controller.safeAreaRegions = []
             lease.window.rootViewController = controller
             controller.view.layoutIfNeeded()
             return controller.sizeThatFits(in: CGSize(width: 2000, height: 2000)).width

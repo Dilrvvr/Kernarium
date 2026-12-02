@@ -12,20 +12,25 @@ public enum RootReport {
 
     /// `lastBoot` is the ramdisk the last boot used as the runtime's record of
     /// that boot says (`SessionRecord.ramdisk`), nil when no record says.
+    /// `safeStart` is that this process's last start was the person's "Start in
+    /// safe mode"; the runtime's own start log carries what it did with it.
     public static func entry(
-        state: RootState, release: RootRelease?, lastBoot: SessionRecord.BootRamdisk? = nil
+        state: RootState, release: RootRelease?, lastBoot: SessionRecord.BootRamdisk? = nil, safeStart: Bool = false
     ) -> BugReportArchive.Entry {
-        .init(name: name, data: Data(text(state: state, release: release, lastBoot: lastBoot).utf8))
+        .init(
+            name: name,
+            data: Data(text(state: state, release: release, lastBoot: lastBoot, safeStart: safeStart).utf8))
     }
 
     public static func text(
-        state: RootState, release: RootRelease?, lastBoot: SessionRecord.BootRamdisk? = nil
+        state: RootState, release: RootRelease?, lastBoot: SessionRecord.BootRamdisk? = nil, safeStart: Bool = false
     ) -> String {
         let booted = lastBoot.map { $0 == .root ? "yes" : "no" } ?? "unknown"
         var lines = [
             "root switch: \(state.on ? "on" : "off")",
             "last start booted the Magisk ramdisk: \(booted)",
         ]
+        if safeStart { lines.append("last start: safe mode") }
         switch state.attention {
         case .failedStart?: lines.append("paused: a start with root ended before Android booted")
         case .turnedOffAfterFailure?: lines.append("turned off: a start with root ended before Android booted")

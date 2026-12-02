@@ -320,7 +320,7 @@ A32Compiler::Flow A32Compiler::emit_vjcvt() {
   const unsigned source = fp_use(static_cast<unsigned>(o.m), true, scratch_m);
   clobber_flags();
   emit(enc::vec::fjcvtzs(0, source));
-  if (!::uml::cpu::host_capabilities().jscvt_subnormal_flags_correct) {
+  if (!host_capabilities().jscvt_subnormal_flags_correct) {
     const auto indicator_done = make_label();
     // Scratch registers only: the host registers x3-x28 may hold the guest's.
     emit(0x9e66'0000U | (source << 5) | 9U);          // fmov x9, d<source>
@@ -424,7 +424,7 @@ A32Compiler::Flow A32Compiler::emit_rdm() {
 A32Compiler::Flow A32Compiler::emit_vcadd() {
   const auto &o = cur().inst.operands;
   const bool half = o.esize == 16;
-  if (half && !::uml::cpu::host_capabilities().has(::uml::cpu::ArmFeature::fp16))
+  if (half && !host_capabilities().has(::uml::cpu::ArmFeature::fp16))
     return emit_arith_through_helper();
   const bool quad = o.regs == 2;
   const unsigned rotation = (cur().inst.word >> 24) & 1U;
@@ -440,7 +440,7 @@ A32Compiler::Flow A32Compiler::emit_vcadd() {
 A32Compiler::Flow A32Compiler::emit_vcmla(bool by_element) {
   const auto &o = cur().inst.operands;
   const bool half = o.esize == 16;
-  if (half && !::uml::cpu::host_capabilities().has(::uml::cpu::ArmFeature::fp16))
+  if (half && !host_capabilities().has(::uml::cpu::ArmFeature::fp16))
     return emit_arith_through_helper();
   const bool quad = o.regs == 2;
   const unsigned size = half ? 1U : 2U;

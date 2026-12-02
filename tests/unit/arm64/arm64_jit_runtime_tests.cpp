@@ -240,8 +240,8 @@ void cross_vcpu_store_invalidates_jit_reservation()
 	backing.put64(page, observed);
 	JitMapping mapping{generation, base, backing, 2};
 
-	uml::cpu::arm64::JitExecutor first;
-	uml::cpu::arm64::JitExecutor second;
+	uml::cpu::arm64::JitExecutor first{legacy_jit_backend()};
+	uml::cpu::arm64::JitExecutor second{legacy_jit_backend()};
 	uml::memory::StaticGuestMemory shared_memory;
 	uml::cpu::arm64::CpuState first_cpu{};
 	uml::cpu::arm64::CpuState second_cpu{};
@@ -306,8 +306,8 @@ void reservation_contention_keeps_native_store_block()
 	backing.put64(page + 64, 0);
 	JitMapping mapping{generation, base, backing, 2};
 
-	uml::cpu::arm64::JitExecutor first;
-	uml::cpu::arm64::JitExecutor second;
+	uml::cpu::arm64::JitExecutor first{legacy_jit_backend()};
+	uml::cpu::arm64::JitExecutor second{legacy_jit_backend()};
 	uml::memory::StaticGuestMemory shared_memory;
 	uml::cpu::arm64::CpuState first_cpu{};
 	uml::cpu::arm64::CpuState second_cpu{};
@@ -409,7 +409,7 @@ void direct_links_are_bounded_to_one_translation_window()
 	JitBacking backing{1};
 	backing.put32(0, 0x1400'0000U); // b .
 	JitMapping mapping{generation, base, backing, 1};
-	uml::cpu::arm64::JitExecutor executor;
+	uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
 	uml::memory::StaticGuestMemory memory;
 	uml::cpu::arm64::CpuState cpu{};
 	cpu.pc = base;
@@ -437,7 +437,7 @@ void published_links_can_chain_store_blocks()
 	backing.put32(8, 0x9100'0442U);  // add x2, x2, #1
 	backing.put32(12, 0x17ff'fffdU); // b -12
 	JitMapping mapping{generation, base, backing, 2};
-	uml::cpu::arm64::JitExecutor executor;
+	uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
 	uml::memory::StaticGuestMemory memory;
 	uml::cpu::arm64::CpuState cpu{};
 	cpu.pc = base;
@@ -511,7 +511,7 @@ void reservation_helpers_are_isolated_from_published_links()
 	backing.put32(20, 0xc85f'7c03U); // ldxr x3, [x0]
 	backing.put32(24, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 2};
-	uml::cpu::arm64::JitExecutor executor;
+	uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
 	uml::memory::StaticGuestMemory memory;
 	uml::cpu::arm64::CpuState cpu{};
 	cpu.registers[0] = base + page;
@@ -564,7 +564,7 @@ void linked_successor_keeps_one_frame_through_tlb_helper_and_exits()
 	backing.put64(page, first);
 	backing.put64(2 * page, second);
 	JitMapping mapping{generation, base, backing, 3};
-	uml::cpu::arm64::JitExecutor executor;
+	uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
 	uml::memory::StaticGuestMemory memory;
 	uml::cpu::arm64::CpuState cpu{};
 	std::size_t executed = 0;

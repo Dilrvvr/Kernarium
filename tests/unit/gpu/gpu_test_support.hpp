@@ -598,6 +598,31 @@ inline void publishDisplayInfoRequest(const SplitRing& ring)
         sizeof(request));
 }
 
+/* Queues one RESOURCE_FLUSH of a resource nobody created in `ring`, with room
+ * for its reply: a request a held gate keeps in the ring, since the host must
+ * run it, and which the gate's opening answers with ERR_INVALID_RESOURCE. A
+ * display query would not do: a held device answers it from its own figures. */
+inline void publishHeldRequest(const SplitRing& ring)
+{
+    constexpr std::array<std::uint16_t, 1> heads {0};
+    ring.publish(
+        requestChain(
+            displayInfoRequestOffset,
+            sizeof(protocol::GpuResourceFlush),
+            displayInfoResponseOffset,
+            sizeof(protocol::GpuControlHeader)),
+        heads);
+    protocol::GpuResourceFlush request {};
+    request.header.type =
+        static_cast<std::uint32_t>(protocol::GpuCommand::resourceFlush);
+    request.rectangle = {.x = 0, .y = 0, .width = 1, .height = 1};
+    request.resourceId = 0x99;
+    std::memcpy(
+        ring.memory().data() + displayInfoRequestOffset,
+        &request,
+        sizeof(request));
+}
+
 /* A started queue's notification pipes: the server writes `call` and reads
  * `kick`. */
 struct QueueChannels {

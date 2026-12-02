@@ -293,7 +293,7 @@ public struct SessionRecord: Equatable, Sendable {
                     localized: "iOS ended Andarium", bundle: .module,
                     comment: "Title of Home's card after iOS ended Andarium because the memory it used came near the limit."),
                 text: String(
-                    localized: "Android was using almost all the memory iOS allows Andarium. A smaller memory size is safer.",
+                    localized: "Android used almost all the memory iOS allows. A smaller size is safer.",
                     bundle: .module,
                     comment: "Home's card after iOS ended Andarium because the memory it used came near the limit."))
         case "running":

@@ -4,9 +4,12 @@ import Foundation
 
 // Where Andarium puts its pieces on a display that folds (the iPhone Duo).
 // Every decision here is a pure function of what the system reports: the
-// window, its safe area, the hinge and the regions the system reserves. The
-// application only reads those and draws the answers; a display that does not
-// fold reports no hinge, has no pose here, and keeps the layouts it always had.
+// window, its safe area, the hinge and the regions the system reserves; the
+// session's plan also takes the option in force of the person's "Screen area"
+// and whether the session defers the bottom edge's system gesture
+// (`SessionPlan`). The application only reads those and draws the answers; a
+// display that does not fold reports no hinge, has no pose here, and keeps the
+// layouts it always had.
 
 /// What the system says about the display a scene is on. All rectangles are in
 /// the window's own coordinates, in points.
@@ -72,14 +75,39 @@ public struct FoldReading: Equatable, Sendable {
     /// The safe area a session has. The session hides the status bar, and the
     /// inner display's status bar and the safe area it takes go with it; the
     /// home indicator stays. The cover keeps the strip beside its camera
-    /// whatever the application asks. It is the safe area the guest's display
-    /// is laid out in, whichever screen the reading was made on, so Home can
-    /// state the display the next start gives.
+    /// whatever the application asks. It is the same whichever screen the
+    /// reading was made on, so Home can state the display the next start
+    /// gives; Andarium's own pieces in a session are laid out in it, and the
+    /// guest's display in `sessionGuestArea`.
     public var sessionSafeArea: CGRect {
         guard pose.isInner else { return safeArea }
         var area = window
         area.size.height = max(0, safeArea.maxY - window.minY)
         return area
+    }
+
+    /// The area the guest's display may take in a session, on either display:
+    /// the strip the home indicator keeps at the foot of the safe area goes to
+    /// the guest too. On the inner display it is the whole display, the status
+    /// bar being hidden. On the cover it is the safe area carried down to the
+    /// window's bottom edge, so the strip the camera keeps stays beside the
+    /// guest. The plan gives the guest the strip only where the session defers
+    /// the bottom edge's system gesture
+    /// (`SessionGestureDeferral.defersBottomEdge`), so that a swipe from the
+    /// bottom reaches the guest; Andarium's own pieces stay in
+    /// `sessionSafeArea`. The plan's guest is smaller where the device stands
+    /// bent turned: the upper half does not reach the bottom edge.
+    public var sessionGuestArea: CGRect {
+        switch pose {
+        case .plain:
+            return sessionSafeArea
+        case .upright, .turned:
+            return window
+        case .cover:
+            var area = sessionSafeArea
+            area.size.height = max(0, window.maxY - area.minY)
+            return area
+        }
     }
 }
 
@@ -136,24 +164,40 @@ public enum FoldPose: Equatable, Sendable {
 /// The session on a display that folds: where the guest, the side keys and the
 /// statistics go, each as a rectangle in window coordinates.
 ///
-/// - Cover: the guest is today's phone, 382 points wide. The strip the camera
-///   keeps beside it holds the side keys, always open in one column, and the
-///   statistics above them. Notices hang from the guest's top.
-/// - Inner, upright, bent or flat: the guest fills the safe area across both
-///   halves, so the hinge never resizes Android. The keys stay on its edge,
-///   closed until tapped. Bent, the statistics and the notices hang from the
-///   top of the trailing half; flat, from the top of the display, as on an
-///   iPad.
-/// - Inner, turned, flat: the guest fills the safe area, with the keys on its
-///   edge and the statistics and notices at its top, as on an iPad.
+/// With option 2 or 3 in force and the bottom edge deferred, the guest takes
+/// the whole of each display (`FoldReading.sessionGuestArea`), the strip the
+/// home indicator keeps included; with option 1, or where the bottom edge is
+/// not deferred, it stays in the session's safe area. Andarium's own pieces stay
+/// in the safe area either way.
+///
+/// - Cover: the guest is today's phone, 382 points wide, the strip beside it
+///   kept for the camera; under option 3, until Android has been told the
+///   camera, and the whole cover from then on. Under option 3 the keys are
+///   the closed ones, on the display's own edge below the camera's block, as
+///   on an iPhone (`keysFrame`), from the start of a run: the strip holds
+///   only their handle until the guest takes the camera's column too, and
+///   the statistics and the notices hang from the safe area's top, or below
+///   the camera where the camera is over them (`HudPlacement`). Under the
+///   other options, and after a failed exchange
+///   (`EdgesAreaRule.coverKeysOnTheEdge`), the strip holds the side keys,
+///   always open in one column, and the statistics above them; notices hang
+///   from the safe area's top.
+/// - Inner, upright, bent or flat: the guest is one display across both
+///   halves, so the hinge never resizes Android. The keys stay on the edge of
+///   the session's safe area, closed until tapped. Bent, the statistics and the
+///   notices hang from the top of the trailing half; flat, from the top of the
+///   safe area.
+/// - Inner, turned, flat: the guest is the whole display, with the keys on the
+///   edge of the safe area and the statistics and notices at its top.
 /// - Inner, turned, bent (standing like a laptop): the guest takes the upper
-///   half; the lower half, on the table, is a deck with the keys in one row
-///   and the statistics and notices above them.
+///   half, which does not reach the bottom edge, so the option changes nothing
+///   here; the lower half, on the table, is a deck with the keys in one row
+///   and the statistics and notices above them, clear of the home indicator.
 public struct SessionPlan: Equatable, Sendable {
     public enum Keys: Equatable, Sendable {
         /// On the guest's edge, closed until tapped, draggable.
         case edge
-        /// A column in the cover's strip.
+        /// A column in the cover's strip, beside the guest.
         case rail(CGRect)
         /// A row on the lower half.
         case deck(CGRect)
@@ -162,7 +206,28 @@ public struct SessionPlan: Equatable, Sendable {
     /// The guest's display.
     public var guest: CGRect
     public var keys: Keys
-    /// What the statistics and the notices hang from the top of.
+    /// Where Andarium's own pieces are laid out: the edge the side keys keep
+    /// to, and the deck's half while the device stands. It stays inside the
+    /// session's safe area (`FoldReading.sessionSafeArea`) whatever the guest
+    /// takes, so the keys, the statistics and the notices never reach the
+    /// rounded corners or the strip the home indicator keeps.
+    public var controls: CGRect
+    /// The frame the side keys on an edge (`Keys.edge`) keep to: their edge is
+    /// the frame's, and they travel along it. It is `controls` wherever the
+    /// guest does not take the camera's column and the keys are not on the
+    /// display's edge from the start (`keysOnTheDisplayEdge`). Once either
+    /// holds, it is as high as the safe area and as wide as the display, so
+    /// that the closed keys touch the edge the display ends in and not the
+    /// safe area's, which is inside the guest.
+    public var keysFrame: CGRect
+    /// How far below the top of `keysFrame` the keys keep: the camera's block
+    /// at the top of the strip, which the keys on the display's edge would
+    /// otherwise reach. Zero wherever `keysFrame` is `controls`.
+    public var keysClearance: CGFloat
+    /// What the statistics and the notices hang from the top of: `controls`,
+    /// or where the guest has the cover's camera too (Whole screen, once
+    /// Android is told) and the camera is over `controls`, `controls` raised
+    /// until the capsule is clear below it (`HudPlacement.frame`).
     public var hud: CGRect
 
     /// A strip narrower than this is the sensor housing's alone and holds
@@ -175,52 +240,123 @@ public struct SessionPlan: Equatable, Sendable {
     public static let sheetClearance: CGFloat = 12
 
     /// Nil where the display does not fold: the session is then laid out as
-    /// it always was.
-    public init?(_ reading: FoldReading) {
+    /// it always was. `area` is the option in force of Home's "Screen area",
+    /// given only where the session defers the bottom edge's system gesture
+    /// (the caller passes option 1 where it does not): options 2 and 3 take
+    /// the whole display, the home indicator's strip included, on the cover and
+    /// on the inner display; option 1 stays above the strip, in the session's
+    /// safe area, as it does on an iPhone.
+    ///
+    /// `housingCovered` is whether Android has been told the cover's camera
+    /// (`EdgesAreaRule`), and counts only under option 3: the
+    /// guest then takes the camera's column beside the safe area too, the
+    /// whole cover, and the side keys leave the column for the display's edge
+    /// (`Keys.edge`, in `keysFrame`), so that no always-open column sits over
+    /// Android's content. Until then, under option 2 always, and on an image that does
+    /// not tell Android anything, the column stays clear and holds the keys.
+    /// `keysOnTheDisplayEdge` (`EdgesAreaRule.coverKeysOnTheEdge`) puts the
+    /// cover's keys on the display's edge whatever the guest takes: from the
+    /// start of a run under Whole screen the strip holds only their handle,
+    /// until the guest takes it, and the column comes back only once an
+    /// exchange has failed. The inner display has no housing, so it never waits.
+    public init?(
+        _ reading: FoldReading, area: ScreenArea = ScreenAreaPreference.defaultArea, housingCovered: Bool = false,
+        keysOnTheDisplayEdge: Bool = false
+    ) {
         let pose = reading.pose
         guard pose.folds else { return nil }
         let safe = reading.sessionSafeArea
+        let whole = area == .safeArea ? safe : reading.sessionGuestArea
         switch pose {
         case .plain:
             return nil
         case .cover:
-            guest = safe
-            hud = safe
+            let takesColumn = area == .whole && housingCovered
+            let edgeKeys = takesColumn || keysOnTheDisplayEdge
+            guest = takesColumn ? reading.window : whole
+            controls = safe
+            hud = takesColumn ? Self.coverHud(reading, safe: safe) : safe
             keys = .edge
-            if let rail = Self.rail(reading, safe: safe) { keys = .rail(rail) }
+            (keysFrame, keysClearance) = edgeKeys ? Self.displayEdges(reading, safe: safe) : (safe, 0)
+            // The column holds the keys only where they are not the closed ones
+            // of an edge: beside the guest, until the guest takes the column too
+            // or the keys were on the edge from the start.
+            if !edgeKeys, let rail = Self.rail(reading, safe: safe) { keys = .rail(rail) }
         case .upright:
-            guest = safe
+            guest = whole
+            controls = safe
+            keysFrame = safe
+            keysClearance = 0
             keys = .edge
             hud = pose.spreads ? Self.halves(of: safe, reading: reading)?.second ?? safe : safe
         case .turned:
             if pose.spreads, let halves = Self.halves(of: safe, reading: reading) {
+                // The upper half ends at the fold's band, so the guest is the
+                // same whichever area it is cut from.
                 guest = halves.first
+                controls = halves.second
+                keysFrame = halves.second
+                keysClearance = 0
                 keys = .deck(halves.second)
                 hud = halves.second
             } else {
-                guest = safe
+                guest = whole
+                controls = safe
+                keysFrame = safe
+                keysClearance = 0
                 keys = .edge
                 hud = safe
             }
         }
     }
 
-    /// The cover's strip beside the guest, from below the system's block.
-    private static func rail(_ reading: FoldReading, safe: CGRect) -> CGRect? {
+    /// Where the statistics hang when the guest has the whole cover: the safe
+    /// area, whose strip beside it holds the camera, so the capsule is nowhere
+    /// near the camera and keeps the ordinary margin below the display's top
+    /// edge; a camera that is over the safe area (a strip too narrow to hold
+    /// it) has the capsule hang below it.
+    private static func coverHud(_ reading: FoldReading, safe: CGRect) -> CGRect {
+        let camera = GuestEdges.coverHousing(window: reading.window, occlusions: reading.occlusions)
+        return HudPlacement.frame(hangingFrom: safe, window: reading.window, housing: camera?.frame(in: reading.window))
+    }
+
+    /// The cover's strip beside the safe area, the camera's: nil where it is
+    /// narrower than a column.
+    private static func strip(_ reading: FoldReading, safe: CGRect) -> CGRect? {
         let window = reading.window
         let trailing = window.maxX - safe.maxX
         let leading = safe.minX - window.minX
-        let strip: CGRect
         if trailing >= minimumRailWidth {
-            strip = CGRect(x: safe.maxX, y: window.minY, width: trailing, height: window.height)
+            return CGRect(x: safe.maxX, y: window.minY, width: trailing, height: window.height)
         } else if leading >= minimumRailWidth {
-            strip = CGRect(x: window.minX, y: window.minY, width: leading, height: window.height)
-        } else {
-            return nil
+            return CGRect(x: window.minX, y: window.minY, width: leading, height: window.height)
         }
-        let top = reading.occlusions.filter { $0.intersects(strip) }.map(\.maxY).max() ?? window.minY
-        let start = top + railTopGap
+        return nil
+    }
+
+    /// Where the system's block at the top of `strip` ends, and the first
+    /// thing of ours may start.
+    private static func clearOfTheBlock(_ strip: CGRect, in reading: FoldReading) -> CGFloat {
+        let top = reading.occlusions.filter { $0.intersects(strip) }.map(\.maxY).max() ?? reading.window.minY
+        return top + railTopGap
+    }
+
+    /// The cover's strip beside the guest, from below the system's block.
+    private static func rail(_ reading: FoldReading, safe: CGRect) -> CGRect? {
+        guard let strip = strip(reading, safe: safe) else { return nil }
+        let start = clearOfTheBlock(strip, in: reading)
         return CGRect(x: strip.minX, y: start, width: strip.width, height: max(0, safe.maxY - start))
+    }
+
+    /// The frame of the keys once the guest has the strip too: the whole width
+    /// of the display, so that they touch the edge it ends in, and the safe
+    /// area's height, with the clearance the camera's block asks of them. With
+    /// no strip there is no camera's column, and the safe area is the frame.
+    private static func displayEdges(_ reading: FoldReading, safe: CGRect) -> (frame: CGRect, clearance: CGFloat) {
+        guard let strip = strip(reading, safe: safe) else { return (safe, 0) }
+        let window = reading.window
+        let clear = min(clearOfTheBlock(strip, in: reading), safe.maxY)
+        return (CGRect(x: window.minX, y: safe.minY, width: window.width, height: safe.height), max(0, clear - safe.minY))
     }
 
     /// The halves of `area` on either side of the fold's band, with the band
@@ -243,10 +379,12 @@ public struct SessionPlan: Equatable, Sendable {
     }
 
     /// Whether going from one plan to the other changes the guest's size, and
-    /// so asks Android to draw again: between the cover and the inner display
-    /// and between standing and the other turned poses, and in no other
-    /// change, a bend of the hinge held upright included. A plan that is nil
-    /// is a display that does not fold.
+    /// so asks Android to draw again: between the cover and the inner display,
+    /// between standing and the other turned poses, and where the guest takes
+    /// or leaves the home indicator's strip (the option, or a session that
+    /// stops deferring the bottom edge); in no other change, a bend of the
+    /// hinge held upright included. A plan that is nil is a display that does
+    /// not fold.
     public static func resizesGuest(from old: SessionPlan?, to new: SessionPlan?) -> Bool {
         guard let old, let new else { return old?.guest.size != new?.guest.size }
         return old.guest.size != new.guest.size

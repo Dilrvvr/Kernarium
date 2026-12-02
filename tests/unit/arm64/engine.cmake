@@ -140,6 +140,39 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             --assume-host-feature frintts --assume-host-feature fcma
             --assume-host-feature jscvt)
 
+    # The JIT's v2 backend runs the cases whose programs hold a word it lowers
+    # (the integer data-processing forms, ADR, ADRP and the branches) beside
+    # the gadget and legacy JIT lanes, and its outcomes must equal theirs.
+    # The lane's v2 engine is an executor of the runner's own, from the
+    # diagnostics objects, and the lane fails a case whose entry word v2
+    # lowers where that executor entered no unit: the same source, built with
+    # the diagnostics executor, as the focused diagnostic tests are.
+    add_executable(uml_arm64_instruction_corpus_jit_v2_tests
+        ${PROJECT_SOURCE_DIR}/tests/unit/arm64/instruction_corpus_runner.cpp
+        ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
+    target_link_libraries(uml_arm64_instruction_corpus_jit_v2_tests PRIVATE
+        UML::BridgeAbi
+        UML::GadgetRegionLayout
+        ${_uml_arm64_corpus_zlib})
+    target_include_directories(uml_arm64_instruction_corpus_jit_v2_tests
+        PRIVATE ${PROJECT_SOURCE_DIR}/darwin
+                ${PROJECT_SOURCE_DIR}/tests/unit/arm64
+                ${PROJECT_SOURCE_DIR}/tests/unit/runtime)
+    target_compile_definitions(uml_arm64_instruction_corpus_jit_v2_tests
+        PRIVATE UML_JIT_RUNTIME_DIAGNOSTICS=1)
+    add_dependencies(uml_arm64_instruction_corpus_jit_v2_tests
+        uml_arm64_instruction_corpus)
+    uml_add_unit_test(NAME arm64-instruction-corpus-jit-v2
+        COMMAND uml_arm64_instruction_corpus_jit_v2_tests
+            ${UML_ARM64_INSTRUCTION_CORPUS} --engine jit-v2)
+    # The control: with the lane's executor made with the legacy backend the
+    # lane must fail, and fail only for entering no unit where the entry word
+    # lowers; the runner passes only then.
+    uml_add_unit_test(NAME arm64-instruction-corpus-jit-v2-forced-legacy
+        COMMAND uml_arm64_instruction_corpus_jit_v2_tests
+            ${UML_ARM64_INSTRUCTION_CORPUS} --engine jit-v2
+            --force-legacy-v2 --max-failures 3)
+
     # A store-exclusive may fail without cause (a host interrupt ends the
     # monitor the engines use), and a corpus case that discards the status
     # runs once; the runner runs it again while the only difference from the
@@ -261,6 +294,24 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         WITHOUT_HARNESS
         OBJECTS $<TARGET_OBJECTS:uml_cpu_executable_memory_region_test>
                 $<TARGET_OBJECTS:uml_arm64_jit_arena_region_test>)
+    # What that region costs the process: its entries in the footprint at
+    # preparation and while eight executors fill their arenas (the process
+    # holds the region once), and the kernel that refuses to give the alias's
+    # entries back, or unwires the pages with them (the region works, is
+    # wired, charged twice and says so once).
+    uml_add_arm64_unit_test(jit_debugger_footprint
+        NAME arm64-jit-debugger-footprint WITHOUT_HARNESS
+        OBJECTS $<TARGET_OBJECTS:uml_cpu_executable_memory_region_test>
+                $<TARGET_OBJECTS:uml_arm64_jit_arena_region_test>)
+    uml_add_unit_test(NAME arm64-jit-debugger-footprint-refused
+        COMMAND uml_arm64_jit_debugger_footprint_tests refused)
+    uml_add_unit_test(NAME arm64-jit-debugger-footprint-refused-later
+        COMMAND uml_arm64_jit_debugger_footprint_tests refused-later)
+    uml_add_unit_test(NAME arm64-jit-debugger-footprint-unwired
+        COMMAND uml_arm64_jit_debugger_footprint_tests unwired)
+    # Words of pages already given back, rewritten by the v2 backend's links.
+    uml_add_unit_test(NAME arm64-jit-debugger-footprint-patched
+        COMMAND uml_arm64_jit_debugger_footprint_tests patched)
     # The request to the debugger when none serves it: the breakpoint is
     # stepped over, P_TRACED is read right before it, and a trap that is not a
     # request goes on.
@@ -274,14 +325,17 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     target_link_libraries(uml_arm64_jit_memory_preparation_tests PRIVATE
         uml_cpu_jit_component)
 
-    foreach(JIT_CACHE_TEST IN ITEMS cache_geometry shared_translation_cache)
-        uml_add_arm64_unit_test(jit_${JIT_CACHE_TEST} WITHOUT_HARNESS NO_OBJECTS
-            LABELS tsan)
-        target_link_libraries(uml_arm64_jit_${JIT_CACHE_TEST}_tests PRIVATE
-            uml_cpu_jit_component)
-    endforeach()
-    target_link_libraries(uml_arm64_jit_shared_translation_cache_tests PRIVATE
-        uml_test_allocation_failure)
+    uml_add_arm64_unit_test(jit_cache_geometry WITHOUT_HARNESS NO_OBJECTS
+        LABELS tsan)
+    target_link_libraries(uml_arm64_jit_cache_geometry_tests PRIVATE
+        uml_cpu_jit_component)
+
+    # The measurement build's counters: the line sums the executors that are
+    # live and the ones that have gone.
+    uml_add_arm64_unit_test(jit_measurement WITHOUT_HARNESS
+        OBJECTS $<TARGET_OBJECTS:uml_arm64_jit_measurement_probe>)
+    target_compile_definitions(uml_arm64_jit_measurement_tests PRIVATE
+        UML_JIT_MEASUREMENT=1)
 
     uml_add_arm64_unit_test(jit_executor_pool WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS} LABELS tsan)
@@ -304,25 +358,62 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             illegal_runtime
             publication_gate
             reservation_alias
+            a64_indirect_targets
             exclusive_completion
             exclusive_run_fetch
             exclusive_run_runtime
             exclusive_run_contention
-            shared_tier_off)
+            reservation_life
+            v2_switch
+            v2_fixup
+            v2_runtime
+            v2_compiler
+            v2_executor
+            v2_memory
+            v2_fp
+            v2_ordered
+            v2_system
+            v2_exclusive
+            v2_links
+            v2_chain
+            v2_superblock
+            v2_smc_fuzz
+            v2_budget
+            v2_density
+            v2_fallback
+            v2_hint)
         set(_jit_test_objects ${UML_ARM64_RUNTIME_TEST_OBJECTS})
         if(JIT_TEST STREQUAL "cache_validation" OR
-           JIT_TEST STREQUAL "shared_tier_off")
+           JIT_TEST STREQUAL "a64_indirect_targets" OR
+           JIT_TEST STREQUAL "v2_executor" OR
+           JIT_TEST STREQUAL "v2_memory" OR
+           JIT_TEST STREQUAL "v2_fp" OR
+           JIT_TEST STREQUAL "v2_ordered" OR
+           JIT_TEST STREQUAL "v2_system" OR
+           JIT_TEST STREQUAL "v2_exclusive" OR
+           JIT_TEST STREQUAL "v2_chain" OR
+           JIT_TEST STREQUAL "v2_superblock" OR
+           JIT_TEST STREQUAL "v2_smc_fuzz" OR
+           JIT_TEST STREQUAL "v2_budget" OR
+           JIT_TEST STREQUAL "v2_fallback" OR
+           JIT_TEST STREQUAL "v2_hint" OR
+           JIT_TEST STREQUAL "exclusive_run_contention")
             set(_jit_test_objects ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
         endif()
         uml_add_arm64_unit_test(jit_${JIT_TEST} NAME arm64-jit-${JIT_TEST}
             WITHOUT_HARNESS OBJECTS ${_jit_test_objects})
     endforeach()
-    target_compile_definitions(uml_arm64_jit_cache_validation_tests PRIVATE
-        UML_JIT_RUNTIME_DIAGNOSTICS=1)
-    target_compile_definitions(uml_arm64_jit_shared_tier_off_tests PRIVATE
-        UML_JIT_RUNTIME_DIAGNOSTICS=1)
-    target_link_libraries(uml_arm64_jit_cache_validation_tests PRIVATE
-        uml_test_allocation_failure)
+    foreach(JIT_DIAGNOSTIC_TEST IN ITEMS cache_validation a64_indirect_targets
+            exclusive_run_contention
+            v2_executor v2_memory v2_fp v2_ordered v2_system v2_exclusive
+            v2_chain v2_superblock v2_smc_fuzz v2_budget v2_fallback v2_hint)
+        target_compile_definitions(uml_arm64_jit_${JIT_DIAGNOSTIC_TEST}_tests
+            PRIVATE UML_JIT_RUNTIME_DIAGNOSTICS=1)
+    endforeach()
+    # The smallest budget that funds the v2 tables; the default case is the
+    # window of budgets that does not.
+    uml_add_unit_test(NAME arm64-jit-v2_budget-floor
+        COMMAND uml_arm64_jit_v2_budget_tests floor)
     set_property(TEST arm64-jit-publication_gate APPEND PROPERTY LABELS tsan)
 
     # The C entry points the guest kernel calls live in the guest selector.
@@ -358,6 +449,12 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     uml_add_arm64_unit_test(jit_top_byte_ignore WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
 
+    # The arena of the JIT's compilations (cpu/arm64/jit/jit_compile_arena.hpp).
+    uml_add_arm64_unit_test(jit_compile_arena WITHOUT_HARNESS
+        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
+    target_link_libraries(uml_arm64_jit_compile_arena_tests PRIVATE
+        uml_test_allocation_failure)
+
     # The JIT's AArch32 support (cpu/arm64/jit/a32).
     uml_add_arm64_unit_test(jit_a32_runtime WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
@@ -374,9 +471,12 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     uml_add_arm64_unit_test(jit_a32_control WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
     # The executor's miss, tracked-store, single-step and fetch-fault paths
-    # in both instruction sets.
+    # in both instruction sets. Its blocks without a saved copy of their words
+    # need the diagnostics variant's saved-word capacity.
     uml_add_arm64_unit_test(jit_executor_paths WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
+        OBJECTS ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
+    target_compile_definitions(uml_arm64_jit_executor_paths_tests PRIVATE
+        UML_JIT_RUNTIME_DIAGNOSTICS=1)
     uml_add_arm64_unit_test(jit_a32_vector WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_COUNTING_RUNTIME_TEST_OBJECTS})
     # The AArch32 instruction corpus (aarch32_corpus/README.md) on the JIT.
@@ -497,6 +597,20 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
                 $<TARGET_OBJECTS:uml_arm64_gadget_engine>)
         target_compile_definitions(uml_arm64_aot_selection_tests PRIVATE
             UML_AOT_DIAGNOSTICS=$<BOOL:${UML_AOT_DIAGNOSTICS}>)
+        # The JIT component alone, with no gadget engine or factory, carries
+        # the runtime and the framework (shared CPU code) and makes the choice.
+        uml_add_arm64_unit_test(aot_selection_jit_component WITHOUT_HARNESS
+            NO_OBJECTS)
+        target_link_libraries(uml_arm64_aot_selection_jit_component_tests
+            PRIVATE uml_cpu_jit_component)
+        # The cross-library lookup against the scan it replaces, and the
+        # table layout the generated code reads (tools/aot/rewrite.py).
+        uml_add_arm64_unit_test(aot_cross_table WITHOUT_HARNESS NO_OBJECTS
+            ARGS ${PROJECT_SOURCE_DIR}/tools/aot)
+        target_link_libraries(uml_arm64_aot_cross_table_tests
+            PRIVATE uml_cpu_jit_component)
+        target_compile_definitions(uml_arm64_aot_cross_table_tests PRIVATE
+            UML_AOT_DIAGNOSTICS=$<BOOL:${UML_AOT_DIAGNOSTICS}>)
     endif()
     # The differential harness drives the executor with the AOT component on
     # and off and reads the diagnostics build's counters. It runs every
@@ -509,6 +623,26 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             TIMEOUT 1800
             OBJECTS ${UML_ARM64_GADGET_RUNTIME_TEST_OBJECTS}
                 $<TARGET_OBJECTS:uml_arm64_gadget_engine>)
+        # The same binary against the JIT executor (`--executor jit`): the
+        # fixture library alone, whose rows judge the host (the entry's store
+        # publication, a step resolved by the JIT's block, a system call's
+        # count, the FPCR read again, the stop and interrupt bounds), then
+        # the host's rows and the one with two executors by themselves.
+        # The binder's ring of page states and the bytes its tables map (the
+        # charge a JIT run's budget pays), at three capacities.
+        uml_add_unit_test(NAME arm64-aot-binder-ring
+            COMMAND uml_arm64_aot_differential_tests
+                --rows binder_page_states,a_ring_that_wraps)
+        uml_add_unit_test(NAME arm64-aot-differential-jit
+            TIMEOUT 1800
+            COMMAND uml_arm64_aot_differential_tests
+                --executor jit --fixture 1)
+        uml_add_unit_test(NAME arm64-aot-jit-boundary
+            COMMAND uml_arm64_aot_differential_tests --executor jit
+                --rows a_system_call_retires,a_step_is_resolved,a_step_that_cannot_be_built,a_step_runs_one_block,an_fpcr_write,an_entry_is_refused,an_aarch32_key,a_pooled_executor,a_guest_in_an_sme_mode,a_stepped_fault_hint,a_series_of_entries,a_late_step)
+        uml_add_unit_test(NAME arm64-aot-jit-exclusive
+            COMMAND uml_arm64_aot_differential_tests --executor jit
+                --rows an_unfused_reservation,a_reservation_and_a_long_copy,a_cut_sequence,atomics_are_shared)
         # The diagnostics runtime's reporter thread, and a process that ends
         # through exit() while it runs.
         uml_add_arm64_unit_test(aot_reporter WITHOUT_HARNESS
@@ -519,11 +653,16 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         get_property(_uml_aot_functions GLOBAL PROPERTY UML_AOT_FUNCTIONS)
         get_property(_uml_aot_sites GLOBAL PROPERTY UML_AOT_SITES)
         get_property(_uml_aot_steps GLOBAL PROPERTY UML_AOT_STEPS)
+        # The JIT host's row that fails every allocation of a call in turn.
+        target_link_libraries(uml_arm64_aot_differential_tests PRIVATE
+            uml_test_allocation_failure)
         target_compile_definitions(uml_arm64_aot_differential_tests PRIVATE
             UML_AOT_DIAGNOSTICS=1
             UML_MEMORY_COUNT_AUDIT=1
             AOT_TEST_KERNEL_STACK_BYTES=${_uml_aot_stack_bytes}
             AOT_TEST_COUNT_RETIRED=$<BOOL:${UML_AOT_COUNT_RETIRED}>
+            AOT_TEST_COUNT_RUNS=$<BOOL:${UML_AOT_COUNT_RUNS}>
+            AOT_TEST_COUNT_TAGS=$<BOOL:${UML_AOT_COUNT_TAGS}>
             AOT_TEST_SHARED_VERDICTS=$<BOOL:${UML_AOT_SHARED_VERDICTS}>
             AOT_TEST_LIBRARIES="${_uml_aot_libraries}"
             AOT_TEST_FUNCTIONS="${_uml_aot_functions}"

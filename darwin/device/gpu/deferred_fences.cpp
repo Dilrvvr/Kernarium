@@ -9,13 +9,19 @@
 #include <stdexcept>
 #include <sys/event.h>
 #include <utility>
+#if UML_GPU_DEVICE_TESTING
+#include <functional>
+#include <mutex>
+#include <vector>
+#endif
 
 namespace uml::gpu {
 namespace {
 
-constexpr std::intptr_t fencePollMicroseconds = 100;
-
-[[nodiscard]] bool changeFenceTimer(int queue, std::uint16_t flags)
+[[nodiscard]] bool changeFenceTimer(
+    int queue,
+    std::uint16_t flags,
+    std::intptr_t microseconds)
 {
     struct kevent change {};
     EV_SET(
@@ -24,7 +30,7 @@ constexpr std::intptr_t fencePollMicroseconds = 100;
         EVFILT_TIMER,
         flags,
         NOTE_USECONDS,
-        fencePollMicroseconds,
+        microseconds,
         nullptr);
     int result;
     do {
@@ -69,6 +75,8 @@ void DeferredFences::defer(
      * buying it windows it has never used. */
     const bool deadRing =
         ringHasStoppedRetiring(escapesForRing(fence).consecutive);
+    if (pending_.empty())
+        lastLook_ = now;
     pending_.push_back(Pending {
         .requestId = requestId,
         .response = std::move(response),
@@ -77,6 +85,7 @@ void DeferredFences::defer(
         .commandType = requestHeader.type,
         .orderingReleased = deadRing,
     });
+    busyPolls_ = 0;
 }
 
 void DeferredFences::forgetContext(std::uint32_t contextId)
@@ -96,6 +105,7 @@ void DeferredFences::forgetContext(std::uint32_t contextId)
     if (pending_.empty())
         orderingRelaxed_ = false;
     if (completed != 0) {
+        busyPolls_ = 0;
         std::fprintf(
             stderr,
             "GPU context %u destroyed with %zu fences pending: completing "
@@ -103,6 +113,27 @@ void DeferredFences::forgetContext(std::uint32_t contextId)
             contextId,
             completed);
     }
+}
+
+std::size_t DeferredFences::completeAll()
+{
+    std::size_t completed = 0;
+    while (!pending_.empty()) {
+        complete(0);
+        ++completed;
+    }
+    ringEscapes_.clear();
+    orderingRelaxed_ = false;
+    busyPolls_ = 0;
+    if (completed != 0) {
+        std::fprintf(
+            stderr,
+            "GPU request gate closed with %zu fences pending and the host's "
+            "GPU kept from the guest: completing them without the "
+            "renderer\n",
+            completed);
+    }
+    return completed;
 }
 
 bool DeferredFences::settle(
@@ -176,6 +207,8 @@ void DeferredFences::clear() noexcept
     completions_.clear();
     ringEscapes_.clear();
     orderingRelaxed_ = false;
+    busyPolls_ = 0;
+    lastLook_ = {};
 }
 
 DeferredFences::RingEscapes& DeferredFences::escapesForRing(
@@ -233,20 +266,70 @@ void DeferredFences::reportRingStoppedRetiring(
 
 void addFenceTimer(int queue)
 {
-    if (!changeFenceTimer(queue, EV_ADD | EV_DISABLE | EV_DISPATCH))
+    if (!changeFenceTimer(
+            queue,
+            EV_ADD | EV_DISABLE | EV_DISPATCH,
+            fencePollSchedule.front())) {
         throw std::runtime_error("adding GPU fence timer failed");
+    }
 }
 
-void armFenceTimer(int queue)
+#if UML_GPU_DEVICE_TESTING
+namespace {
+
+std::mutex& fenceTimerObserversMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::vector<std::pair<int, std::function<void(std::intptr_t)>>>&
+    fenceTimerObservers()
+{
+    static std::vector<std::pair<int, std::function<void(std::intptr_t)>>>
+        observers;
+    return observers;
+}
+
+} // namespace
+
+void observeFenceTimer(
+    int queue, std::function<void(std::intptr_t)> observer)
+{
+    const std::lock_guard lock {fenceTimerObserversMutex()};
+    auto& observers = fenceTimerObservers();
+    std::erase_if(observers, [queue](const auto& entry) {
+        return entry.first == queue;
+    });
+    if (observer)
+        observers.emplace_back(queue, std::move(observer));
+}
+#endif
+
+void armFenceTimer(int queue, std::intptr_t microseconds)
 {
     /* Adding an existing knote modifies it and restarts its interval. */
-    if (!changeFenceTimer(queue, EV_ADD | EV_ENABLE | EV_DISPATCH))
+    if (!changeFenceTimer(
+            queue, EV_ADD | EV_ENABLE | EV_DISPATCH, microseconds)) {
         throw std::runtime_error("arming GPU fence timer failed");
+    }
+#if UML_GPU_DEVICE_TESTING
+    std::function<void(std::intptr_t)> observer;
+    {
+        const std::lock_guard lock {fenceTimerObserversMutex()};
+        for (const auto& entry : fenceTimerObservers()) {
+            if (entry.first == queue)
+                observer = entry.second;
+        }
+    }
+    if (observer)
+        observer(microseconds);
+#endif
 }
 
 void cancelFenceTimer(int queue) noexcept
 {
-    (void)changeFenceTimer(queue, EV_DISABLE);
+    (void)changeFenceTimer(queue, EV_DISABLE, fencePollSchedule.front());
 }
 
 } // namespace uml::gpu

@@ -37,12 +37,12 @@ enum NetworkWords {
         switch denial {
         case .cellular:
             String(
-                localized: "Android can\u{2019}t reach the internet over cellular data. Turn on Cellular Data for Andarium in Settings.",
+                localized: "Android is offline. Turn on Cellular Data for Andarium in Settings.",
                 comment: "Text of the notice shown when iOS blocks Andarium's cellular data. Cellular Data is the name of the switch under Andarium in the iOS Settings app.")
         case .wifi:
             String(
-                localized: "Android can\u{2019}t reach the internet over \(wifiName). Allow wireless data for Andarium in Settings.",
-                comment: "Text of the notice shown when iOS blocks Andarium's Wi-Fi. The argument is the name Wi-Fi. Wireless Data is the name of the setting under Andarium in the iOS Settings app.")
+                localized: "Android is offline. Allow wireless data for Andarium in Settings.",
+                comment: "Text of the notice shown when iOS blocks Andarium's Wi-Fi. Wireless Data is the name of the setting under Andarium in the iOS Settings app.")
         }
     }
 
@@ -72,18 +72,17 @@ struct NetworkNoticeBanner: View {
             VStack(alignment: .leading, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(NetworkWords.title(for: denial))
-                        .font(.subheadline.weight(.semibold))
+                        .noticeTitleText()
                     Text(NetworkWords.text(for: denial).keepingTogether)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .noticeBodyText()
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 8) {
                     Button(NetworkWords.settingsLabel, action: openSettings)
-                        .buttonStyle(.borderedProminent)
+                        .noticePrimaryButton()
                         .accessibilityHint(NetworkWords.settingsHint)
                         .accessibilityIdentifier("network-notice-settings")
-                    Button(NetworkWords.dismissLabel, action: dismiss)
+                    Button(action: dismiss) { Text(NetworkWords.dismissLabel).noticeButtonWords() }
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("network-notice-dismiss")
                 }
@@ -93,7 +92,7 @@ struct NetworkNoticeBanner: View {
         .padding(.vertical, 10)
         .padding(.horizontal, 14)
         .frame(maxWidth: 480, alignment: .leading)
-        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+        .noticeBacking()
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("network-notice")

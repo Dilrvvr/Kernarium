@@ -139,22 +139,29 @@ enum StatsTint {
 }
 
 /// Where the statistics capsule sits over a running session, and the notices
-/// that make room for it. Distances are in points from the top
-/// safe-area edge.
+/// that make room for it. Distances are in points from the top safe-area edge,
+/// raised by `lift` where the guest has the whole display and the capsule hangs
+/// below the sensor housing (`AppModel.hudLift`); the numbers and the rule are
+/// `AndariumCore`'s (`HudPlacement`).
 enum StatsPlacement {
     /// The capsule's distance below the top safe-area edge.
-    static let top: CGFloat = 24
+    static let top = HudPlacement.capsuleTop
     /// The capsule's height.
-    static let height: CGFloat = 40
+    static let height = HudPlacement.capsuleHeight
     /// A notice's distance below the capsule, and below another notice.
-    static let noticeGap: CGFloat = 8
+    static let noticeGap = HudPlacement.noticeGap
     /// The first notice's distance below the top safe-area edge while the
     /// capsule is hidden.
-    static let noticeTopAlone: CGFloat = 36
+    static let noticeTopAlone = HudPlacement.noticeTopAlone
+
+    /// The capsule's distance below the top safe-area edge.
+    static func capsuleTop(lift: CGFloat = 0) -> CGFloat {
+        HudPlacement.capsuleTop(lift: lift)
+    }
 
     /// The first notice's distance below the top safe-area edge.
-    static func noticeTop(statsShowing: Bool) -> CGFloat {
-        statsShowing ? top + height + noticeGap : noticeTopAlone
+    static func noticeTop(statsShowing: Bool, lift: CGFloat = 0) -> CGFloat {
+        HudPlacement.noticeTop(statsShowing: statsShowing, lift: lift)
     }
 }
 

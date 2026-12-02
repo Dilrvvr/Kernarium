@@ -186,7 +186,9 @@ void validateUbdPath(const std::filesystem::path &path, std::string_view label);
 [[nodiscard]] std::string withoutQuotes(std::string_view text);
 
 /* Whether a whitespace-separated word of `text`, quotes removed, starts with
- * `prefix`. A launcher argument that carries a word of the arguments it sets
+ * `prefix`, or is that key with no value when `prefix` ends in `=` (Android's
+ * init reads a bare key as an empty property, and the first word of a key
+ * wins). A launcher argument that carries a word of the arguments it sets
  * itself must be refused whole, the compound `quiet androidboot.serialno=x`
  * included, because UML joins its arguments with spaces. */
 [[nodiscard]] bool carriesPrefix(std::string_view text,
@@ -197,7 +199,8 @@ void validateUbdPath(const std::filesystem::path &path, std::string_view label);
  * argument, when a `"` group spans white space or a `"` never closes (the
  * words would no longer be the arguments Android reads, and the launcher's own
  * come after them), when an argument, quotes removed, starts with one of
- * `launcherPrefixes`, which the launcher sets itself, or with one of
+ * `launcherPrefixes`, which the launcher sets itself, or is such a prefix's key
+ * with no value (a prefix ends in `=`), or starts with one of
  * storageArgumentPrefixes(), or when it lacks bootDevicesArgument. A launcher
  * that lists hwTimeoutMultiplierPrefix has the one argument
  * legacyHwTimeoutMultiplierArgument dropped from the result instead of refused,
@@ -244,6 +247,28 @@ inline constexpr std::string_view hwTimeoutMultiplierPrefix{
 
 /* `androidboot.hw_timeout_multiplier=` followed by hwTimeoutMultiplier(vcpus). */
 std::string hwTimeoutMultiplierArgument(unsigned vcpus);
+
+/* The kernel argument of the person's "Start in safe mode". Android init imports
+ * it as ro.boot.kernarium.safe_mode, and a release whose image carries
+ * kernarium_safe_mode.rc turns it into ro.sys.safemode for that boot: Android's
+ * own safe mode, in which Magisk turns its modules and Zygisk off. Every
+ * launcher that offers the start sets it itself, so a release's command line
+ * may not carry it. */
+inline constexpr std::string_view safeModePrefix{
+	"androidboot.kernarium.safe_mode="};
+
+/* The argument a boot carries for a safe start, or nothing. The start is
+ * one-shot: only the first boot of a run (`bootIndex` zero) carries it, so that
+ * Android's own Restart, or a reboot from Magisk, leaves safe mode as it does
+ * on a phone; and a recovery boot never does, as recovery has its own
+ * ramdisk and no Magisk. `requested` is the launcher's request for the run. */
+[[nodiscard]] constexpr std::string_view safeModeArgument(
+	bool requested, unsigned bootIndex, bool recovery) noexcept
+{
+	return requested && bootIndex == 0U && !recovery
+		       ? std::string_view{"androidboot.kernarium.safe_mode=1"}
+		       : std::string_view{};
+}
 
 /* The argument every release published before the launchers set the
  * multiplier carries. readKernelCommandLine() drops it for a launcher that

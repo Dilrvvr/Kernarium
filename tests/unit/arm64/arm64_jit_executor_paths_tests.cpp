@@ -6,7 +6,9 @@
  *   still finds code rewritten under them;
  * - while another vCPU holds a reservation, a block that stores runs as its
  *   tracked variant, built from the code now in memory, and falls back to one
- *   instruction when that code no longer matches the block;
+ *   instruction when that code no longer matches the block (in its shape or
+ *   in the words the block saved), so a variant never outlives a validation
+ *   of the block against other words;
  * - a single step, and an entry in the middle of an IT block, run one
  *   instruction as its own translation, tracked or not;
  * - a fetch that cannot supply the first instruction reports the fault at the
@@ -21,13 +23,13 @@
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
 #include "cpu/arm64/jit/jit_publication.hpp"
-#include "cpu/arm64/jit/jit_shared_translations.hpp"
 #include "memory/static_guest_memory.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <span>
 
 using namespace uml::emulator::tests;
@@ -226,7 +228,7 @@ void tracked_variant_runs_the_block(Isa isa, unsigned long generation)
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	const auto address = code_base;
 	{
@@ -284,7 +286,7 @@ void tracked_variant_that_no_longer_matches_runs_one_instruction(Isa isa,
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	const auto address = code_base;
 	{
@@ -348,13 +350,189 @@ void tracked_variant_that_no_longer_matches_runs_one_instruction(Isa isa,
 		name(rewrite), name(isa));
 }
 
+/* The program's first instruction: an add of one, or of two. */
+void write_first_add(Region &region, Isa isa, bool of_two)
+{
+	switch (isa) {
+	case Isa::a64:
+		region.put32(0, of_two ? 0x9100'0800U : a64_add_x0);
+		break;
+	case Isa::a32:
+		region.put32(0, of_two ? 0xe280'0002U : a32_add_r0);
+		break;
+	case Isa::t32:
+		region.put16(0, of_two ? std::uint16_t{0x3002} : t32_adds_r0);
+		break;
+	}
+}
+
+/* A block's tracked variant is built when it first runs while another vCPU
+ * reserves, from the code in memory then. Code that differs there from what
+ * the block was translated from, in the same shape (the same instructions,
+ * units and stores), is rewritten behind the cache's back; when the writer
+ * restores it and publishes the change, the block is validated against the
+ * words it saved and is found unchanged, so the variant it holds must have
+ * been built from those words or not at all. */
+void tracked_variant_is_not_built_from_other_words(Isa isa,
+	unsigned long generation)
+{
+	Region region{generation, code_base};
+	write_tracking_program(region, isa);
+	JitExecutor executor{legacy_jit_backend()};
+	StaticGuestMemory memory;
+	const auto address = code_base;
+	{
+		auto cpu = task(isa, address, code_base);
+		require(run_to_svc(executor, memory, generation, isa, cpu) == 4);
+		require(cpu.registers[0] == 2);
+	}
+	region.put32(data_offset, 0);
+	write_first_add(region, isa, true);
+	{
+		/* Whatever this run does with the changed first instruction, it
+		 * must leave nothing of it in the cached block. */
+		ForeignReservation foreign;
+		auto cpu = task(isa, address, code_base);
+		(void)run_to_svc(executor, memory, generation, isa, cpu);
+	}
+	write_first_add(region, isa, false);
+	region.changed(0, 16);
+	region.put32(data_offset, 0);
+	{
+		ForeignReservation foreign;
+		auto cpu = task(isa, address, code_base);
+		require(run_to_svc(executor, memory, generation, isa, cpu) == 4);
+		require(cpu.registers[0] == 2,
+			"a tracked variant built from other words ran");
+		require(data_word(region) == stored_value);
+	}
+	std::printf("tracked variant of a %s block keeps to its saved words\n",
+		name(isa));
+}
+
+/* An executor whose saved-word arena holds nothing, so that every block it
+ * caches has no saved copy of its words, as a block has once the arena is
+ * full. Such a block cannot be proved unchanged, so no variant built from the
+ * code in memory can be shown to be the block's. */
+[[nodiscard]] arm64::JitExecutorDiagnosticsOptions copyless_blocks() noexcept
+{
+	return {.saved_word_capacity = 1};
+}
+
+/* The program's four instructions with an add of one first, or, for the code
+ * a guest rewrites over it, a move of 1.0 into S0 (the same size and shape,
+ * and no more stores). */
+void write_fp_program(Region &region, Isa isa, bool move_first)
+{
+	switch (isa) {
+	case Isa::a64:
+		region.put32(0, move_first ? 0x1e2e'1000U : a64_add_x0);
+		region.put32(4, a64_str);
+		region.put32(8, a64_add_x0);
+		region.put32(12, a64_svc);
+		break;
+	case Isa::a32:
+		region.put32(0, move_first ? 0xeeb7'0a00U : a32_add_r0);
+		region.put32(4, a32_str);
+		region.put32(8, a32_add_r0);
+		region.put32(12, a32_svc);
+		break;
+	case Isa::t32:
+		/* Both first instructions take two halfwords. */
+		region.put16(0, move_first ? std::uint16_t{0xeeb7} : std::uint16_t{0xf100});
+		region.put16(2, move_first ? std::uint16_t{0x0a00} : std::uint16_t{0x0001});
+		region.put16(4, t32_str);
+		region.put16(6, t32_adds_r0);
+		region.put16(8, t32_svc);
+		break;
+	}
+}
+
+/* A block that kept no copy of its words, which code rewritten behind the
+ * cache's back leaves valid: a tracked run (another vCPU reserves) must run
+ * the code now in memory with the floating-point state that code needs, not a
+ * variant of it under the block's own metadata. The block does not touch the
+ * vectors; the code that replaced it moves 1.0 into S0, which the vCPU holds
+ * only as a lazy load. */
+void block_without_a_copy_runs_current_code_with_its_fp_state(Isa isa,
+	unsigned long generation)
+{
+	Region region{generation, code_base};
+	write_fp_program(region, isa, false);
+	JitExecutor executor{legacy_jit_backend(), copyless_blocks()};
+	StaticGuestMemory memory;
+	const auto address = code_base;
+	{
+		auto cpu = task(isa, address, code_base);
+		require(run_to_svc(executor, memory, generation, isa, cpu) == 4);
+		require(cpu.registers[0] == 2);
+	}
+	region.put32(data_offset, 0);
+	write_fp_program(region, isa, true);
+	{
+		ForeignReservation foreign;
+		alignas(16) std::array<std::byte, sizeof(arm64::CpuState::vectors)>
+			zero{};
+		auto cpu = task(isa, address, code_base);
+		cpu.defer_fp_load(zero.data(), 0, 0, 0xffff'ffffU);
+		(void)run_to_svc(executor, memory, generation, isa, cpu);
+		/* A vCPU that never loaded its vectors loads them over whatever the
+		 * code wrote. */
+		cpu.access_fp_state();
+		std::uint32_t s0;
+		std::memcpy(&s0, cpu.vectors[0].bytes.data(), sizeof s0);
+		require(cpu.registers[0] == 1);
+		require(s0 == 0x3f80'0000U,
+			"the code moved 1.0 into S0 without the vectors loaded");
+	}
+	std::printf("%s block without a copy runs the current code with its FP state\n",
+		name(isa));
+}
+
+/* The same block, rewritten and then put back without a published change:
+ * with no copy of its words nothing can say which words a tracked variant was
+ * built from, so the block never keeps one. */
+void block_without_a_copy_keeps_no_tracked_variant(Isa isa,
+	unsigned long generation)
+{
+	Region region{generation, code_base};
+	write_tracking_program(region, isa);
+	JitExecutor executor{legacy_jit_backend(), copyless_blocks()};
+	StaticGuestMemory memory;
+	const auto address = code_base;
+	{
+		auto cpu = task(isa, address, code_base);
+		require(run_to_svc(executor, memory, generation, isa, cpu) == 4);
+		require(cpu.registers[0] == 2);
+	}
+	region.put32(data_offset, 0);
+	write_first_add(region, isa, true);
+	{
+		ForeignReservation foreign;
+		auto cpu = task(isa, address, code_base);
+		(void)run_to_svc(executor, memory, generation, isa, cpu);
+	}
+	write_first_add(region, isa, false);
+	region.put32(data_offset, 0);
+	{
+		ForeignReservation foreign;
+		auto cpu = task(isa, address, code_base);
+		require(run_to_svc(executor, memory, generation, isa, cpu) == 4);
+		require(cpu.registers[0] == 2,
+			"a tracked variant of code since rewritten ran");
+		require(data_word(region) == stored_value);
+	}
+	std::printf("%s block without a copy keeps no tracked variant\n",
+		name(isa));
+}
+
 /* A step that stores runs as a one-instruction translation, and the tracked
  * form of it while another vCPU reserves. */
 void single_step_stores(Isa isa, unsigned long generation)
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	executor.set_single_step(true);
 	StaticGuestMemory memory;
 	for (const bool tracked : {false, true}) {
@@ -451,8 +629,8 @@ void a_stepped_store_ends_another_vcpus_reservation(Isa isa, bool intervening,
 		}
 		return cpu;
 	};
-	JitExecutor first;
-	JitExecutor second;
+	JitExecutor first{legacy_jit_backend()};
+	JitExecutor second{legacy_jit_backend()};
 	first.set_single_step(true);
 	second.set_single_step(true);
 	StaticGuestMemory first_memory;
@@ -507,7 +685,7 @@ void it_block_entry_stores(bool tracked, unsigned long generation)
 	region.put16(0, t32_str);
 	region.put16(2, t32_svc);
 	region.changed(0, 4);
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	auto cpu = task(Isa::t32, code_base, code_base);
 	cpu.a32_itstate = 0xe8U;
@@ -528,12 +706,11 @@ void it_block_entry_stores(bool tracked, unsigned long generation)
 	std::printf("IT-block entry stores%s\n", tracked ? " (tracked)" : "");
 }
 
-/* A second executor installs what the first published, for A32 and for T32
- * (whose instructions are one or two halfwords, and whose identity is a
- * count of halfwords), and a rewrite of the code under it is found: of the
- * store, or of the last unit of the identity, which a count that fell short
- * would not compare. */
-void a_peer_reuses_aarch32_translations(Isa isa, bool even_units,
+/* A rewrite of A32 or T32 code under a translated block is found, for T32
+ * (whose instructions are one or two halfwords, and whose identity is a count
+ * of halfwords) as for A32: of the store, or of the last unit of the identity,
+ * which a count that fell short would not compare. */
+void rewritten_aarch32_code_is_found(Isa isa, bool even_units,
 	bool rewrite_last, unsigned long generation, std::uint32_t base)
 {
 	Region region{generation, base};
@@ -555,33 +732,17 @@ void a_peer_reuses_aarch32_translations(Isa isa, bool even_units,
 		region.put16(4, t32_svc);
 	}
 	region.changed(0, 16);
-	auto &shared = arm64::SharedTranslationCache::instance();
 	StaticGuestMemory memory;
-	const auto before = shared.statistics();
-	/* Sharing needs two live executors; the second runs only after the
-	 * first is gone. */
-	JitExecutor second;
+	JitExecutor executor{legacy_jit_backend()};
 	const std::size_t instructions = isa == Isa::a32 || even_units ? 3 : 2;
 	{
-		JitExecutor first;
 		auto cpu = task(isa, base, base);
-		require(run_to_svc(first, memory, generation, isa, cpu) ==
-			instructions);
-		require(data_word(region) == stored_value);
-	}
-	const auto published = shared.statistics();
-	require(published.insertions > before.insertions);
-	region.put32(data_offset, 0);
-	{
-		auto cpu = task(isa, base, base);
-		require(run_to_svc(second, memory, generation, isa, cpu) ==
+		require(run_to_svc(executor, memory, generation, isa, cpu) ==
 			instructions);
 		require(data_word(region) == stored_value);
 		if (isa == Isa::a32 || even_units)
 			require(cpu.registers[0] == 1);
 	}
-	const auto reused = shared.statistics();
-	require(reused.reuses > published.reuses);
 
 	region.put32(data_offset, 0);
 	if (rewrite_last) {
@@ -595,11 +756,11 @@ void a_peer_reuses_aarch32_translations(Isa isa, bool even_units,
 			region.changed(last, 2);
 		}
 		auto cpu = task(isa, base, base);
-		const auto outcome = enter(second, memory, generation, isa, cpu);
+		const auto outcome = enter(executor, memory, generation, isa, cpu);
 		require(outcome.event == EngineEvent::illegal_instruction);
 	} else {
 		/* The store's displacement changes, and publishes the change: the
-		 * second executor, which holds the reused block, finds it. */
+		 * executor, which holds the block, finds it. */
 		if (isa == Isa::a32) {
 			region.put32(4, a32_str_4);
 			region.changed(4, 4);
@@ -610,12 +771,12 @@ void a_peer_reuses_aarch32_translations(Isa isa, bool even_units,
 			region.changed(at, 4);
 		}
 		auto cpu = task(isa, base, base);
-		require(run_to_svc(second, memory, generation, isa, cpu) ==
+		require(run_to_svc(executor, memory, generation, isa, cpu) ==
 			instructions);
 		require(region.get32(data_offset) == 0);
 		require(region.get32(data_offset + 4) == stored_value);
 	}
-	std::printf("peer reuses %s%s translations, rewrites the %s\n", name(isa),
+	std::printf("%s%s translation rewrites the %s\n", name(isa),
 		isa == Isa::t32 ? (even_units ? " (even)" : " (odd)") : "",
 		rewrite_last ? "last unit" : "store");
 }
@@ -632,7 +793,7 @@ void a_fetch_fault_is_reported(Isa isa, bool single_step,
 	if (isa == Isa::t32)
 		region.put16(offset, t32_str_w[0]);
 	region.changed(0, page);
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	executor.set_single_step(single_step);
 	StaticGuestMemory memory;
 	for (const bool unmapped_entry : {true, false}) {
@@ -670,7 +831,7 @@ void a_block_ends_at_the_end_of_the_mapping(Isa isa, unsigned long generation)
 		region.put32(offset + 4, isa == Isa::a32 ? a32_svc : a64_svc);
 	}
 	region.changed(0, page);
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	auto cpu = task(isa, code_base + static_cast<std::uint32_t>(offset),
 		code_base);
@@ -704,7 +865,7 @@ void a_block_stops_at_the_end_of_the_address_space(Isa isa,
 		region.put32(page + 4U, a32_svc);
 	}
 	region.changed(0, 2U * page);
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	auto cpu = task(isa, last_page + static_cast<std::uint32_t>(page - 8U),
 		last_page);
@@ -721,18 +882,18 @@ void a_block_stops_at_the_end_of_the_address_space(Isa isa,
 int main()
 {
 	const uml::testing::RuntimeTestRoute runtime_route;
-	constexpr std::size_t gib = std::size_t{1024} * 1024U * 1024U;
-	/* Three executors at their 256 MiB cap, and the shared tier above its
-	 * floor. */
-	require(arm64::set_jit_cache_budget(2U * gib, 3));
-	require(arm64::jit_shared_translation_cache_budget() >=
-		arm64::minimum_shared_translation_tier_bytes);
+	constexpr std::size_t mib = std::size_t{1024} * 1024U;
+	/* Three executors at their 256 MiB cap. */
+	require(arm64::set_jit_cache_budget(3U * 256U * mib, 3));
 	unsigned long generation = 0x30a3'2000UL;
 	for (const auto isa : {Isa::a64, Isa::a32, Isa::t32}) {
 		tracked_variant_runs_the_block(isa, generation++);
 		for (const auto rewrite : {Rewrite::shorter, Rewrite::no_store})
 			tracked_variant_that_no_longer_matches_runs_one_instruction(
 				isa, generation++, rewrite);
+		tracked_variant_is_not_built_from_other_words(isa, generation++);
+		block_without_a_copy_runs_current_code_with_its_fp_state(isa, generation++);
+		block_without_a_copy_keeps_no_tracked_variant(isa, generation++);
 		single_step_stores(isa, generation++);
 		a_block_ends_at_the_end_of_the_mapping(isa, generation++);
 	}
@@ -750,11 +911,11 @@ int main()
 	it_block_entry_stores(true, generation++);
 	std::uint32_t base = code_base;
 	for (const bool rewrite_last : {false, true}) {
-		a_peer_reuses_aarch32_translations(Isa::a32, false, rewrite_last,
+		rewritten_aarch32_code_is_found(Isa::a32, false, rewrite_last,
 			generation++, base += 0x10000U);
-		a_peer_reuses_aarch32_translations(Isa::t32, true, rewrite_last,
+		rewritten_aarch32_code_is_found(Isa::t32, true, rewrite_last,
 			generation++, base += 0x10000U);
-		a_peer_reuses_aarch32_translations(Isa::t32, false, rewrite_last,
+		rewritten_aarch32_code_is_found(Isa::t32, false, rewrite_last,
 			generation++, base += 0x10000U);
 	}
 	for (const auto isa : {Isa::a32, Isa::t32})

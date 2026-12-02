@@ -60,5 +60,9 @@ enum class Ext : std::uint8_t {
  * (a32_decode_profile). A form of an extension the host lacks is UNDEFINED,
  * not run in the semantic library. */
 [[nodiscard]] aarch32::Profile decode_profile() noexcept;
+/* The profile of the given host, for a compiler that holds its host's
+ * capabilities for the whole compilation. */
+[[nodiscard]] aarch32::Profile
+decode_profile(const ::uml::cpu::HostCapabilities &host) noexcept;
 
 } // namespace uml::cpu::arm64::jit::a32

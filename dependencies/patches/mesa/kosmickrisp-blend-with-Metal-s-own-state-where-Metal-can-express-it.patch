@@ -843,7 +843,7 @@ index 70ea704cd8c78b5a36cb9364225a45268d611cca..059399497ea496c802d9ee873b7ad924
           bool has_alpha_to_coverage_enabled;
           bool has_alpha_to_one_enabled;
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 770cad75802e4005d7fd0df5c74dbc337590a7d3..6afef36d1bd67a9408ce2f188119edb543875db5 100644
+index 13ea8da615534e4aa72300d795ec10fb1cff6a9c..b7d4790a83930e562f3b70a1a0337c3e83849670 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -647,6 +647,20 @@ if with_tests

@@ -77,7 +77,9 @@ code of the kernel's overflow test is at fault, not its inputs: it
 multiplies with the library's checked multiply, which divides, and a
 form that tests the high word of each product instead computes the
 same and did not fail. The kernel uses that form, and the prebuilt
-libkk.spv is regenerated for it.
+libkk.spv is regenerated for it. The library's checked multiply takes
+that form in every device kernel itself, so the checks the setup helpers
+share, and the other setup kernels that call it, hold no division either.
 
 Nothing rendered or captured changes. A pass that clears, resolves, has
 layers, secondary command buffer contents or no attachments starts its
@@ -87,19 +89,19 @@ no encoder behaves as it does.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- docs/drivers/kosmickrisp/workarounds.rst |  56 +++++++++
+ docs/drivers/kosmickrisp/workarounds.rst |  78 ++++++++++++
  src/kosmickrisp/libkk/kk_geometry.cl     |  21 +++-
  src/kosmickrisp/vulkan/kk_cmd_buffer.c   |  64 +++++++++-
  src/kosmickrisp/vulkan/kk_cmd_buffer.h   |  23 +++-
  src/kosmickrisp/vulkan/kk_cmd_draw.c     | 154 +++++++++++++++++++++--
  src/kosmickrisp/vulkan/kk_query_pool.c   |   6 +
- 6 files changed, 305 insertions(+), 19 deletions(-)
+ 6 files changed, 327 insertions(+), 19 deletions(-)
 
 diff --git a/docs/drivers/kosmickrisp/workarounds.rst b/docs/drivers/kosmickrisp/workarounds.rst
-index de77d672211eafd60665deccd1f9c8bbab741420..8c666a683e79b2ee19053b5bb1dc3256d955064e 100644
+index de77d672211eafd60665deccd1f9c8bbab741420..4274805a938b137d374590eca901be2d26097313 100644
 --- a/docs/drivers/kosmickrisp/workarounds.rst
 +++ b/docs/drivers/kosmickrisp/workarounds.rst
-@@ -49,6 +49,62 @@ info on what was updated.
+@@ -49,6 +49,84 @@ info on what was updated.
  Workarounds
  ===========
  
@@ -114,7 +116,8 @@ index de77d672211eafd60665deccd1f9c8bbab741420..8c666a683e79b2ee19053b5bb1dc3256
 +
 +The setup kernel of a geometry shader draw, ``libkk_gs_setup_indirect``,
 +first checks that the draw's sizes do not overflow, with the library's
-+``poly_u32_checked_mul``: ``b != 0 && a > UINT_MAX / b``. Now and then the
++``poly_u32_checked_mul``: ``b != 0 && a > UINT_MAX / b``, a 32-bit division
++for each divisor the compiler cannot fold. Now and then the
 +compiled kernel takes the invalid branch with correct inputs, and the draw's
 +geometry is lost. On an Apple7 GPU (M1 Ultra) under macOS 27.0.1, with the
 +encoder of a render pass started late, about one iteration in a hundred of
@@ -145,19 +148,40 @@ index de77d672211eafd60665deccd1f9c8bbab741420..8c666a683e79b2ee19053b5bb1dc3256
 +inferred, not shown, and an unrelated edit may move the defect to another
 +kernel.
 +
++The divisions came back. A later change formed the sizes of an indirect draw's
++buffers with the same helper inside the shared setup code that this kernel
++calls, and the kernel had four divisions again; the raster-state test then
++failed once under load with an empty reference draw, which fits the failure
++above. Five other setup kernels, the restart unroll, the line setups and the
++tessellation setup, carried the helper's divisions all along. The workaround
++is therefore the helper's, not one kernel's: in a device kernel
++``poly_u32_checked_mul`` tests the product with the high word
++(``poly_u32_mul_wraps_hi``, ``mul_hi``), the host keeps the division
++(``poly_u32_mul_wraps_div``), and no kernel of the device library divides the
++32-bit maximum by a size it does not know at compile time. The five checks of
++``libkk_gs_setup_indirect`` keep the form their figures were measured with.
++The helper's form was checked by construction, not measured under load:
++``kosmickrisp_offline_device_library`` fails when the MSL of any program of
++the library divides the maximum, ``kosmickrisp_poly_checked_mul`` runs both
++forms over the edges of the range and of every divisor's quotient, and the
++maintaining project's tooling checks the same of the SPIR-V it embeds.
++
 +To qualify removing the workaround, first show that the harness reproduces
 +the failure in its load window: run the raster-state test's gs and tes-gs
-+stages with the late encoder start on against the intact kernel (the
-+multiplications as ``poly_u32_checked_mul``) on macOS 27.0.1 and an Apple7
-+GPU, where 3 to 5 iterations in 700 fail. Then run the intact kernel on the OS
-+and GPU under test. A remaining defect fails at least once in 600 iterations
-+with about 93 percent probability at that rate, so 600 clean iterations
-+qualify the removal for that combination and one failure keeps the
-+workaround.
++stages with the late encoder start on against the intact kernels (the
++five checks of ``libkk_gs_setup_indirect`` as ``poly_u32_checked_mul``, and
++the helper testing with ``poly_u32_mul_wraps_div`` in a device kernel) on
++macOS 27.0.1 and an Apple7 GPU, where 3 to 5 iterations in 700 fail. Then run
++the intact kernels on the OS and GPU under test. A remaining defect fails at
++least once in 600 iterations with about 93 percent probability at that rate,
++so 600 clean iterations qualify the removal for that combination and one
++failure keeps the workaround.
 +
 +| Log:
 +| 2026-11-12: Workaround implemented, with the figures of the shipped kernel
 +  and the condition for removing it
++| 2026-11-27: Workaround moved into ``poly_u32_checked_mul``, which every
++  setup kernel shares, after a later change brought the divisions back
 +
  KK_WORKAROUND_19
  ----------------

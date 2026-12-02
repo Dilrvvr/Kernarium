@@ -136,6 +136,32 @@ struct SceneUpdateTests {
         }
     }
 
+    /// The guest's display takes the strip the home indicator keeps only where a run defers the bottom edge
+    /// (`SessionPlan`), so the root tells the model each time an input changes what a run would do.
+    @Test func theModelIsToldWhetherARunInTheSceneDefersTheBottomEdge() async throws {
+        let rig = try await makeRig()
+        defer { rig.lease.give() }
+        #expect(await eventually { rig.driver.geometryChanges == 1 })
+        #expect(rig.model.sessionDefersBottomEdge, "Home in a scene that fills its screen")
+        let window = CGSize(width: 320, height: 600)
+        let steps: [(String, (inout SceneUpdateInputs) -> Void, Bool)] = [
+            ("Recovery's run", { $0.phase = .running(.recovery) }, false),
+            ("a normal run", { $0.phase = .running(.normal) }, true),
+            ("Recovery's boot", { $0.phase = .booting(.recovery) }, false),
+            ("a normal boot", { $0.phase = .booting(.normal) }, true),
+            ("a window that does not fill the screen", { $0.sceneSize = window }, false),
+            ("Home in that window", { $0.phase = .home }, false),
+            ("the scene filling its screen again", { $0.sceneSize = $0.screenSize }, true),
+        ]
+        for (name, change, defers) in steps {
+            var inputs = try #require(rig.source.inputs)
+            change(&inputs)
+            rig.source.inputs = inputs
+            askForTheUpdate(rig.controller)
+            #expect(await eventually { rig.model.sessionDefersBottomEdge == defers }, "\(name): \(defers)")
+        }
+    }
+
     @Test func aChangeBackToWhereItWasIsAChangeToo() async throws {
         let rig = try await makeRig()
         defer { rig.lease.give() }

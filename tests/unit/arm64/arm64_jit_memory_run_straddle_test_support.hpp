@@ -117,7 +117,7 @@ void check(const Case &test_case, arm64::CpuState cpu, Check &&verify) {
 
   engine::JitMapping mapping{test_case.generation, test_case.guest, backing,
                              3};
-  arm64::JitExecutor executor;
+  arm64::JitExecutor executor{::uml::emulator::tests::legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   cpu.pc = test_case.guest;
   cpu.registers[0] = data(test_case);

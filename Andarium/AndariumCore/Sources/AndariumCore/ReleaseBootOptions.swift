@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+
+/// What the Android release this copy carries says its start can take beyond
+/// the ordinary one: the manifest's optional `android.boot_options`, a list of
+/// distinct names the publisher derives from the image. A release made before
+/// an option has no such list, and the application offers nothing for it.
+public struct ReleaseBootOptions: Equatable, Sendable {
+    /// The release turns the host's one-shot safe-mode argument
+    /// (`androidboot.kernarium.safe_mode=1`) into Android's own safe mode, in
+    /// which Magisk keeps its modules and Zygisk off: the application offers
+    /// "Start in safe mode" only then.
+    public var safeMode: Bool
+
+    /// The release carries the guest's Bluetooth Low Energy support
+    /// (`androidboot.kernarium.bluetooth=1` starts it): the application offers
+    /// the Bluetooth switch only then.
+    public var bluetooth: Bool
+
+    /// The release's framework takes the shape of the screen's edges at boot
+    /// (`androidboot.kernarium.edges`, runtime API 53), so that the guest lays
+    /// itself out in its final area from the first frame: the application
+    /// passes the value only then, and a release without the name is told the
+    /// shape after boot, as before.
+    public var edges: Bool
+
+    /// The manifest's names for `safeMode`, `bluetooth` and `edges`.
+    public static let safeModeName = "safe_mode"
+    public static let bluetoothName = "bluetooth"
+    public static let edgesName = "edges"
+
+    /// The most names a list holds.
+    static let limit = 8
+
+    public init(safeMode: Bool = false, bluetooth: Bool = false, edges: Bool = false) {
+        self.safeMode = safeMode
+        self.bluetooth = bluetooth
+        self.edges = edges
+    }
+
+    /// The options the manifest's `android.boot_options` names. A name this
+    /// reader does not know is ignored, as a release may carry options of a
+    /// later application. A list that is no list of 1 to 8 distinct strings
+    /// states nothing: a malformed list is no support.
+    public init(manifest: Data) {
+        guard let object = try? JSONSerialization.jsonObject(with: manifest) as? [String: Any],
+            let android = object["android"] as? [String: Any],
+            let names = android["boot_options"] as? [Any],
+            (1...Self.limit).contains(names.count)
+        else {
+            self.init()
+            return
+        }
+        var seen: Set<String> = []
+        for name in names {
+            guard let name = name as? String, seen.insert(name).inserted else {
+                self.init()
+                return
+            }
+        }
+        self.init(
+            safeMode: seen.contains(Self.safeModeName), bluetooth: seen.contains(Self.bluetoothName),
+            edges: seen.contains(Self.edgesName))
+    }
+}

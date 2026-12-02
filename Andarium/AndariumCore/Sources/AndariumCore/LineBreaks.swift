@@ -7,14 +7,15 @@ extension String {
     ///
     /// A figure keeps its unit: the space between a number and a byte or
     /// vCPU unit becomes a no-break space, so `1.5` never ends one line with
-    /// `GiB` starting the next. A short quoted name in Chinese or Japanese
-    /// keeps its characters together: a word joiner sits between them,
-    /// because those scripts break between any two characters and a name of
-    /// two or three would otherwise be cut in the middle. The characters on
-    /// the screen are the same; only the line breaking changes. An arrow
-    /// between two quoted names (“Settings”>“Apps”) stays with the name
-    /// before it, so no line starts with it. Apply it where text is shown,
-    /// never to a string a test, a log or a report reads.
+    /// `GiB` starting the next. A quoted name in Chinese or Japanese keeps
+    /// its characters together: a word joiner sits between them, because
+    /// those scripts break between any two characters and a name would
+    /// otherwise be cut in the middle (`quotedNameLimit` is the longest one
+    /// the rule joins). The characters on the screen are the same; only the
+    /// line breaking changes. An arrow between two quoted names
+    /// (“Settings”>“Apps”) stays with the name before it, so no line starts
+    /// with it. Apply it where text is shown, never to a string a test, a log
+    /// or a report reads.
     public var keepingTogether: String {
         var text = self
         text = Self.unitSpace.stringByReplacingMatches(
@@ -41,11 +42,20 @@ extension String {
     private static let pathArrow = try! NSRegularExpression(
         pattern: "([\u{201D}\u{300D}])([>\u{FF1E}])")
 
-    /// Two to four Han, Hiragana or Katakana characters between the quotes
-    /// of the language: the curly pair of Simplified Chinese and Japanese,
-    /// the corner brackets of Traditional Chinese.
+    /// The most characters a quoted name has that the rule keeps on one
+    /// line. It is the longest name the String Catalogs carry
+    /// (`LineBreaksTests` reads them), so a longer name added later fails
+    /// that test instead of being cut across two lines.
+    static let quotedNameLimit = 14
+
+    /// Two to `quotedNameLimit` Han, Hiragana or Katakana characters between
+    /// the quotes of the language: the curly pair of Simplified Chinese and
+    /// Japanese, the corner brackets of Traditional Chinese. A name with Latin
+    /// letters in it is left alone.
     private static let quotedNames: [NSRegularExpression] = [
-        try! NSRegularExpression(pattern: "\u{201C}([\\p{Han}\\p{Hiragana}\\p{Katakana}\u{30FC}]{2,4})\u{201D}"),
-        try! NSRegularExpression(pattern: "\u{300C}([\\p{Han}\\p{Hiragana}\\p{Katakana}\u{30FC}]{2,4})\u{300D}"),
+        try! NSRegularExpression(
+            pattern: "\u{201C}([\\p{Han}\\p{Hiragana}\\p{Katakana}\u{30FC}]{2,\(quotedNameLimit)})\u{201D}"),
+        try! NSRegularExpression(
+            pattern: "\u{300C}([\\p{Han}\\p{Hiragana}\\p{Katakana}\u{30FC}]{2,\(quotedNameLimit)})\u{300D}"),
     ]
 }

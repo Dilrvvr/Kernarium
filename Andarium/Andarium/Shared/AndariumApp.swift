@@ -36,8 +36,7 @@ final class AndariumProcess {
 
     /// What a process that ended left in the temporary directory is of no use: a
     /// report staged for sharing, a file staged for an export, the copies of a
-    /// pick, and what an older build staged for a feedback draft. A test gives
-    /// a root of its own.
+    /// pick, and what a feedback draft staged. A test gives a root of its own.
     static func sweepLeftovers(in temporary: URL = FileManager.default.temporaryDirectory) {
         BugReportStaging.sweep(in: temporary)
         GuestFileStaging.sweep(in: temporary)
@@ -183,6 +182,11 @@ struct RootView: View {
             Text(alert.message.keepingTogether)
         }
         .legacyInstallAlert()
+        #if FEEDBACK_MAIL
+        // The sheet the boot screen's notice opens: over every phase, so a
+        // draft survives the boot that ends.
+        .sendFeedbackFromBootSheet(model)
+        #endif
         .task {
             // The launch's automation work happens once per model: a scene
             // that connects again must not create, erase or start the guest
@@ -217,8 +221,8 @@ private struct LegacyInstallAlert: ViewModifier {
                     Button("Cancel", role: .cancel) { model.answerLegacyInstall(installAnyway: false) }
                         .keyboardShortcut(.defaultAction)
                     Button(LegacyInstallWords.install) { model.answerLegacyInstall(installAnyway: true) }
-                } message: { question in
-                    Text(LegacyInstallWords.message(for: question.target).keepingTogether)
+                } message: { _ in
+                    Text(LegacyInstallWords.message.keepingTogether)
                 }
         }
     }

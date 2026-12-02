@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "jit_compiler.hpp"
+#include "jit_reservation_life.hpp"
 
 #include "cpu/arm64/detail/sm0_vector_length.hpp"
 
@@ -23,19 +24,23 @@ void JitCompiler::emit_translate(unsigned address, Access access,
       emitter_.test_zero(fallback, 0, page_shift, true);
     }
 
-    emit_tlb_set(address);
+    emit_tlb_entry(address);
     const unsigned page_offset = access == Access::write ? 16U : 0U;
     const auto slow = emitter_.make_label();
     const auto complete = emitter_.make_label();
     /*
      * The access-specific tag and backing delta are adjacent immutable fields.
-     * Load both before matching the tag. The overwhelmingly common hit falls
-     * through one normally-not-taken CBNZ and directly applies the
+     * Load both before matching the tag. The tag is the guest page number, so
+     * the compare shifts the address itself (as the AArch32 compiler's does)
+     * and no register holds the page number. The overwhelmingly common hit
+     * falls through one normally-not-taken CBNZ and directly applies the
      * host-owned delta. The preserving miss bridge is emitted after the
      * complete hot block and branches back to the same continuation.
      */
     emitter_.load_pair_x(2, 9, 0, page_offset);
-    emitter_.emit(0xca01'0042U); // eor x2, x2, x1
+    /* eor x2, x2, Xaddress, lsr #page_shift */
+    emitter_.emit(0xca40'0042U | (page_shift << 10) |
+                  ((address & 31U) << 16));
     emitter_.compare_zero(slow, 2, true, true);
     emitter_.add_shifted(address, address, 9, 0);
     emitter_.bind(complete);
@@ -57,9 +62,42 @@ void JitCompiler::emit_tlb_set(unsigned address) {
      * still relative to the page-aligned address.
      */
     emitter_.ubfm(1, address, page_shift, 63U); // lsr x1, Xn, #page_shift
+    emit_tlb_entry(address);
+  }
+
+void JitCompiler::emit_tlb_entry(unsigned address) {
+    /* x0 = the entry of the address's page: the page number's low bits index
+     * the direct-mapped TLB, 32 bytes an entry. */
     emitter_.ubfm(0, address, page_shift,
                   page_shift + ::uml::memory::tlb_index_bits - 1U);
     emitter_.add_shifted(0, 14, 0, 5);
+  }
+
+void JitCompiler::emit_address_offset(unsigned address,
+                                      std::int64_t displacement) {
+    if (displacement == 0)
+      return;
+    const bool negative = displacement < 0;
+    const std::uint64_t magnitude = negative
+        ? std::uint64_t{0} - static_cast<std::uint64_t>(displacement)
+        : static_cast<std::uint64_t>(displacement);
+    /* An immediate add or subtract of 12 bits, or of 12 bits shifted left
+     * twelve, makes the same sum as the register form below and saves its
+     * constant. */
+    const bool plain = magnitude < 4096U;
+    const bool shifted = !plain && (magnitude & 0xfffU) == 0U &&
+                         magnitude < (std::uint64_t{1} << 24U);
+    if (plain || shifted) {
+      const auto immediate =
+          static_cast<unsigned>(plain ? magnitude : magnitude >> 12U);
+      if (negative)
+        emitter_.subtract_immediate(address, address, immediate, shifted);
+      else
+        emitter_.add_immediate(address, address, immediate, shifted);
+      return;
+    }
+    emitter_.load_constant(9, static_cast<std::uint64_t>(displacement));
+    emitter_.add_shifted(address, address, 9, 0);
   }
 
 void JitCompiler::emit_untag_data_address(unsigned address) {
@@ -115,10 +153,15 @@ void JitCompiler::emit_misalignment_check(unsigned address, std::size_t alignmen
  * back to the load, whose semantic re-execution arms the monitor afresh. An
  * ordinary store of the guest's own leaves it standing (see the monitor
  * contract in docs/architecture.md); reservation versions fail a
- * store-exclusive that a store to the reserved granule has beaten.
+ * store-exclusive that a store to the reserved granule has beaten. The key
+ * goes with the size: a monitor with no size holds no key. The evidence of
+ * a cut of the reservation bound goes with it: a pair that ended here is not
+ * the one the cut ended (jit_reservation_life.hpp).
  */
 void JitCompiler::clear_local_exclusive_monitor() {
     emitter_.store_b(31, 15, offsetof(CpuState, exclusive_size));
+    emitter_.store_x(31, 15, offsetof(CpuState, exclusive_key));
+    emitter_.store_b(31, 15, reservation_cleared_offset);
   }
 
 [[nodiscard]] JitCompiler::Action JitCompiler::emit_exclusive_memory(std::uint32_t instruction,
@@ -160,14 +203,13 @@ void JitCompiler::clear_local_exclusive_monitor() {
               (instruction & 0x0000'8000U) != 0U;
       if (!valid)
         return Action::unsupported;
-      if (load) {
+      if (load)
         emit_native_ordered_load(instruction, pc,
                                  ColdPath::Action::ordered_slow);
-        return Action::keep_going;
-      }
-      emitter_.branch(
-          cold_exit(instruction, pc, ColdPath::Action::ordered_slow));
-      return Action::terminate;
+      else
+        emit_native_ordered_store(instruction, pc,
+                                  ColdPath::Action::ordered_slow);
+      return Action::keep_going;
     }
     if (!valid)
       return Action::unsupported;
@@ -215,31 +257,96 @@ void JitCompiler::emit_native_atomic_address(std::uint32_t instruction,
     track_direct_store(8, bytes);
   }
 
+namespace {
+
+/* The fields of an ordered access that its host copy renames: Rn and Rt, and
+ * LDAPUR's and STLUR's immediate, which the address step has added. */
+[[nodiscard]] constexpr std::uint32_t
+ordered_operand_mask(bool unscaled) noexcept {
+  return (31U << 5) | 31U | (unscaled ? 0x1ffU << 12 : 0U);
+}
+
+} // namespace
+
+void JitCompiler::emit_native_ordered_address(
+    unsigned base, std::int64_t displacement, std::size_t bytes,
+    Access access, Arm64Emitter::Label slow, Arm64Emitter::Label fault) {
+    /*
+     * A naturally aligned access lies in one page, and the host's ordered
+     * access on its backing is single-copy atomic with the same ordering.
+     * A misaligned one keeps the semantic helper, which raises the
+     * alignment fault or, with FEAT_LSE2, performs it atomically. The helper
+     * re-executes the whole word, so every check here may be stricter than
+     * the architecture's and never laxer. An SP base is checked for 16-byte
+     * alignment before the displacement is added, which also covers the
+     * address of an access with no displacement.
+     */
+    load_gpr(8, base, true);
+    if (base == 31U)
+      emit_misalignment_check(8, 16, slow);
+    emit_address_offset(8, displacement);
+    emit_untag_data_address(8);
+    if (base != 31U || displacement != 0)
+      emit_misalignment_check(8, bytes, slow);
+    emit_translate(8, access, slow, fault, 1);
+  }
+
 void JitCompiler::emit_native_ordered_load(std::uint32_t instruction,
                                            std::uint64_t pc,
                                            ColdPath::Action slow_action) {
     /*
-     * A naturally aligned access lies in one page, and the host's LDAR or
-     * LDAPR on its backing is single-copy atomic with the same ordering.
-     * A misaligned one keeps the semantic helper, which raises the
-     * alignment fault or, with FEAT_LSE2, reads it atomically.
+     * LDAR and LDAPR have no offset; LDAPUR's is the signed nine bits, which
+     * the address step adds before the translation and the host access then
+     * does not repeat.
      */
+    const bool unscaled = (instruction & 0x3f20'0c00U) == 0x1900'0000U;
     const unsigned base = (instruction >> 5) & 31U;
     const unsigned destination = instruction & 31U;
     const std::size_t bytes = std::size_t{1} << (instruction >> 30);
-    load_gpr(8, base, true);
+    const std::int64_t displacement =
+        unscaled ? sign_extend((instruction >> 12) & 0x1ffU, 9) : 0;
 
     const auto slow = cold_exit(instruction, pc, slow_action);
     const auto fault =
         cold_exit(instruction, pc, ColdPath::Action::memory_fault);
-    emit_untag_data_address(8);
-    emit_misalignment_check(8, base == 31U ? 16 : bytes, slow);
-    emit_translate(8, Access::read, slow, fault, 1);
+    emit_native_ordered_address(base, displacement, bytes, Access::read, slow,
+                                fault);
     const auto native_destination =
         write_native_gpr(destination, false, false, 9);
-    emitter_.emit((instruction & ~((31U << 5) | 31U)) | (8U << 5) |
-                  native_destination.host);
+    emitter_.emit((instruction & ~ordered_operand_mask(unscaled)) |
+                  (8U << 5) | native_destination.host);
     commit_native_gpr(native_destination, destination, false);
+  }
+
+void JitCompiler::emit_native_ordered_store(std::uint32_t instruction,
+                                            std::uint64_t pc,
+                                            ColdPath::Action slow_action) {
+    /*
+     * The store is published and tracked as every direct store of a block
+     * is (docs/architecture.md, store publication): while any vCPU holds a
+     * reservation the block is its tracked variant, which records the
+     * host range for the invalidation of the reserved granules that the
+     * semantic helper performs under exclusive_memory_mutex. The helper that
+     * `slow` leaves to takes only that mutex, as every other direct-store
+     * slow path does, so it may run inside the block's publication.
+     */
+    mark_direct_memory_write();
+    const bool unscaled = (instruction & 0x3f20'0c00U) == 0x1900'0000U;
+    const unsigned base = (instruction >> 5) & 31U;
+    const unsigned source = instruction & 31U;
+    const std::size_t bytes = std::size_t{1} << (instruction >> 30);
+    const std::int64_t displacement =
+        unscaled ? sign_extend((instruction >> 12) & 0x1ffU, 9) : 0;
+
+    const auto slow = cold_exit(instruction, pc, slow_action);
+    const auto fault =
+        cold_exit(instruction, pc, ColdPath::Action::memory_fault);
+    emit_native_ordered_address(base, displacement, bytes, Access::write, slow,
+                                fault);
+    track_direct_store(8, bytes);
+    const auto native_source = read_native_gpr(source, false, 9);
+    emitter_.emit((instruction & ~ordered_operand_mask(unscaled)) |
+                  (8U << 5) | native_source.host);
   }
 
 void JitCompiler::emit_native_scalar_atomic(std::uint32_t instruction,
@@ -533,11 +640,12 @@ void JitCompiler::emit_native_scalar_compare_swap(std::uint32_t instruction,
     }
     if (post_index) {
       load_gpr(8, base, true);
-      if (offset_register == 31U)
-        emitter_.load_constant(9, transfer_size);
-      else
+      if (offset_register == 31U) {
+        emit_address_offset(8, static_cast<std::int64_t>(transfer_size));
+      } else {
         load_gpr(9, offset_register, false);
-      emitter_.add_shifted(8, 8, 9, 0);
+        emitter_.add_shifted(8, 8, 9, 0);
+      }
       store_gpr(8, base, true);
     }
     return true;
@@ -591,9 +699,8 @@ void JitCompiler::emit_native_scalar_compare_swap(std::uint32_t instruction,
       load_gpr(9, offset_register, false);
       emitter_.emit(0x8b20'0000U | (option << 13) | (shift << 10) | (9U << 16) |
                     (8U << 5) | 8U);
-    } else if (mode != 1U && displacement != 0) {
-      emitter_.load_constant(9, static_cast<std::uint64_t>(displacement));
-      emitter_.add_shifted(8, 8, 9, 0);
+    } else if (mode != 1U) {
+      emit_address_offset(8, displacement);
     }
 
     const auto fallback =
@@ -632,10 +739,7 @@ void JitCompiler::emit_native_scalar_compare_swap(std::uint32_t instruction,
         !(load && !vector && base == transfer && base != 31U);
     if (writeback) {
       load_gpr(8, base, true);
-      if (displacement != 0) {
-        emitter_.load_constant(9, static_cast<std::uint64_t>(displacement));
-        emitter_.add_shifted(8, 8, 9, 0);
-      }
+      emit_address_offset(8, displacement);
       store_gpr(8, base, true);
     }
     return true;
@@ -1288,10 +1392,7 @@ void JitCompiler::emit_run_straddle(const RunStraddle &straddle) {
           cold_exit(instruction, pc, ColdPath::Action::alignment_fault);
       emit_misalignment_check(8, 16, alignment);
     }
-    if (offset != 0) {
-      emitter_.load_constant(9, offset);
-      emitter_.add_shifted(8, 8, 9, 0);
-    }
+    emit_address_offset(8, static_cast<std::int64_t>(offset));
     const auto fallback =
         cold_exit(instruction, pc, ColdPath::Action::memory_slow);
     const auto fault =

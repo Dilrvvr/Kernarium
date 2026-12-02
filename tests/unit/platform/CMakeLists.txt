@@ -161,6 +161,19 @@ uml_add_unit_test(
     NAME platform-address-space
     COMMAND uml_address_space_tests)
 
+# Whether an iOS application was signed with Increased Memory Limit and
+# Extended Virtual Addressing: the decision over every combination of what the
+# system measures and what the signature says, and the reader of the
+# signature's entitlements.
+add_executable(uml_process_entitlements_tests process_entitlements_tests.cpp)
+target_include_directories(uml_process_entitlements_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/darwin/platform)
+target_link_libraries(uml_process_entitlements_tests PRIVATE
+    "-framework CoreFoundation")
+uml_add_unit_test(
+    NAME platform-process-entitlements
+    COMMAND uml_process_entitlements_tests)
+
 # The Apple thermal source's notices of a change of the thermal state or of Low
 # Power Mode, until the caller withdraws and after the provider ends.
 add_executable(uml_host_thermal_tests

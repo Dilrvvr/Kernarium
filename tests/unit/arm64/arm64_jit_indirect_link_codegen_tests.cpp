@@ -43,13 +43,13 @@ hot_code(const jit_test::CompiledCode &compiled) {
 }
 
 constexpr std::array persistent_capability_selection{
-    0xb940'298dU, // ldr w13, [x12, #40]: allowed selector mask.
-    0x9ad5'25adU, // lsrv x13, x13, x21: select the capability bit.
+    0xb940'2990U, // ldr w16, [x12, #40]: allowed selector mask.
+    0x9ad5'2610U, // lsrv x16, x16, x21: select the capability bit.
 };
 constexpr std::uint32_t paired_link_metadata =
-    0xa940'2590U; // ldp x16, x9, [x12]: guest PC and instruction count.
-constexpr std::uint32_t internal_entry_load =
-    0xf940'098dU; // ldr x13, [x12, #16]
+    0xa940'b589U; // ldp x9, x13, [x12, #8]: instruction count, internal entry.
+constexpr std::uint32_t entry_null_test_load =
+    0xf940'098dU; // ldr x13, [x12, #16]: the entry's own load, gone.
 
 [[nodiscard]] constexpr bool
 is_immediate_link_entry_load(std::uint32_t word) noexcept {
@@ -73,27 +73,27 @@ void require_compact_capability_selection(
           "compact capability selection is truncated");
   require(selection[-1] == paired_link_metadata,
           "link metadata is not loaded before capability fallback");
-  require((selection[2] & ~(0x3fffU << 5U)) == 0x3600'000dU,
+  require((selection[2] & ~(0x3fffU << 5U)) == 0x3600'0010U,
           "linked exit does not reject an unavailable capability bit");
-  require(selection[3] == internal_entry_load,
-          "internal entry is not loaded from the compact descriptor");
+  require(selection[3] == 0xeb09'029fU,
+          "linked exit does not compare its budget after the capability test");
 
   std::size_t mask_loads = 0;
   std::size_t variable_shifts = 0;
   std::size_t capability_tests = 0;
   std::size_t paired_metadata_loads = 0;
-  std::size_t internal_entry_loads = 0;
   std::size_t outer_selector_loads = 0;
   for (const auto word : hot) {
     mask_loads += word == persistent_capability_selection.front();
     variable_shifts += word == persistent_capability_selection.back();
     capability_tests +=
-        (word & ~(0x3fffU << 5U)) == 0x3600'000dU;
+        (word & ~(0x3fffU << 5U)) == 0x3600'0010U;
     paired_metadata_loads += word == paired_link_metadata;
-    internal_entry_loads += word == internal_entry_load;
     outer_selector_loads += word == 0x3940'6275U;
     require(!is_immediate_link_entry_load(word),
             "linked exit still loads a link entry by immediate offset");
+    require(word != entry_null_test_load,
+            "linked exit loads the entry again to test it for null");
     require(word != 0xf875'798dU,
             "linked exit still indexes a capability pointer array");
     require(word != 0xf940'13ebU && word != 0x3940'6169U &&
@@ -111,8 +111,6 @@ void require_compact_capability_selection(
           "linked exit must test one compact capability mask");
   require(paired_metadata_loads == 1,
           "linked exit must load link metadata with one paired load");
-  require(internal_entry_loads == 1,
-          "linked exit must load one internal entry from the descriptor");
   require(outer_selector_loads == 1,
           "outer generated invocation must load its selector exactly once");
 }

@@ -113,7 +113,9 @@ Guid parseGuid(std::string_view text)
 	std::array<std::uint8_t, 16> canonical {};
 	std::size_t out = 0;
 	for (std::size_t index = 0; index < text.size();) {
-		if (text[index] == '-') {
+		/* Only the four separators are dashes: a dash anywhere else is
+		 * no digit, so the digits are exactly 32 and in their places. */
+		if (index == 8 || index == 13 || index == 18 || index == 23) {
 			++index;
 			continue;
 		}

@@ -344,15 +344,21 @@ void tlb_page_tag_uses_one_page_number_shift() {
       std::span<const std::uint32_t>{compiled.words}.first(compiled.hot_words);
   /*
    * `uml::memory::TlbEntry` keys its ways by the guest page number, so the
-   * generated tag must be one right shift of the address register. A tag in
-   * any other form can never match a filled way, and every translated access
-   * would silently take the preserving miss bridge.
+   * generated tag compare must shift the address register right by the page
+   * shift. A tag in any other form can never match a filled way, and every
+   * translated access would silently take the preserving miss bridge. The
+   * shift is the compare's own operand: no register holds the page number.
    */
+  constexpr std::uint32_t tag_compare =
+      0xca40'0042U | (DARWIN_UML_GUEST_PAGE_SHIFT << 10U) |
+      (8U << 16U); // eor x2, x2, x8, lsr #page shift
   constexpr std::uint32_t page_number_shift =
       0xd340'0000U | ((DARWIN_UML_GUEST_PAGE_SHIFT & 63U) << 16U) |
       (63U << 10U) | (8U << 5U) | 1U; // lsr x1, x8, #page shift
-  require(std::ranges::count(hot, page_number_shift) == 1,
+  require(std::ranges::count(hot, tag_compare) == 1,
           "JIT did not form the TLB page tag with one page-number shift");
+  require(std::ranges::count(hot, page_number_shift) == 0,
+          "JIT still computes the page number in a register of its own");
 }
 
 void literal_load_names_its_resident_destination_directly() {

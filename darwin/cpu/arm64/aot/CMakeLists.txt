@@ -201,6 +201,11 @@ if(UML_AOT_SOURCE STREQUAL "image")
         # The default layout is the product's.
         if(UML_AOT_COUNT_RETIRED)
             list(APPEND _uml_aot_generated_args --count-retired)
+            if(UML_AOT_COUNT_RUNS)
+                list(APPEND _uml_aot_generated_args --count-runs)
+            elseif(UML_AOT_COUNT_TAGS)
+                list(APPEND _uml_aot_generated_args --count-tags)
+            endif()
         endif()
         set(_uml_aot_fixture ${_uml_aot_dir}/fixture/libaotfixture.so)
         set(_uml_aot_oat_fixture ${_uml_aot_dir}/fixture/boot-fixture.oat)
@@ -275,11 +280,11 @@ else()
         VERBATIM)
     add_custom_target(uml_aot_artifact_verified DEPENDS
         ${_uml_aot_artifact_stamp})
-    uml_declare_architecture_target(uml_aot_artifact_verified cpu gadget)
+    uml_declare_architecture_target(uml_aot_artifact_verified cpu shared)
 endif()
 
 add_library(uml_arm64_aot_framework SHARED aot_blob.S)
-uml_declare_architecture_target(uml_arm64_aot_framework cpu gadget)
+uml_declare_architecture_target(uml_arm64_aot_framework cpu shared)
 set_source_files_properties(aot_blob.S PROPERTIES
     COMPILE_DEFINITIONS "AOT_BLOB=\"${_uml_aot_blob}\""
     OBJECT_DEPENDS ${_uml_aot_blob})
@@ -331,14 +336,15 @@ if(UML_AOT_SOURCE STREQUAL "image")
     set_property(GLOBAL PROPERTY UML_AOT_BOOT_CODE "${UML_AOT_BOOT_CODE}")
 endif()
 
-# The part the gadget executor links: the binder and the entry call. The
-# product target is compiled with no counter, report or test switch in any
-# configuration. A diagnostics build links a second compilation of the same
-# source with them instead (UML_AOT_RUNTIME_TARGET names the one a composition
-# links); tests that exercise the switches use only that one.
+# The part an arm64 executor links: the binder and the entry call. Every AOT
+# target is shared CPU code, which either engine kind may link and which links
+# no engine. The product target is compiled with no counter, report or test
+# switch in any configuration. A diagnostics build links a second compilation
+# of the same source with them instead (UML_AOT_RUNTIME_TARGET names the one a
+# composition links); tests that exercise the switches use only that one.
 function(_uml_aot_add_runtime TARGET DIAGNOSTICS)
-    add_library(${TARGET} OBJECT aot_runtime.cpp)
-    uml_declare_architecture_target(${TARGET} cpu gadget)
+    add_library(${TARGET} OBJECT aot_runtime.cpp aot_cross_access.cpp)
+    uml_declare_architecture_target(${TARGET} cpu shared)
     target_link_libraries(${TARGET}
         PUBLIC uml_arm64_aot_framework
         PRIVATE UML::BridgeAbi UML::CpuContract UML::MemoryContract)
@@ -349,6 +355,7 @@ function(_uml_aot_add_runtime TARGET DIAGNOSTICS)
         UML_MEMORY_COUNT_AUDIT=${DIAGNOSTICS}
         UML_AOT_KERNEL_STACK_BYTES=${_uml_aot_kernel_stack_bytes}
         UML_AOT_INSTANCE_CAPACITY=${UML_AOT_INSTANCE_CAPACITY}
+        UML_AOT_PAGE_STATE_RING=${UML_AOT_PAGE_STATE_RING}
         UML_AOT_SHARED_VERDICTS=$<BOOL:${UML_AOT_SHARED_VERDICTS}>)
 endfunction()
 

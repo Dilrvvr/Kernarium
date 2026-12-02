@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "jit_compiler.hpp"
+#include "jit_reservation_life.hpp"
 
 #include "cpu/arm64/detail/bfloat_dot.hpp"
 #include "cpu/arm64/detail/bfloat_matrix.hpp"
@@ -181,15 +182,6 @@ JitCompiler::Action JitCompiler::emit_instruction(std::uint32_t instruction, std
      * width, ordering, and addressing-mode decode remains at translation
      * time, while the bridge supplies the software-MMU address override.
      */
-    const auto ordered_memory = [&](bool store) {
-      if (store)
-        mark_memory_write();
-      emit_terminal_helper(
-          reinterpret_cast<const void *>(&uml_arm64_jit_execute_memory),
-          instruction, pc, resulting_count);
-      return Action::terminate;
-    };
-
     /*
      * The virtual CPU implements neither FEAT_LRCPC3 nor FEAT_LSCP: LDAP1,
      * STL1, LDAPUR and STLUR to SIMD&FP registers, LDAPR and STLR with
@@ -215,7 +207,15 @@ JitCompiler::Action JitCompiler::emit_instruction(std::uint32_t instruction, std
         return reject();
       if (!host_capabilities().has(ArmFeature::lrcpc2))
         return Action::unsupported;
-      return ordered_memory(operation == 0U);
+      /* The host's own LDAPUR or STLUR on the translated address; what it
+       * cannot do alone (a misaligned address) runs in the semantic helper. */
+      if (operation == 0U)
+        emit_native_ordered_store(instruction, pc,
+                                  ColdPath::Action::memory_slow);
+      else
+        emit_native_ordered_load(instruction, pc,
+                                 ColdPath::Action::memory_slow);
+      return Action::keep_going;
     }
     /*
      * The virtual CPU implements no FEAT_MTE. Resolve the tag-immediate
@@ -359,7 +359,15 @@ JitCompiler::Action JitCompiler::emit_instruction(std::uint32_t instruction, std
       emitter_.store_x(8, 15, offsetof(CpuState, exclusive_value2));
       emitter_.store_x(8, 15, offsetof(CpuState, exclusive_version));
       emitter_.store_w(8, 15, offsetof(CpuState, exclusive_size));
-      return Action::keep_going;
+      /* The guest abandoned its pair, so a store-exclusive after this is
+       * not the one a cut of the bound ended. */
+      emitter_.store_b(31, 15, reservation_cleared_offset);
+      /* The monitor is over: the block ends here, so that the executor, which
+       * ends the vCPU's reservation when a block returns, does so before the
+       * code after the CLREX runs, and not as the store-tracked variant the
+       * reservation calls for. A linked successor takes the chain on. */
+      emit_direct_branch(pc + sizeof(std::uint32_t), resulting_count);
+      return Action::terminate;
     }
     if (emit_primary_hint(instruction) ||
         (instruction & 0xffd8'f000U) == 0xd500'2000U)

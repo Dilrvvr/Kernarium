@@ -33,6 +33,8 @@ import tempfile
 import time
 from typing import IO
 
+import aot_start
+
 
 PROGRESS_INTERVAL_SECONDS = 60
 
@@ -218,6 +220,12 @@ class Console:
     as the application runs and writes what it prints to ``log``; leaving the
     block interrupts it. ``start_stopped`` launches it stopped, for a debugger
     to attach to before it runs (tests/integration/support/ios_jit_debugger.py).
+
+    The console is the file the run holds open (aot_start.Capture): the
+    transcript is read through that descriptor, never through the path, so a
+    run judges what it captured. ``mark`` notes what has been judged, and
+    ``lost`` says whether the file still holds what the launch wrote; after
+    the block, ``final`` is the transcript and the verdict.
     """
 
     def __init__(
@@ -237,36 +245,64 @@ class Console:
             application.bundle_id,
         )
         self._environment = device_launch_environment(application, settings)
-        self._output: IO[bytes] | None = None
+        self._capture: aot_start.Capture | None = None
         self._process: subprocess.Popen[bytes] | None = None
+        self._final: tuple[str, str | None] | None = None
 
     def __enter__(self) -> "Console":
-        self._output = self.log.open("wb")
+        self._capture = aot_start.Capture(self.log)
         try:
             self._process = subprocess.Popen(
                 self._command,
-                stdout=self._output,
+                stdout=self._capture.file,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
                 env=self._environment,
             )
         except BaseException:
-            self._output.close()
+            self._capture.finish()
             raise
         return self
 
     def __exit__(self, *_exception: object) -> None:
-        assert self._output is not None and self._process is not None
+        assert self._capture is not None and self._process is not None
         try:
             stop_console(self._process)
         finally:
-            self._output.close()
+            self._final = self._capture.finish()
 
     def transcript(self) -> str:
-        return self.log.read_text(encoding="utf-8", errors="replace")
+        assert self._capture is not None
+        if self._final is not None:
+            return self._final[0]
+        return self._capture.text()
 
     def size(self) -> int:
-        return self.log.stat().st_size
+        assert self._capture is not None
+        if self._final is not None:
+            return len(self._final[0].encode("utf-8", errors="replace"))
+        return os.fstat(self._capture.file.fileno()).st_size
+
+    def mark(self) -> None:
+        """What the run has judged so far must stay the console's start."""
+        assert self._capture is not None
+        if self._final is None:
+            self._capture.mark()
+
+    def booted(self) -> str:
+        """The console as it was when the run marked it (the boot it waited for)."""
+        assert self._capture is not None
+        return self._capture.booted()
+
+    def lost(self) -> str | None:
+        """Why the console file no longer holds what the launch wrote, if it does not."""
+        assert self._capture is not None
+        return self._final[1] if self._final is not None else self._capture.lost()
+
+    def final(self) -> tuple[str, str | None]:
+        """The transcript and the verdict of `lost`, once the block has ended."""
+        assert self._final is not None
+        return self._final
 
     def running(self) -> bool:
         assert self._process is not None

@@ -29,8 +29,14 @@ final class WhatsNewModel {
     /// What the ribbon and its notes announce now: `pending` without the
     /// entries about a feature this device does not show, and without a
     /// release that leaves empty. The ribbon counts and names these only.
-    var announced: [WhatsNewRelease] {
-        pending
+    var announced: [WhatsNewRelease] { shown(pending) }
+
+    /// `releases` as this device shows them now, which is what `announced`
+    /// does to `pending`. A view that keeps the releases it was opened with
+    /// asks this in its body, so what the device shows later (Screen area
+    /// waits for the scene's first reading) is followed.
+    func shown(_ releases: [WhatsNewRelease]) -> [WhatsNewRelease] {
+        releases
             .map { $0.keeping { $0.requirement?.isShown(by: showsFeature) ?? true } }
             .filter { !$0.entries.isEmpty }
     }

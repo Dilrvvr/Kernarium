@@ -303,6 +303,62 @@ class BootAndroidTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             boot_android.parse_arguments(["--root=/some/boot.img"])
 
+    def test_safe_mode_is_a_bare_flag_and_off_by_default(self) -> None:
+        plain = boot_android.parse_arguments([])
+        self.assertFalse(plain.safe_mode)
+        self.assertNotIn(
+            "--android-safe-mode",
+            boot_android.emulator_command(plain, Path("/r"), Path("/i"), Path("/e")),
+        )
+        # Options a runner builds by hand, which have no safe_mode member, boot as before.
+        by_hand = argparse.Namespace(
+            **{k: v for k, v in vars(plain).items() if k != "safe_mode"}
+        )
+        self.assertNotIn(
+            "--android-safe-mode",
+            boot_android.emulator_command(by_hand, Path("/r"), Path("/i"), Path("/e")),
+        )
+        options = boot_android.parse_arguments(["--root", "--safe-mode"])
+        command = boot_android.emulator_command(
+            options, Path("/r"), Path("/i"), Path("/e")
+        )
+        self.assertEqual(command.count("--android-safe-mode"), 1)
+        self.assertIn("--android-root", command)
+        with self.assertRaises(SystemExit):
+            boot_android.parse_arguments(["--safe-mode=1"])
+
+    def test_display_edges_is_one_value_and_off_by_default(self) -> None:
+        plain = boot_android.parse_arguments([])
+        self.assertIsNone(plain.display_edges)
+        self.assertFalse(
+            [
+                argument
+                for argument in boot_android.emulator_command(plain, Path("/r"), Path("/i"), Path("/e"))
+                if argument.startswith("--android-display-edges")
+            ]
+        )
+        # Options a runner builds by hand, which have no display_edges member, boot as before.
+        by_hand = argparse.Namespace(
+            **{k: v for k, v in vars(plain).items() if k != "display_edges"}
+        )
+        self.assertFalse(
+            [
+                argument
+                for argument in boot_android.emulator_command(by_hand, Path("/r"), Path("/i"), Path("/e"))
+                if argument.startswith("--android-display-edges")
+            ]
+        )
+        value = "1/804x1748/0,28,250,73/322,68/124/124/37"
+        options = boot_android.parse_arguments(["--display-edges", value])
+        command = boot_android.emulator_command(options, Path("/r"), Path("/i"), Path("/e"))
+        self.assertEqual(command.count(f"--android-display-edges={value}"), 1)
+        with self.assertRaises(SystemExit):
+            boot_android.parse_arguments(["--display-edges"])
+        # An empty value is passed on, for the launcher to refuse: never dropped silently.
+        empty = boot_android.parse_arguments(["--display-edges", ""])
+        command = boot_android.emulator_command(empty, Path("/r"), Path("/i"), Path("/e"))
+        self.assertEqual(command.count("--android-display-edges="), 1)
+
     def test_recovery_flag_selects_recovery_boot(self) -> None:
         options = boot_android.parse_arguments(["--recovery"])
         command = boot_android.emulator_command(

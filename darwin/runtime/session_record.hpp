@@ -76,8 +76,11 @@ namespace uml::runtime {
  * thermal state and memory pressure, the gadget cache's reliefs, shed
  * accounts, renewals and largest account, the CPU time of the process and of
  * the vCPU carriers, and from the task's power information the share of that
- * time on performance cores and the energy, and on macOS the cycles per CPU
- * second ("-" on iOS, which has no published source for them). A row
+ * time on performance cores and the energy, on macOS the cycles per CPU
+ * second ("-" on iOS, which has no published source for them), and the
+ * underruns of the host's sound output (platform/audio_figures.hpp) and how
+ * long the application held the vCPUs down and raised them, as "throttle/raise"
+ * in milliseconds (platform/background_figures.hpp). A row
  * of the recent history covers the time since the checkpoint before it; a row
  * of the older history covers the memory_history_older_stride checkpoints it
  * stands for, so that nothing between two older rows goes unseen. A figure
@@ -224,6 +227,14 @@ enum class NetworkNotice : std::uint8_t {
 };
 
 void set_network_notice(NetworkNotice notice) noexcept;
+
+/* Reads whether this process was signed with the two capabilities a guest's
+ * memory needs (platform/apple/os_process_entitlements.hpp), once, before the
+ * first run of the process reserves address space of its own, and keeps one
+ * line the memory slot carries from then on: the decision and the readings it
+ * was made from, words and numbers only. A later call changes nothing; a
+ * record begun before the first call has no such line. Any thread. */
+void capture_process_entitlements() noexcept;
 
 /* What a call that settles the guest's storage ended with, for the storage
  * slot. `kind` is the call; `storage` is what the guest confirmed of its own

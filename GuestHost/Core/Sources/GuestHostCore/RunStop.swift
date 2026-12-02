@@ -54,6 +54,20 @@ public final class RunStop: @unchecked Sendable {
         condition.withLock { !ended }
     }
 
+    /// Runs `body`, which must be short and must not call back into this
+    /// type, only while the run has not ended; returns nil, without running
+    /// it, once the run has. `end` takes the lock `body` holds, so the end is
+    /// not published while `body` runs: whatever `body` begins is under way
+    /// before the end is published, and nothing begins after it. This is how
+    /// something that must not outlive the run (a listener for the guest)
+    /// is opened for it.
+    public func whileLive<Result>(_ body: () throws -> Result) rethrows -> Result? {
+        try condition.withLock { () throws -> Result? in
+            if ended { return nil }
+            return try body()
+        }
+    }
+
     /// The run's thread is about to enter the runtime. Returns false when the
     /// person stopped first: the thread must not enter, and must `end`.
     public func enter() -> Bool {

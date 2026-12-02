@@ -50,24 +50,41 @@ inline thread_local const HostCapabilities *active_host_capabilities = nullptr;
 		baseline_host_capabilities();
 }
 
+/* This thread's cell of the active capabilities. A loop that enters a scope
+ * for every block it runs, on one thread, resolves the cell once: a
+ * thread-local lookup is a call on Apple hosts. */
+[[nodiscard]] inline const HostCapabilities *&
+active_host_capabilities_cell() noexcept
+{
+	return active_host_capabilities;
+}
+
 class HostCapabilitiesScope final {
 public:
+	/* `cell` is this thread's active_host_capabilities_cell(). */
+	HostCapabilitiesScope(const HostCapabilities &capabilities,
+		const HostCapabilities *&cell) noexcept
+		: cell_{&cell}, previous_{cell}
+	{
+		cell = &capabilities;
+	}
+
 	explicit HostCapabilitiesScope(
 		const HostCapabilities &capabilities) noexcept
-		: previous_{active_host_capabilities}
+		: HostCapabilitiesScope{capabilities, active_host_capabilities}
 	{
-		active_host_capabilities = &capabilities;
 	}
 
 	~HostCapabilitiesScope()
 	{
-		active_host_capabilities = previous_;
+		*cell_ = previous_;
 	}
 
 	HostCapabilitiesScope(const HostCapabilitiesScope &) = delete;
 	HostCapabilitiesScope &operator=(const HostCapabilitiesScope &) = delete;
 
 private:
+	const HostCapabilities **cell_;
 	const HostCapabilities *previous_;
 };
 

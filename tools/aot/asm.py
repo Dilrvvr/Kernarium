@@ -100,6 +100,11 @@ def orr_ones(rd: int, rn: int, ones: int) -> int:
     return 0xb2400000 | ((_u(ones, 6) - 1) << 10) | (rn << 5) | rd
 
 
+def orr_bit(rd: int, rn: int, bit: int) -> int:
+    """ORR (immediate), 64-bit, with the one bit `bit` set in the mask."""
+    return 0xb2400000 | (((64 - bit) & 63) << 16) | (rn << 5) | rd
+
+
 def cmp_reg(rn: int, rm: int) -> int:
     """SUBS XZR, Rn, Rm (64-bit)."""
     return 0xeb00001f | (rm << 16) | (rn << 5)
@@ -208,6 +213,18 @@ def ldrh_reg(rt: int, rn: int, rm: int) -> int:
 def ldrsw_reg(rt: int, rn: int, rm: int) -> int:
     """LDRSW Xt, [Xn, Xm, LSL #2]."""
     return 0xb8a07800 | (rm << 16) | (rn << 5) | rt
+
+
+def ldrb_reg(rt: int, rn: int, rm: int) -> int:
+    """LDRB Wt, [Xn, Xm] (register offset, LSL #0)."""
+    return 0x38606800 | (rm << 16) | (rn << 5) | rt
+
+
+def ldrsw_imm(rt: int, rn: int, imm: int) -> int:
+    """LDRSW Xt, [Xn, #imm] (unsigned offset, a multiple of 4)."""
+    if imm % 4 or not 0 <= imm < 4 << 12:
+        raise AsmError(f"ldrsw offset {imm} is not encodable")
+    return 0xb9800000 | ((imm >> 2) << 10) | (rn << 5) | rt
 
 
 def ldp_x(rt: int, rt2: int, rn: int, imm: int, *, load: bool = True) -> int:

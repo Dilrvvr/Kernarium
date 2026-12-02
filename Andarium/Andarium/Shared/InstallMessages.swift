@@ -21,21 +21,21 @@ nonisolated enum PackageInstallMessages {
         ),
         (
             ["FAILED_UPDATE_INCOMPATIBLE", "FAILED_SHARED_USER_INCOMPATIBLE"],
-            String(localized: "A version of this app signed by someone else is installed. Uninstall it in the virtual machine first.")
+            String(localized: "A copy signed by someone else is installed. Uninstall it in Android first.")
         ),
         (["FAILED_VERSION_DOWNGRADE"], String(localized: "A newer version of this app is already installed.")),
         (["FAILED_OLDER_SDK"], String(localized: "This app needs a newer system than this virtual machine runs.")),
         (
             ["FAILED_DEPRECATED_SDK_VERSION"],
-            String(localized: "This app was made for a system version that this virtual machine no longer installs.")
+            String(localized: "This app is for an Android version too old to install here.")
         ),
         (
             ["FAILED_NO_MATCHING_ABIS"],
-            String(localized: "This app has no code for this device\u{2019}s processor. Choose a version of the app made for ARM processors.")
+            String(localized: "This app isn\u{2019}t made for ARM processors. Choose an ARM version of it.")
         ),
         (
             ["FAILED_INSUFFICIENT_STORAGE"],
-            String(localized: "The virtual machine doesn\u{2019}t have enough free space. Free some up in the virtual machine, or give it more storage with Resize.")
+            String(localized: "Android is out of space. Free some up in Android, or add storage with Resize.")
         ),
         (
             ["FAILED_MISSING_SPLIT"],
@@ -143,12 +143,12 @@ extension ApkInstallOutcome {
         case .installedWithoutData:
             BusyWords(
                 title: Self.warningTitle,
-                detail: String(localized: "\(name) is installed in the virtual machine, but not all of its data files were copied. The app may not work without them. Install the file again to copy them."),
+                detail: String(localized: "Some of \(name)\u{2019}s data files weren\u{2019}t copied, so it may not work. Install the file again to copy them."),
                 style: .warning)
         case .installedDataNotPlaced:
             BusyWords(
                 title: Self.warningTitle,
-                detail: String(localized: "\(name) is installed in the virtual machine, but not all of its data files were copied. The app may not work without them."),
+                detail: String(localized: "Some of \(name)\u{2019}s data files weren\u{2019}t copied, so it may not work."),
                 style: .warning)
         }
     }
@@ -175,14 +175,6 @@ nonisolated enum LegacyInstallWords {
 
     static let install = String(localized: "Install anyway")
 
-    /// The message, with the versions when the package manager named both.
-    static func message(for target: LegacyTarget) -> String {
-        let body = String(
-            localized: "This app was built for a much older version of Android. Android blocks apps like this because they predate its newer privacy and security protections. If you install it anyway, it may not work properly.")
-        guard let app = target.appLevel, let required = target.requiredLevel else { return body }
-        let detail = String(
-            localized: "This app was built for API level \(app). Android in this virtual machine normally installs only apps built for API level \(required) or later.",
-            comment: "API level is Android's number for a version; both are plain numbers (7, 24).")
-        return body + "\n\n" + detail
-    }
+    static let message = String(
+        localized: "This app was built for a much older Android. Android blocks such apps for privacy and security, and the app may not work properly.")
 }

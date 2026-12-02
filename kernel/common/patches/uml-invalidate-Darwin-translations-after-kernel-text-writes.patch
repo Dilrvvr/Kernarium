@@ -111,7 +111,7 @@ index fe69a5b2fc988009bce2481ebeb524dad94a6680..82ee607e57a315ddf5ad94f75be8acd0
  
  void flush_tlb_mm(struct mm_struct *mm)
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index d31df98a9c15506c163f3de731285a2dd7ca7491..4acb0c1a5ab78fa2965c29f8b523981744cd6f9d 100644
+index 96d41998e09e99d804e8a173c21f40ca901dd877..1aef66001793ea18737ff3e9d0c201211367d448 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -23,8 +23,8 @@

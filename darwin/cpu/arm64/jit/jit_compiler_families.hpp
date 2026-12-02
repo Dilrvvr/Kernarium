@@ -40,6 +40,17 @@ protected:
 
   JitCompilerFamilies() = default;
 
+  /* The capabilities of the host that this compilation lowers for, read
+   * where the compiler is made and not at every use: a lookup of the active
+   * capabilities is a thread-local lookup, a call on Apple hosts, and a
+   * compilation is made and run under one set (the executor's scope). This
+   * hides the free function of the same name for the code of a family and
+   * of the compilers. */
+  [[nodiscard]] const ::uml::cpu::HostCapabilities &
+  host_capabilities() const noexcept {
+    return host_;
+  }
+
   void attach_family_emitter(void *emitter, bool *native_fp,
                              bool enable_gpr_cache) noexcept;
   void attach_link_resolver(void *context, LinkResolver resolver) noexcept;
@@ -106,6 +117,17 @@ protected:
   };
 
   [[nodiscard]] bool gpr_slots_unbound() const noexcept;
+  /* A translation compiled without the register cache (the store-tracked
+   * variant) can hold it open for one stretch of straight-line code: the
+   * stretch binds the hosts that the store record of such a translation
+   * leaves alone (x3 and x4 are its scratch), and the end of it writes every
+   * dirty binding back and forgets them all, so the code on either side of it
+   * sees the translation's own rules. */
+  void begin_scratch_gpr_window() noexcept;
+  void end_scratch_gpr_window();
+  /* The registers a stretch binds, which every compilation can hold. */
+  static constexpr std::size_t scratch_window_first = 2;
+  static constexpr std::size_t scratch_window_size = 13;
   /* No guest register is bound to a host one: at a translation's first
    * instruction, or at any in a translation compiled without the cache. */
   [[nodiscard]] bool no_gprs_bound() const noexcept;
@@ -212,12 +234,12 @@ protected:
   void read_flags(unsigned destination);
   void mark_native_fp() noexcept;
   void emit_linked_exit(std::uint64_t target, std::size_t count);
-  /* `target_table`: a miss of both cells looks in the executor's table of
-   * trained targets (JitIndirectTarget) before it leaves. */
-  void emit_indirect_linked_exit(unsigned target_host, bool writes_link,
-                                 std::uint64_t source_pc,
-                                 std::size_t count,
-                                 bool target_table = false);
+  /* `table`: a miss of both cells looks in the executor's table of trained
+   * targets (JitIndirectTarget) before it leaves. */
+  enum class IndirectTargetTable : std::uint8_t { none, aarch32, a64 };
+  void emit_indirect_linked_exit(
+      unsigned target_host, bool writes_link, std::uint64_t source_pc,
+      std::size_t count, IndirectTargetTable table = IndirectTargetTable::none);
 
   void emit_native_binary(std::uint32_t instruction, bool stack_pointer,
                           bool sets_flags);
@@ -348,6 +370,11 @@ private:
   static constexpr std::array<unsigned, 15> resident_gpr_hosts{
       3U, 4U, 5U, 6U, 7U, 12U, 13U, 17U, 22U, 23U, 24U, 25U, 26U, 27U, 28U};
   static constexpr std::size_t a64_gpr_hosts = 8;
+  /* The host register of resident slot `index`: the table's, shifted by the
+   * scratch window's first entry while one is open. */
+  [[nodiscard]] unsigned gpr_host(std::size_t index) const noexcept {
+    return resident_gpr_hosts[gpr_host_first_ + index];
+  }
   /* x19-x21 carry linked-block state, and Darwin clears x18 when it
    * interrupts the thread. */
   static_assert([] {
@@ -358,6 +385,10 @@ private:
   }());
   static_assert(resident_gpr_hosts.size() <= 16U,
                 "the dirty masks are sixteen bits");
+  /* The scratch window starts past x3 and x4. */
+  static_assert(resident_gpr_hosts[0] == 3U && resident_gpr_hosts[1] == 4U &&
+                scratch_window_first + scratch_window_size ==
+                    resident_gpr_hosts.size());
   static constexpr std::size_t pinned_vector_slot_count = 2;
   static constexpr std::array<unsigned, 18> resident_vector_hosts{
       6U,  7U,  16U, 17U, 18U, 19U, 20U, 21U, 22U,
@@ -387,9 +418,12 @@ private:
   void flush_gprs(std::uint16_t mask);
   void flush_vectors(std::uint32_t mask);
 
+  const ::uml::cpu::HostCapabilities &host_{::uml::cpu::host_capabilities()};
   std::array<GprSlot, resident_gpr_hosts.size()> gpr_slots_{};
   std::array<VectorSlot, resident_vector_hosts.size()> vector_slots_{};
   std::size_t gpr_host_limit_{a64_gpr_hosts};
+  std::size_t gpr_host_first_{};
+  std::size_t window_saved_limit_{};
   std::uint16_t exit_gpr_mask_{};
   bool resident_across_links_{};
   unsigned link_pointer_{12U};

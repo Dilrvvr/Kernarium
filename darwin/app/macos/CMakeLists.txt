@@ -70,7 +70,7 @@ function(uml_stage_macos_gpu_frameworks)
 endfunction()
 
 # uml_add_macos_embedded_kernel_app(<target> <main source> <kernel artifact>
-#     [NETWORK_PROVIDER <target>] [TEST_ONLY] [EDGE_TEST])
+#     [NETWORK_PROVIDER <target>] [TEST_ONLY] [EDGE_TEST] [GNSS_TEST_SOURCE])
 #
 # NETWORK_PROVIDER names the user network the launcher links instead of the
 # product's. TEST_ONLY makes a launcher for the tests that is no product: it is
@@ -78,11 +78,16 @@ endfunction()
 # TEST_ONLY launcher only) compiles in the pipe that plays the application's
 # leaving the foreground to the synthetic camera's run
 # (edge_test/background_edge_control.hpp); no product launcher compiles it.
+# GNSS_TEST_SOURCE (a TEST_ONLY launcher only) adds the `--location` forms of
+# gnss/test_source.hpp, which no product launcher accepts.
 function(uml_add_macos_embedded_kernel_app
         TARGET_NAME MAIN_SOURCE ARTIFACT_TARGET)
-    cmake_parse_arguments(_uml_app "TEST_ONLY;EDGE_TEST" "NETWORK_PROVIDER" "" ${ARGN})
+    cmake_parse_arguments(_uml_app "TEST_ONLY;EDGE_TEST;GNSS_TEST_SOURCE" "NETWORK_PROVIDER" "" ${ARGN})
     if(_uml_app_EDGE_TEST AND NOT _uml_app_TEST_ONLY)
         message(FATAL_ERROR "${TARGET_NAME}: EDGE_TEST needs TEST_ONLY")
+    endif()
+    if(_uml_app_GNSS_TEST_SOURCE AND NOT _uml_app_TEST_ONLY)
+        message(FATAL_ERROR "${TARGET_NAME}: GNSS_TEST_SOURCE needs TEST_ONLY")
     endif()
     if(NOT TARGET "${ARTIFACT_TARGET}")
         message(FATAL_ERROR
@@ -167,6 +172,9 @@ function(uml_add_macos_embedded_kernel_app
         UML::GpuMetalShaderCache
         UML::GpuMesaShaderCache
         UML::VirtioInput)
+    if(_uml_app_GNSS_TEST_SOURCE)
+        target_link_libraries("${TARGET_NAME}" PRIVATE UML::GnssTestSource)
+    endif()
     if(_uml_app_NETWORK_PROVIDER)
         target_link_libraries("${TARGET_NAME}" PRIVATE
             "${_uml_app_NETWORK_PROVIDER}")
@@ -175,7 +183,8 @@ function(uml_add_macos_embedded_kernel_app
     endif()
     target_compile_definitions("${TARGET_NAME}" PRIVATE
         UML_APP_HAS_SLIRP=$<BOOL:${UML_BUILD_NETWORK_PROVIDER}>
-        UML_APP_EDGE_TEST=$<BOOL:${_uml_app_EDGE_TEST}>)
+        UML_APP_EDGE_TEST=$<BOOL:${_uml_app_EDGE_TEST}>
+        UML_APP_GNSS_TEST_SOURCE=$<BOOL:${_uml_app_GNSS_TEST_SOURCE}>)
     # The executable carries its property list in __TEXT,__info_plist, where
     # CoreFoundation reads the identifier of a process that is not an
     # application bundle.
@@ -273,6 +282,17 @@ if(UML_BUILD_CLI)
             NETWORK_PROVIDER uml_network_provider_test_variant TEST_ONLY)
         uml_link_linux_boot_files(uml-darwin-network-test)
     endif()
+    # The Linux launcher whose `--location` also takes `silent:LAT,LON...`
+    # (gnss/test_source.hpp), for the test that a host's one position stays
+    # reported. The product launchers refuse that form, and nothing installs
+    # or packages this one.
+    if(UML_BUILD_INTEGRATION_TESTS)
+        uml_add_macos_embedded_kernel_app(
+            uml-darwin-gnss-test linux_main.cpp
+            "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}"
+            TEST_ONLY GNSS_TEST_SOURCE)
+        uml_link_linux_boot_files(uml-darwin-gnss-test)
+    endif()
 endif()
 
 if(UML_BUILD_ANDROID17_CLI)
@@ -290,6 +310,19 @@ if(UML_BUILD_ANDROID17_CLI)
             uml-darwin-android17-edge-test android17_main.cpp
             "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}" TEST_ONLY EDGE_TEST)
         target_link_libraries(uml-darwin-android17-edge-test PRIVATE
+            UML::AndroidBoot)
+    endif()
+    # The Android launcher whose `--location` also takes
+    # `interrupted:LAT,LON,ALT,SPEED,COURSE` (gnss/test_source.hpp), for the guest
+    # row that an NMEA listener gets nothing of an epoch the host withdrew its
+    # position from half way. The product launcher above refuses that form, and
+    # nothing installs or packages this one. It is built for the integration
+    # tests and wherever a release is named for the row.
+    if(UML_BUILD_INTEGRATION_TESTS OR UML_ANDROID_GNSS_RELEASE)
+        uml_add_macos_embedded_kernel_app(
+            uml-darwin-android17-gnss-test android17_main.cpp
+            "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}" TEST_ONLY GNSS_TEST_SOURCE)
+        target_link_libraries(uml-darwin-android17-gnss-test PRIVATE
             UML::AndroidBoot)
     endif()
 endif()

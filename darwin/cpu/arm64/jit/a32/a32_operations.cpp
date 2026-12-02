@@ -115,7 +115,12 @@ bool extension_lowered(aarch32::Form form) noexcept {
 }
 
 aarch32::Profile decode_profile() noexcept {
-  return a32_decode_profile(::uml::cpu::host_capabilities());
+  return decode_profile(::uml::cpu::host_capabilities());
+}
+
+aarch32::Profile
+decode_profile(const ::uml::cpu::HostCapabilities &host) noexcept {
+  return a32_decode_profile(host);
 }
 
 bool is_library_form(aarch32::Form form) noexcept {

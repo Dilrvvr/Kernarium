@@ -724,7 +724,7 @@ void jit_local_monitor_survives_stores() {
              store.size_code, store.operation, 1, 31, 13));
   backing.put32(8, system_call);
   engine::JitMapping mapping{generation, base, backing, 2};
-  uml::cpu::arm64::JitExecutor executor;
+  uml::cpu::arm64::JitExecutor executor{::uml::emulator::tests::legacy_jit_backend()};
   uml::memory::StaticGuestMemory guest_memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -762,7 +762,7 @@ void remapped_page_uses_new_backing() {
   original.put(page_size, old_values);
   replacement.put(0, new_values);
   engine::JitMapping mapping{generation, base, original, 2};
-  uml::cpu::arm64::JitExecutor executor;
+  uml::cpu::arm64::JitExecutor executor{::uml::emulator::tests::legacy_jit_backend()};
   uml::memory::StaticGuestMemory guest_memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -846,8 +846,8 @@ void tracked_store_reservation_case(
   backing.put(page_size + nonoverlap_offset, zeros);
   engine::JitMapping mapping{generation, base, backing, 2};
 
-  uml::cpu::arm64::JitExecutor first;
-  uml::cpu::arm64::JitExecutor second;
+  uml::cpu::arm64::JitExecutor first{::uml::emulator::tests::legacy_jit_backend()};
+  uml::cpu::arm64::JitExecutor second{::uml::emulator::tests::legacy_jit_backend()};
   uml::memory::StaticGuestMemory shared_memory;
   arm64::CpuState first_cpu{};
   arm64::CpuState second_cpu{};

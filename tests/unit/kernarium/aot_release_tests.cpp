@@ -99,6 +99,18 @@ void aLaunchThatStatesNothingGivesTheEmulatorTheRelease()
     require(release.reads == 1);
 }
 
+void aStagedProofGivesTheEmulatorBothDigestsOfItsManifest()
+{
+    /* The identity of a staged proof carries the digest of the manifest it
+     * was staged from beside its own, and the argument states both. */
+    FakeRelease staged = matchingRelease();
+    staged.identity->asBuiltManifestSha256 = std::string(64, 'b');
+    require(releaseArgument(false, staged) ==
+            statedMatchingRelease + "," + std::string(64, 'b'));
+    staged.identity->asBuiltManifestSha256 = "not a digest";
+    require(releaseArgument(false, staged).empty());
+}
+
 void aLaunchThatStatesTheWordGivesTheEmulatorNoRelease()
 {
     /* Whatever the release is, a set word leaves it out, and does not read it. */
@@ -145,6 +157,8 @@ int main()
          theWordIsFollowedByTheRootWordAndTheApiIsTheOneThatAddedIt},
         {"a-launch-that-states-nothing-gives-the-emulator-the-release",
          aLaunchThatStatesNothingGivesTheEmulatorTheRelease},
+        {"a-staged-proof-gives-the-emulator-both-digests-of-its-manifest",
+         aStagedProofGivesTheEmulatorBothDigestsOfItsManifest},
         {"a-launch-that-states-the-word-gives-the-emulator-no-release",
          aLaunchThatStatesTheWordGivesTheEmulatorNoRelease},
         {"an-older-request-still-gives-the-emulator-the-release",

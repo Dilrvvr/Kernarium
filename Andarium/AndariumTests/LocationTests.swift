@@ -26,16 +26,24 @@ final class FakeLocationAccess: LocationAccessSource {
     }
 }
 
-/// The position source and the guest's receiver as a test plays them.
+/// The position source and the guest's receiver as a test plays them: the
+/// stream of the reading it was last started for is where a test delivers.
 @MainActor
 final class RecordingReceiver: LocationUpdates, LocationSink {
     private(set) var reading = false
+    private(set) var stream: LocationStream?
     private(set) var reports: [LocationFix] = []
     private(set) var clears = 0
-    func start() { reading = true }
+    func start(_ stream: LocationStream) {
+        self.stream = stream
+        reading = true
+    }
     func stop() { reading = false }
+    func discard() { reading = false }
     func report(_ fix: LocationFix) { reports.append(fix) }
     func clear() { clears += 1 }
+    /// A position its manager delivers.
+    func deliver(_ fix: LocationFix) { stream?.deliver(fix) }
 }
 
 /// Location asks iOS when it is turned on, shows itself off and unusable when
@@ -96,9 +104,11 @@ struct LocationFlowTests {
             model: model, driver: driver, system: fake, receiver: receiver, session: session, appliedCount: counter)
     }
 
+    /// A position measured now, as the system clock says: the session trusts
+    /// only what was measured after the reading began.
     private func fix(approximate: Bool = false) -> LocationFix {
         LocationFix(
-            utcNanoseconds: 1_800_000_000_000_000_000, latitude: 37.3349, longitude: -122.009,
+            utcNanoseconds: Int64(clock_gettime_nsec_np(CLOCK_REALTIME)), latitude: 37.3349, longitude: -122.009,
             approximate: approximate, horizontalAccuracy: approximate ? 5000 : 8)
     }
 
@@ -200,7 +210,7 @@ struct LocationFlowTests {
         let s = setup(.precise, chosen: true)
         s.model.location?.refresh()
         s.session.receiverPower(true)
-        s.session.deliver(fix())
+        s.receiver.deliver(fix())
         #expect(s.receiver.reports.count == 1 && s.session.isLocating)
         let clears = s.receiver.clears
 
@@ -228,10 +238,13 @@ struct LocationFlowTests {
         #expect(s.model.locationShownOn)
         s.session.receiverPower(true)
         #expect(s.session.isLocating)
-        s.session.deliver(fix(approximate: false))
+        // A precise position under reduced access is dropped, however it is
+        // tagged: iOS gives no approximate position that fine.
+        s.receiver.deliver(fix(approximate: false))
         #expect(s.receiver.reports.isEmpty)
-        s.session.deliver(fix(approximate: true))
-        #expect(s.receiver.reports == [fix(approximate: true)])
+        let area = fix(approximate: true)
+        s.receiver.deliver(area)
+        #expect(s.receiver.reports == [area])
         #expect(LocationWords.detail(for: .approximate, shownOn: true) == LocationWords.approximate)
         #expect(LocationWords.detail(for: .approximate, shownOn: false) == nil)
     }
@@ -240,16 +253,20 @@ struct LocationFlowTests {
         let s = setup(.precise, chosen: true)
         s.model.location?.refresh()
         s.session.receiverPower(true)
-        s.session.deliver(fix())
+        s.receiver.deliver(fix())
+        let before = s.receiver.stream
         let clears = s.receiver.clears
         s.system.answer(.approximate)
         #expect(s.model.locationShownOn)
         #expect(s.receiver.clears == clears + 1)
-        // A position still on its way from before the change is the old class.
-        s.session.deliver(fix(approximate: false))
+        // A position still on its way from before the change belongs to the
+        // old reading, whatever it is tagged now.
+        before?.deliver(fix(approximate: true))
         #expect(s.receiver.reports.count == 1)
-        s.session.deliver(fix(approximate: true))
+        #expect(s.receiver.stream !== before)
+        s.receiver.deliver(fix(approximate: true))
         #expect(s.receiver.reports.count == 2)
+        #expect(s.receiver.reports.last?.approximate == true)
     }
 
     @Test func accessThatWasOnlyForOnceHasEndedByTheNextLaunch() {
@@ -280,7 +297,7 @@ struct LocationFlowTests {
         s.model.setLocation(true)
         s.session.receiverPower(true)
         #expect(s.session.isLocating)
-        s.session.deliver(fix())
+        s.receiver.deliver(fix())
         #expect(s.receiver.reading)
 
         let clears = s.receiver.clears
@@ -356,13 +373,14 @@ struct LocationAccessMappingTests {
         #expect(LocationAuthorization(status: status, accuracy: accuracy, servicesEnabled: services) == expected)
     }
 
-    @Test func aPositionFromCoreLocationBecomesAFixTaggedWithTheAccuracyAtDelivery() throws {
+    @Test func aPositionFromCoreLocationBecomesAnUntaggedFix() throws {
         let when = Date(timeIntervalSince1970: 1_800_000_000.5)
         let location = CLLocation(
             coordinate: CLLocationCoordinate2D(latitude: 37.3349, longitude: -122.009), altitude: 20,
             horizontalAccuracy: 6, verticalAccuracy: 4, course: 90, courseAccuracy: 12, speed: 1.5,
             speedAccuracy: 0.2, timestamp: when)
-        let precise = try #require(HostLocation.fix(from: location, approximate: false))
+        let precise = try #require(HostLocation.fix(from: location))
+        // The class is the session's to give: the reading's grant.
         #expect(!precise.approximate)
         #expect(precise.latitude == 37.3349 && precise.longitude == -122.009)
         #expect(precise.utcNanoseconds == 1_800_000_000_500_000_000)
@@ -370,22 +388,32 @@ struct LocationAccessMappingTests {
         #expect(precise.horizontalAccuracy == 6 && precise.verticalAccuracy == 4)
         #expect(precise.speed == 1.5 && precise.speedAccuracy == 0.2)
         #expect(precise.course == 90 && precise.courseAccuracy == 12)
-        #expect(try #require(HostLocation.fix(from: location, approximate: true)).approximate)
     }
 
     @Test func anInvalidPositionIsDroppedAndInvalidFieldsAreLeftOut() throws {
         let invalid = CLLocation(
             coordinate: CLLocationCoordinate2D(latitude: 1, longitude: 2), altitude: 0, horizontalAccuracy: -1,
             verticalAccuracy: -1, timestamp: Date())
-        #expect(HostLocation.fix(from: invalid, approximate: false) == nil)
+        #expect(HostLocation.fix(from: invalid) == nil)
         // A region's centre: the area is the accuracy, and nothing else is known.
         let area = CLLocation(
             coordinate: CLLocationCoordinate2D(latitude: 1, longitude: 2), altitude: 0, horizontalAccuracy: 5000,
             verticalAccuracy: -1, timestamp: Date())
-        let fix = try #require(HostLocation.fix(from: area, approximate: true))
+        let fix = try #require(HostLocation.fix(from: area))
         #expect(fix.altitude == nil && fix.verticalAccuracy == nil)
         #expect(fix.speed == nil && fix.course == nil)
         #expect(fix.horizontalAccuracy == 5000)
+    }
+
+    @Test func anErrorOfTheManagerBecomesTheSessionsFailure() {
+        #expect(HostLocation.failure(from: CLError(.denied)) == .denied)
+        #expect(HostLocation.failure(from: CLError(.locationUnknown)) == .unavailable)
+        #expect(HostLocation.failure(from: CLError(.network)) == .unavailable)
+        // An error about something the session does not ask for is none.
+        #expect(HostLocation.failure(from: CLError(.headingFailure)) == nil)
+        #expect(HostLocation.failure(from: CLError(.regionMonitoringDenied)) == nil)
+        struct Other: Error {}
+        #expect(HostLocation.failure(from: Other()) == nil)
     }
 
     @Test func theRuntimesFixCarriesAFlagForEachValidField() {
@@ -423,5 +451,139 @@ struct LocationAccessMappingTests {
         sink.report(LocationFix(utcNanoseconds: 1, latitude: 1, longitude: 2, approximate: false))
         sink.clear()
         #expect(kernarium_runtime_loader_report_location(nil) <= 0)
+    }
+}
+
+/// A location manager as a test scripts it: it counts what it is asked to do
+/// and delivers what the test says, through its delegate as Core Location
+/// does.
+final class ScriptedManager: CLLocationManager {
+    nonisolated(unsafe) private(set) var starts = 0
+    nonisolated(unsafe) private(set) var stops = 0
+    /// What the system's cache holds, and the accuracy it says it gives.
+    nonisolated(unsafe) var cached: CLLocation?
+    nonisolated(unsafe) var accuracy = CLAccuracyAuthorization.fullAccuracy
+
+    override func startUpdatingLocation() { starts += 1 }
+    override func stopUpdatingLocation() { stops += 1 }
+    override var location: CLLocation? { cached }
+    override var accuracyAuthorization: CLAccuracyAuthorization { accuracy }
+
+    /// Core Location delivering positions to the delegate it has.
+    func deliver(_ locations: [CLLocation]) { delegate?.locationManager?(self, didUpdateLocations: locations) }
+    func fail(_ error: Error) { delegate?.locationManager?(self, didFailWithError: error) }
+}
+
+/// The real `HostLocation` with scripted managers: one manager for each
+/// reading of the session, and what an earlier one delivers goes nowhere.
+@MainActor
+struct HostLocationReadingTests {
+    /// The managers the host made, in order.
+    @MainActor private final class Made { var managers: [ScriptedManager] = [] }
+
+    private struct Rig {
+        let made = Made()
+        let receiver = RecordingReceiver()
+        let host: HostLocation
+        let session: LocationSession
+        var managers: [ScriptedManager] { made.managers }
+
+        init() {
+            let made = made
+            host = HostLocation(makeManager: {
+                let manager = ScriptedManager()
+                made.managers.append(manager)
+                return manager
+            })
+            session = LocationSession(updates: host, sink: receiver)
+        }
+    }
+
+    private func location(accuracy: Double = 8, ago: Double = 0.2) -> CLLocation {
+        CLLocation(
+            coordinate: CLLocationCoordinate2D(latitude: 37.3349, longitude: -122.009), altitude: 0,
+            horizontalAccuracy: accuracy, verticalAccuracy: -1, timestamp: Date(timeIntervalSinceNow: -ago))
+    }
+
+    private func started(_ access: LocationAuthorization = .precise) -> Rig {
+        let rig = Rig()
+        rig.session.update(enabled: true, authorization: access, foreground: true, running: true)
+        rig.session.receiverPower(true)
+        return rig
+    }
+
+    @Test func eachReadingGetsAManagerOfItsOwnAndAChangeDiscardsTheLast() {
+        let rig = started()
+        #expect(rig.managers.count == 1 && rig.managers[0].starts == 1)
+        // A pause is not a change: the same manager goes on.
+        rig.session.update(enabled: true, authorization: .precise, foreground: false, running: true)
+        rig.session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        #expect(rig.managers.count == 1 && rig.managers[0].starts == 2 && rig.managers[0].stops == 1)
+        // A change drops the manager and its delegate, and the next reading makes another.
+        rig.session.update(enabled: false, authorization: .precise, foreground: true, running: true)
+        #expect(rig.managers[0].stops == 2 && rig.managers[0].delegate == nil)
+        rig.session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        #expect(rig.managers.count == 2 && rig.managers[1].starts == 1 && rig.managers[1].delegate != nil)
+    }
+
+    @Test func aPositionReachesTheReceiverOnlyThroughItsReadingsManager() {
+        let rig = started()
+        let manager = rig.managers[0]
+        manager.deliver([location(accuracy: 20)])
+        #expect(rig.receiver.reports.count == 1)
+        #expect(rig.receiver.reports[0].approximate == false)
+    }
+
+    @Test func aCallbackOfAnEarlierReadingGoesNowhereWhateverTheNewGrantIs() {
+        // R2: the same 6 m position, queued with the old manager, is not
+        // forwarded as a reduced one after Precise Location was turned off.
+        let rig = started(.precise)
+        let old = rig.managers[0]
+        let queuedDelegate = old.delegate
+        let queued = location(accuracy: 1200)
+        old.deliver([queued])
+        #expect(rig.receiver.reports.count == 1)
+
+        rig.session.update(enabled: true, authorization: .approximate, foreground: true, running: true)
+        let new = rig.managers[1]
+        new.accuracy = .reducedAccuracy
+        // The old manager's delegate is gone; one a callback still holds is
+        // ended and its stream is no longer the session's.
+        queuedDelegate?.locationManager?(old, didUpdateLocations: [queued])
+        #expect(rig.receiver.reports.count == 1)
+        // The new reading's own position, coarse enough, is the guest's, tagged by the grant.
+        new.deliver([location(accuracy: 5000, ago: 0)])
+        #expect(rig.receiver.reports.count == 2 && rig.receiver.reports[1].approximate)
+        // A precise coordinate is not an approximate one, whatever the manager says.
+        new.deliver([location(accuracy: 6, ago: 0)])
+        #expect(rig.receiver.reports.count == 2)
+    }
+
+    @Test func theSystemsCacheIsNotSeededWhenAReadingStartsReducedAtLaunch() {
+        // M1: a precise coordinate the system held from before the person
+        // reduced the access is never offered, seeded or delivered.
+        let rig = Rig()
+        rig.session.update(enabled: true, authorization: .approximate, foreground: true, running: true)
+        rig.session.receiverPower(true)
+        let manager = rig.managers[0]
+        manager.cached = location(accuracy: 1200, ago: 3600)
+        #expect(rig.receiver.reports.isEmpty)
+        manager.deliver([location(accuracy: 1200, ago: 3600)])
+        #expect(rig.receiver.reports.isEmpty)
+        // A reading its own manager makes is the guest's.
+        manager.deliver([location(accuracy: 5000, ago: 0)])
+        #expect(rig.receiver.reports.count == 1 && rig.receiver.reports[0].approximate)
+    }
+
+    @Test func theManagersErrorsReachTheSessionAsFailures() {
+        let rig = started()
+        let manager = rig.managers[0]
+        manager.fail(CLError(.locationUnknown))
+        #expect(rig.session.failure == .unavailable)
+        manager.fail(CLError(.headingFailure))
+        #expect(rig.session.failure == .unavailable)
+        manager.fail(CLError(.denied))
+        #expect(rig.session.failure == .denied && !rig.session.isLocating)
+        #expect(rig.managers[0].delegate == nil)
     }
 }

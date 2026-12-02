@@ -361,6 +361,20 @@ std::uint32_t ContextMemoryLedger::processOf(
         : 0;
 }
 
+std::optional<ProcessIdentity> ContextMemoryLedger::processIdentityOf(
+    std::uint32_t contextId) const noexcept
+{
+    std::lock_guard lock(mutex_);
+    const auto found = contexts_.find(contextId);
+    if (found == contexts_.end() || !found->second.owner)
+        return std::nullopt;
+    ProcessIdentity identity {.pid = found->second.owner->pid};
+    const auto& comm = found->second.owner->comm;
+    const auto length = std::min(comm.size(), identity.command.size() - 1U);
+    std::copy_n(comm.data(), length, identity.command.data());
+    return identity;
+}
+
 bool ContextMemoryLedger::hasProcess(std::uint32_t pid) const noexcept
 {
     std::lock_guard lock(mutex_);

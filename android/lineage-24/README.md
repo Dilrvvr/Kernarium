@@ -76,7 +76,10 @@ UML implementation. `Build.SOC_MANUFACTURER` and `SOC_MODEL` are `Kernarium` and
   recovery and the ramdisks stay 64-bit, and WebView renderers too (route
   `p0007`). The kernel runs 4 KiB pages only, because Android's 32-bit libraries
   are 4 KiB aligned. ABI support does not lower the minimum installable target
-  SDK; test an older APK with `adb install --bypass-low-target-sdk-block`.
+  SDK; test an older APK with `adb install --bypass-low-target-sdk-block`. Route
+  `p0036` (bionic) allows the old 32-bit `getdents` system call (ARM 141) for
+  application processes, the one line of the app seccomp allowlist that Android
+  17 dropped; nothing else of the policy changes.
 - **Applications.** Settings, Trebuchet, Files, Package Installer, the LineageOS
   WebView, LatinIME, ThemePicker, Messaging for the host's
   [text messages](#text-messages), TalkBack and eSpeak NG
@@ -99,15 +102,18 @@ UML implementation. `Build.SOC_MANUFACTURER` and `SOC_MODEL` are `Kernarium` and
   meta-data, present that certificate, and nothing else does. It has no
   setting, permission or API.
 - **Settings.** Settings is the stock application apart from route `p0009`,
-  which removes the pages for hardware the product lacks (the Connected devices
-  entry, the Bluetooth developer option, the media output switcher, and the
-  hearing, Bluetooth pairing, telephony, biometric and USB pages) and hides the
-  Wi-Fi hotspot, wireless display and System update pages.
+  which removes the pages for hardware the product lacks (the Bluetooth
+  developer option, the media output switcher, and the hearing, Bluetooth
+  pairing, telephony, biometric and USB pages; the Connected devices and
+  Bluetooth pages exist only on a device with Bluetooth LE,
+  [Bluetooth](#bluetooth)) and hides the Wi-Fi hotspot, wireless display and
+  System update pages.
 - **Hardware not advertised.** Telephony (apart from receiving text
   messages), NFC, UWB, Thread,
-  biometric, secure element, USB, Bluetooth and Trusty; the vibrator only on a
-  device with haptics ([Haptics](#haptics)) and the cameras only as the host
-  has them ([Camera](#camera)). The host's position is declared on
+  biometric, secure element, USB and Trusty; Bluetooth only as the host offers
+  it ([Bluetooth](#bluetooth)); the vibrator only on a device with haptics
+  ([Haptics](#haptics)) and the cameras only as the host has them
+  ([Camera](#camera)). The host's position is declared on
   every device ([Location](#location)). SecureElement is kept but not
   persistent (route `p0024`): nothing starts it at boot, and the first
   `SEService` client that binds it starts it.
@@ -279,8 +285,10 @@ used. A fix never sets the clock or the time zone.
 A fix the host marked approximate (iOS's reduced accuracy) is reported as a GNSS
 fix at least 2000 m uncertain with no altitude, speed or bearing, whatever the
 stream carries, and the NMEA sentences an application can listen to are
-rewritten to the same. An application that holds only the coarse permission
-gets Android's own coarse location of the fix.
+rewritten to the same. A listener gets nothing of an epoch the host ended with
+a no-fix sentence after its position sentences had been taken (the host
+withdrew the position half way): none of it was vetted. An application that
+holds only the coarse permission gets Android's own coarse location of the fix.
 
 A session holds a system-suspend wakelock from `start()` to `stop()`. A guest
 that suspends itself with its display off is woken once an epoch while the
@@ -345,6 +353,156 @@ it to 60 Hz or 30 Hz at the thermal points above. Nothing in the image reads the
 property; the mode carries the rate. A 60 Hz host passes neither and behaves as
 before.
 
+### Display edges
+
+The host tells Android the shape of its screen, so that the system bars, the
+gesture areas and the applications keep clear of a camera island, a notch, the
+rounded corners and a bottom home bar that the host's display shows. The
+host writes a request into the global setting `kernarium_display_edges` and
+reads the answer from the property `sys.kernarium.edges.state`
+(`EdgesRequest` has the line, and `tests/unit/andarium/fixtures/edges-golden.txt`
+the vectors that the helper and the host both pass). An image that carries the
+helper sets `ro.kernarium.display_edges=1`, which the release manifest records
+as `display_edges`; an image without it ignores the setting.
+
+`KernariumEdges` (`overlay/edges/`) is a privileged system_ext application with
+a platform signature and a uid of its own, in the SELinux domain
+`kernarium_edges`. It has no exported component: a job that a change of the
+setting triggers takes the request, and a boot receiver arms the job first,
+restores from a request that a crash left half done, answers once per boot
+(`applied` only for a shape that the display shows) and reads the key once. The
+whole read for that answer, the first read of the display's mode and the
+registration of its listener included, ends within a second and the call in
+flight at its end, so that the host's first `pending` stays inside its 3 s. The
+display is read as geometry from one copy of the display manager's information
+and the corner padding from the helper's own resources, between two such copies:
+a reading in which the copies differ spans a change and is read again. A running
+job hands the watch to the other of two job ids before it reads the key. It holds
+two permissions (`CHANGE_OVERLAY_PACKAGES`, `RECEIVE_BOOT_COMPLETED`), not the
+system uid and not `WRITE_SECURE_SETTINGS`, and no socket. Battery saver does not
+defer its jobs: a sysconfig file of the system_ext partition exempts the package
+(`allow-in-power-save`), and `verify-target-files.py` requires it. Only its domain and
+init set the answer property. The host's adb shell cannot do this work: the
+overlay manager refuses it a fabricated overlay by uid.
+
+A request is parsed and range-checked for the display it arrives on before
+anything reaches the framework (the status bar keeps half of the display's
+short side between the corner paddings, as the display turns): the cutout
+string that the framework's path parser reads is built from validated
+integers by one template, and no text of the host's goes into it. The shape goes into one of two fabricated overlays of
+the `android` package (`edges_a`, `edges_b`), five resources in all: the
+two cutout strings (centre-relative pixels, empty for corners only) and the
+three rounded-corner dimensions. The helper records a trial, enables the new
+overlay and disables the old in one transaction, and then reads the display
+(the cutout's bounds and safe insets, the corners, the padding) at its actual
+mode and rotation until it contains the shape asked for. A shape that does not
+verify is rolled back in one transaction (a rollback onto a flat body is recorded
+only when the display shows the flat shape), and a body that fails on the display or
+whose trial a crash interrupted is quarantined, so one that fails twice is refused
+until the image changes; a verification that cannot tell, because the display
+changed its mode while it ran, is answered `refused:range` and quarantines
+nothing. A check request only verifies, and nothing but a recorded trial is ever
+repaired in the overlay manager. The helper's state is one file in device-protected
+storage, replaced atomically, and a result is answered only after the write that
+records it succeeded: when the write fails the host sees no final answer and keeps
+the safe area. Work that the ledger holds back, a rollback or an off, is
+completed when the window allows, and a timer job wakes the helper for it. A run
+asks the job scheduler for a timer job before it takes anything (`RECOVERY_MILLIS`, 8 s
+later) and takes it back when it ends, so a process that dies in a run is not left to
+the scheduler's restart of the request job, which does not always come: the timer starts
+the next process, which settles the trial that the death left (its body is quarantined)
+and answers the request the key holds, within 20 s of the death when the death was in
+the trial. At most one overlay change runs in 5 s and 12 in 10 minutes, rollbacks included
+(a trial keeps room for its rollback, so 11 changes verify in a window), and only
+the system user's process acts: the host checks that no other user runs before
+it grows its screen.
+
+Three limits hold. A force stop of the helper (Settings, Apps) cancels its jobs,
+and no request is answered until the next Android boot. A timed wake can run
+late by a share of its delay. The path of a refused or failed overlay commit is
+exercised by the JVM tests and not on a user build.
+
+The bound of 12 in 10 minutes holds per boot, counts the helper's own changes,
+and is best effort across a kill of the helper that follows a failed write and
+when another privileged client changes the overlays between the helper's read
+and its transaction. The helper keeps the last answered request id and answers
+it again with the same line; an older id sent again after a newer one was
+answered is taken as a new request, which the host never does (each request has
+a fresh random id). On any doubt about what is in force (a state that cannot be
+read, a phase it does not know) the helper turns the shape off, and a shape that
+was not verified is rolled back or left off; the host then keeps the safe area,
+and an unverified shape is never left enabled.
+
+The framework reads a cutout string that its path parser rejects as no cutout
+and logs it a few times (a topic of route `p0007`, `CutoutSpecification`; any
+other failure still propagates), instead of stopping the system server: a bad
+overlay that persists cannot leave the guest unable to boot.
+
+The overlay writer syncs the two files of a fabricated overlay, and the
+directory that names them, before the overlay manager records the overlay as
+enabled (a topic of route `p0007`, `Idmap2Service`), so a shape survives a hard
+stop of the virtual machine a moment after it is applied. The boot answer is the
+safety net: `applied` only for a shape that the display shows, `lost` for any
+other, and the next request restores a lost shape.
+
+#### The shape at boot
+
+The host states the shape at every start but recovery's, as the kernel
+argument `androidboot.kernarium.edges=<value>` (init makes it
+`ro.boot.kernarium.edges`), so that the system comes up in its final area and
+nothing reflows after the launcher's first frame. The value is the request body
+in a form the command line carries, `1/<W>x<H>/<top>/<bottom>/<rt>/<rb>/<pad>`
+(at most 80 bytes; its grammar and refusals are the `boot` rows of the golden
+file). An image whose overlay manager takes it sets
+`ro.kernarium.display_edges_boot=1`, which the release manifest records as the
+boot option `edges`; the host passes the value only to such a release.
+
+The overlay manager (a topic of route `p0007`, `OverlayManagerService`) takes it
+while it initialises the system user, before the first hand-over of that user's
+overlays to the package manager, with the library `kernarium-edges-shape` that
+the helper links as well. A value that states the default display's own size and
+a shape the display allows becomes `edges_a` (the five resources the helper
+writes) with `edges_b` off; any other state turns both slots off, so a shape
+that an earlier boot left does not stay. `sys.kernarium.edges.boot` says which:
+`applied:<digest>`, `none` (no value, or an empty one, which a command-line file
+that names the word without `=` gives), or `invalid:<size|syntax|range|loop|error>`.
+A shape that crashes system_server is applied once: its digest is written to
+`/data/system/kernarium_edges_boot` before the shape is enabled and removed when
+boot completes, and the restarted system_server that finds its own digest there
+applies nothing (`invalid:loop`); the write counts only when the digest is synced,
+read back and its directory synced, and a guard that cannot be confirmed applies
+nothing (`invalid:error`). A start that is stopped before boot completes
+does the same to the next start with that value, which then gets the shape from
+the host's first request after boot, as before. The overlay manager does not
+refresh the display itself: the shape reaches it when the system user starts,
+ahead of the launcher.
+
+The helper takes over what the overlay manager did at the first settling of a
+boot, with no overlay change and nothing counted in its budget: a start with the
+shape records `edges_a` in force with that body, so the host's first request only
+verifies it (whatever the quarantine says of earlier trials of that body), and any
+other start records off. Nothing is settled or served until that write has reached
+storage (the repair of a record that cannot be read included), and the wake asks
+again until it has; the boot's answer follows it. The same write gives up the request
+that an earlier boot took and did not answer, which the key still holds, so that a
+stop in the middle of an exchange does not undo the next start's layout. A request is
+on record before anything is said or done for it, `pending` included, and one whose
+record cannot be written is left to the wake. A record that a helper of the release
+before left cut short names no request but a trial's: the boot broadcast's look at the
+key gives up the off or the clean-up that it was for. A request for another shape is then
+an ordinary apply, a trial in `edges_b` with `edges_a` disabled in the same
+transaction and a rollback to `edges_a`, and nothing brings the boot's value back
+within the boot. A trial that a stop cut short is quarantined as before, unless it
+is the boot's own shape. The state file adds the key `adopted.boot`, which the
+helper of the release before ignores, and the keys `inprogress.id` and
+`inprogress.boot`. A cutout that goes while the launcher's taskbar is up leaves no
+padding behind and the taskbar's insets are calculated again, and made known to
+the window manager (a topic of route `p0010`, `TaskbarActivityContext`).
+
+`tests/tooling/android/test_edges_helper.py` holds the package contract and runs
+the helper's logic on a JVM (`android17-edges-helper`); the guest test is
+`tests/integration/android/run_android_edges.py`.
+
 ### Game controllers
 
 The host application's game controllers are HID devices of the guest.
@@ -372,6 +530,65 @@ format, which the golden frames in `tests/unit/andarium/fixtures` pin.
 `tests/integration/android/run_android_gamepad.py` (`android-gamepad`) plays the
 host against a booted release; its probe app is
 [`tests/integration/android/gamepad`](../../tests/integration/android/gamepad/README.md).
+
+### Bluetooth
+
+A guest has Bluetooth only when the host application shares a Bluetooth LE
+controller: the launch passes `androidboot.kernarium.bluetooth=1`
+(`ro.boot.kernarium.bluetooth` in the guest; every reader tests for the literal
+`1`). Without it the same image starts no Bluetooth: no feature is declared, the
+system server starts no Bluetooth service, no HAL runs and Settings shows no
+Bluetooth page. With it the guest has Bluetooth LE as a central, and nothing
+else; the controller refuses pairing and carries no classic Bluetooth, audio,
+SCO or ISO data.
+
+The stack is the stock `com.android.bt` APEX over `overlay/bluetooth/`, the
+vendor AIDL HAL `android.hardware.bluetooth.IBluetoothHci/default`. The vendor
+manifest declares it on every boot, because an AIDL service that is not
+declared cannot register; init starts it only with the property. The HAL
+listens on vsock port 5561, accepts only host CID 2 and holds one stream: the
+host application is the controller, and the HAL carries the stack's HCI
+commands and ACL data to it and its events and ACL data back, in order, with no
+queue. A write that has not gone whole in a second, a bad or late hello and a
+frame outside the wire end the stream, and the HAL exits when the stream ends
+while a stack is open, which init restarts. It exits too, unregistered, when its
+link cannot be made or its link thread cannot go on. A second host connection
+is turned away while the first is live. Sixteen seconds without the host's
+READY, counted from the stack's `initialize`, are a hardware initialization
+error and end the stream as well, so that a late READY is never taken for the
+answer to the next OPEN; the stack's own wait is 24 seconds from six vCPUs and
+40 below, and the host's stream is back within nine seconds of a loss.
+`overlay/bluetooth/bluetooth_wire.hpp` and
+`Andarium/AndariumCore/Sources/AndariumCore/Bluetooth/BluetoothWire.swift` own
+the wire format, which the golden frames in `tests/unit/andarium/fixtures` pin,
+and `overlay/bluetooth/hal_core.hpp` is the state machine between the two ends.
+
+`android.hardware.bluetooth` and `android.hardware.bluetooth_le` are declared in
+the vendor's `permissions/kernarium_bluetooth/` directory, which the
+`SystemConfig` topic of route `p0007` reads only with the property; no other
+file declares either, and the inherited `bluetooth_excluded_hardware.xml` is
+not installed. The platform init script `kernarium_bluetooth.rc` sets the
+stack's profile properties on the same property, in `early-init`: only GATT is
+enabled. Route `p0009` disables the Connected devices and Bluetooth pages and
+their two shortcut aliases in Settings' manifest, and the component override
+`kernarium_bluetooth_settings.xml` of the same directory enables them while the
+packages are scanned, for a boot with the property alone. The override is the
+mechanism that makes Settings follow the boot: no boot writes a component
+state, so none outlives a boot and the first query of each boot sees that
+boot's pages. A state that an earlier image stored (an enabled page, or the
+shortcut left disabled) would win over the override, so Settings'
+`BluetoothComponentReset` returns the seven components to the default state on
+`PRE_BOOT_COMPLETED`, which the platform sends each user once, before
+`BOOT_COMPLETED`, when the build fingerprint changes; a user's own choice made
+after the update survives ordinary boots. On the first start after an image
+update, until the reset has run, the stored state of an earlier image can still
+apply. The reset runs at every image change, so a state set by hand on one of
+the seven components (possible only with developer tools) is returned to the
+default at the next update. The pairing, device picker, hearing, audio sharing
+and media output pages, the Bluetooth developer page and the "Pair new device"
+rows stay unavailable. A release names `bluetooth` in its
+`android.boot_options` only when its image carries the HAL, and
+`verify-target-files.py` checks all of the above.
 
 ### Camera
 
@@ -682,13 +899,25 @@ transport. The primary output has a 5 ms HAL buffer, so AudioFlinger gives it a
 fast mixer, and its writer runs at `SCHED_FIFO` priority 3 and writes straight
 into an ALSA ring of four such periods (route `p0005` and the
 `ro.hardware.audio.tinyalsa.*` vendor properties); the boot command line lowers
-the Virtio sound driver's minimum period to 5 ms for it. The output reports its
-position from its ALSA device, less the frames in the ring and the latency the
-host reports for its output (route `p0005`). The input's ALSA read alone
-paces its I/O thread, and the frames its client takes keep to real time: a read
-waits for its frames until a short slack after the last of them is due and makes
-the missing ones up then, so that a stall of the device leaves the audio of a
-recording as long as its timestamps span. The count may lead the clock by that
+the Virtio sound driver's minimum period to 5 ms for it. A second output,
+`deep_buffer`, serves the tracks that ask for a deep buffer (an AAudio stream
+or an AudioTrack in power-saving mode) through a 2048-frame HAL buffer (the
+40 ms nominal latency, rounded up to a power of two) and an ALSA ring of four
+such periods, about 170 ms, on whichever of the Virtio sound device's two
+playback substreams is free (they are taken in open order, so either output may
+hold the first); FAST and flagless tracks and voice communication stay on the
+primary output (`audio.deep_buffer.media` is unset), and the command line raises
+the driver's buffer limit to 320 ms (route `p0005`). Each output reports
+its position from its ALSA device, less the frames in the ring and the latency
+the host reports for its output (route `p0005`). An output counts the frames
+its ALSA write took: a write that fails, as the ring does while the host holds
+the sound, reports no frame, so an output without a fast mixer is offered the
+buffer again (the primary output's fast mixer drops it, as before) and the
+position never runs ahead of the device (route `p0005`). The input's ALSA read
+alone paces its I/O thread, and the frames its client takes keep to real time: a
+read waits for its frames until a short slack after the last of them is due and
+makes the missing ones up then, so that a stall of the device leaves the audio
+of a recording as long as its timestamps span. The count may lead the clock by that
 slack at most and the frames beyond are dropped; with the host's capture credit
 capped a stall causes none, they are stale backlog or come from a device faster
 than the clock. A long interruption of the whole process is not caught up: the
@@ -1202,6 +1431,91 @@ that read, so no call draws a denial and the shell domain gains no permission.
   are between the tool and the application of one image, which ship together. `tests/integration/android/run_android_app_shortcuts.py`
   qualifies it ([testing](../../docs/testing.md#android)).
 
+### Media sessions
+
+Andarium passes the media that Android plays to iOS (Now Playing information, the
+artwork, the scrubber and the remote commands), so the host reads the guest's
+active media session and sends commands to it. The image carries one tool for
+both, `kernarium_media` (`overlay/media_bridge`, a Java tool that `app_process`
+starts, installed on system_ext like `kernarium_oldapp`). An image that carries it
+sets `ro.kernarium.media_bridge=1`, which the release manifest records as
+`media_bridge` (absent on an older image, whose host does not offer the feature).
+
+- **Reach.** The host starts `kernarium_media serve 1` as the adb shell user over
+  its adb connection and the tool lives exactly as long as that stream: frames go
+  out on standard output, the host's commands come in on standard input, and the
+  end of the stream ends the tool. It has no service, file, socket, property or
+  SELinux rule of its own, and it holds no wake lock.
+- **Permissions.** Only the shell user's own: the platform lets that uid list and
+  control the sessions of every application (`MEDIA_CONTENT_CONTROL`). The tool
+  reads sessions and sends a session its transport controls (play, pause, next,
+  previous, seek, fast forward, rewind, stop); it writes nothing and starts nothing.
+- **Session.** The one the host is told about is the media key session, else the
+  playing session whose state changed most recently (a change is noted when the
+  session's callback says it happened; of two that a read found at one time, the one
+  whose callback came last), else none. A session that cannot be read, or
+  has ended, is skipped; so is a field of it that cannot be read. A NOW frame carries
+  the whole state of that session (package, state, position, speed, actions, audio
+  usage and content type, local or remote playback, title, artist, album, duration
+  and the picture's id) and is written only when the host would learn something. The
+  position is the session's own, carried forward from before the read to the time the frame is written
+  (unknown when the session says so), so the tool needs no timer while a session
+  plays: every change of a session is called back.
+- **Picture.** The session's bitmap is read when it has pixels (a hardware bitmap
+  has none), scaled down with a box filter to at most 512 by 512, and written as
+  straight RGBA with an id from the picture's digest (another id when the host holds
+  that one for a different picture). The platform hands a new bitmap with every read
+  of a session, so a picture is the one converted before only when the platform
+  compares them and finds every pixel the same (`Bitmap.sameAs`), whichever session
+  or track it came with: a state update does not convert it again, and a picture that
+  differs in one pixel is another picture. Its size is judged first: no pixel of a
+  picture over 4096 on a side or 4194304 pixels is read or compared. A session
+  without a usable picture, or one that must wait for the rate limit, names none and
+  the host shows the application's icon.
+- **Commands.** A command names the package that the host was shown; the tool
+  carries it out only for the session of its last read, which every callback of the
+  platform renews, and only for an operation that the session's actions offer, and
+  answers each with one RESULT (sent, no such session, not supported, failed). A
+  toggle is play or pause by the session's state as last read, unless the tool itself
+  asked that session to play or pause in the last two seconds and the read still shows
+  the state it was in then: two toggles in a row are play and then pause.
+- **Hostile applications.** Every byte of a session is an application's. What one
+  can make the tool write is therefore bounded in the tool, and again in the host:
+  text of at most 1024 bytes of valid UTF-8 per field, a package name of the
+  package grammar, numbers inside their stated ranges, one picture of at most 512
+  by 512, and the rates (four NOW a second, one picture a second and 4 MiB a minute,
+  eight commands a second). An application cannot make the tool read a file or a URL
+  (it reads only the bitmaps that the session service hands over), start anything,
+  write anywhere but its standard streams, or emit a frame that is not one of the
+  four kinds. A picture that is huge or fails to decode is no picture. The platform
+  hands a controller a session's queue (in slices) and the bitmaps of its metadata
+  before the tool's bounds can apply, as it does for every media controller, so the
+  bounds are on what the tool keeps, converts and writes. The tool's Java heap has the
+  platform's own limit and the tool does not lower it: the runtime appends its own heap
+  options after those that a wrapper passes, so a cap in the wrapper is not in force (a
+  start with `-Xmx64m` still reserved the platform's 512 MiB, under its growth limit of
+  192 MiB), and the wrapper passes none. A flood of slices can therefore grow the heap
+  to that limit, and an out-of-memory on one of the tool's binder threads is caught and
+  logged by the framework and does not end the tool. The pixels of a bitmap live in
+  native or shared memory that the Java heap limit does not bound, so that limit covers
+  the queue slices and not the pictures; the guest's low-memory killer covers both. The
+  process costs about 133 MB Rss, 44 MB Pss and 35 MB private dirty while it runs.
+- **Limits.** The rates are counted when a call begins, so a call to a session that
+  returns late can let one more complete in a window than the limit says. A command
+  that passed its check just before the tool recorded a refusal may still reach its
+  session, with no RESULT written, and the guard that stops frames after a refusal
+  has the same gap between its check and its write. The image check names the tool's
+  files, the wrapper's mode (from the partition's filesystem config), and the version
+  property; it does not show that the DEX runs, which the guest run on the proof image
+  does.
+- **Kept by a later release.** The command's name and arguments, the frames, their
+  bounds and the exit statuses (0 the host ended the stream, 1 the platform failed,
+  2 a version the tool does not speak or bytes the protocol refuses, 64 usage). They
+  are the header of `tests/unit/andarium/fixtures/media-bridge-golden-frames.txt`,
+  which the tool's JVM test and the host's tests read; the tool's logic runs on a plain
+  JVM against it. `tests/integration/android/run_android_media_bridge.py` qualifies the
+  image ([testing](../../docs/testing.md#android)).
+
 ### Branding and diagnostics
 
 The Setup Wizard names the system Andarium through its runtime resource
@@ -1491,6 +1805,15 @@ to the installed accepted release's, and that release to the descriptor: a
 schema 6 or 7 descriptor admits no root files, and a schema 8 one must name the
 installed record's digest, or `none`.
 
+The host's `androidboot.kernarium.safe_mode=1`, which it passes on the first boot
+of a run only, becomes `ro.sys.safemode` through
+`overlay/tools/kernarium_safe_mode.rc` (a platform init file on `system_ext`):
+that boot is Android's own safe mode, and Magisk turns its modules and Zygisk off
+at `post-fs-data` and leaves them off until they are turned on in its app. A
+release whose image carries that file names `"safe_mode"` in the optional
+`android.boot_options` of its manifest, derived from the image by
+`tools/publish-release.py`, and the host offers the start only where it does.
+
 ### Superseded releases
 
 After a replacement release is validated, remove the superseded Android build,
@@ -1515,8 +1838,9 @@ topic in route `p0007` owns this policy.
 A guest instance is the writable half of a guest: a directory holding the data
 disk, `data.img` (the creation and growth rules are in
 [`darwin/device/block`](../../darwin/device/block/README.md)), `identity.json`,
-the installation's own serial number and eth0 address (made by the host and kept
-with the disk,
+the installation's own serial number and eth0 address, and
+`identity.json.bluetooth`, the Bluetooth identity the host's controller reads
+(both made by the host and kept with the disk,
 [`darwin/device/block`](../../darwin/device/block/README.md#installation-identity)),
 and `instance.json`, which records the release the disk was last started with. The
 system disk is not part of an instance. Every launcher that keeps instances,
@@ -1593,15 +1917,16 @@ Kernarium represents one Android guest as a `.kern` directory containing:
 - `guest/system.img`, the release's read-only system disk, and
   `guest/partition-layout.json`, which describes it; and
 - `guest/data.img`, the guest's writable data disk, which the runtime creates at
-  the first launch and only grows afterwards, and `guest/identity.json`, the
-  installation's identity, which the runtime makes beside it.
+  the first launch and only grows afterwards, and `guest/identity.json` and
+  `guest/identity.json.bluetooth`, the installation's identity, which the
+  runtime makes beside it.
 
 The kernel is supplied by the runtime framework and is not bundle payload. The
 manifest is provenance rather than a runtime compatibility token. Android
 appends the host-owned display density, hardware timeout multiplier, ADB
 authorization policy, ADB host key, ADB TCP policy, and tagged-pointer option at
 launch, and launches write
-persistent guest changes only to `guest/data.img` and `guest/identity.json`. How Kernarium keeps,
+persistent guest changes only to `guest/data.img` and the identity files beside it. How Kernarium keeps,
 relaunches, and copies a bundle is in
 [`../../Kernarium/README.md`](../../Kernarium/README.md#guest-storage).
 

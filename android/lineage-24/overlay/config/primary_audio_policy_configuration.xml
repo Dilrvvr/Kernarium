@@ -27,6 +27,11 @@
                      samplingRates="48000"
                      channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>
         </mixPort>
+        <mixPort name="deep_buffer" role="source" flags="AUDIO_OUTPUT_FLAG_DEEP_BUFFER">
+            <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
+                     samplingRates="48000"
+                     channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>
+        </mixPort>
         <mixPort name="primary input" role="sink">
             <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
                      samplingRates="48000"
@@ -38,7 +43,7 @@
         <devicePort tagName="Built-In Mic" type="AUDIO_DEVICE_IN_BUILTIN_MIC" address="bottom" role="source"/>
     </devicePorts>
     <routes>
-        <route type="mix" sink="Speaker" sources="primary output"/>
+        <route type="mix" sink="Speaker" sources="primary output,deep_buffer"/>
         <route type="mix" sink="primary input" sources="Built-In Mic"/>
     </routes>
 </module>

@@ -137,7 +137,9 @@ void miss_call_is_cold_and_has_no_resident_spills() {
     require(instruction != 0xd63f'0200U,
             "TLB miss helper remained in the hot-word prefix");
 
-  constexpr std::uint32_t tag_difference = 0xca01'0042U;
+  /* eor x2, x2, x8, lsr #page_shift */
+  constexpr std::uint32_t tag_difference =
+      0xca40'0042U | (DARWIN_UML_GUEST_PAGE_SHIFT << 10U) | (8U << 16U);
   const auto translated_address = add_shifted(8, 8, 9);
   std::size_t probe = hot.size();
   for (std::size_t index = 0; index + 2U < hot.size(); ++index) {

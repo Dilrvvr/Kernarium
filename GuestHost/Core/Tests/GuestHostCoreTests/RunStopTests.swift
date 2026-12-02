@@ -42,6 +42,45 @@ struct RunStopTests {
         #expect(!stop.deliver { asked += 1 } && asked == 2, "a run that ended was asked to stop")
     }
 
+    @Test func workWhileLiveRunsOnlyUntilTheRunEnds() {
+        let stop = RunStop()
+        #expect(stop.whileLive { 7 } == 7)
+        #expect(throws: CancellationError.self) { try stop.whileLive { throw CancellationError() } }
+        stop.end()
+        var ran = false
+        let result: Int? = stop.whileLive {
+            ran = true
+            return 7
+        }
+        #expect(result == nil && !ran, "work began for a run that had ended")
+    }
+
+    /// The end is published only outside the work: when `end` has returned
+    /// the work has finished, and the work that comes after it does not run.
+    /// Without that, work that checked the run and then began could begin
+    /// after the end was published.
+    @Test func theEndIsNotPublishedWhileWorkForTheLiveRunIsUnderWay() {
+        let stop = RunStop()
+        let inside = DispatchSemaphore(value: 0)
+        let endReturned = DispatchSemaphore(value: 0)
+        var endReturnedDuringTheWork = true
+        let worker = Thread {
+            inside.wait()
+            stop.end()
+            endReturned.signal()
+        }
+        worker.start()
+        _ = stop.whileLive {
+            inside.signal()
+            // The end is asked for now and must wait for this to finish.
+            endReturnedDuringTheWork = endReturned.wait(timeout: .now() + 0.3) == .success
+        }
+        #expect(!endReturnedDuringTheWork, "the end was published while work for the live run was under way")
+        #expect(endReturned.wait(timeout: .now() + 10) == .success)
+        #expect(stop.whileLive { 1 } == nil)
+        #expect(!stop.isLive)
+    }
+
     @Test func endingWaitsForADeliveryUnderWay() {
         let stop = RunStop()
         #expect(stop.enter())

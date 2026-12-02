@@ -38,8 +38,10 @@ if(UML_ANDROID_ADB_DEBUGGING_RELEASE AND TARGET uml-darwin-android17)
 endif()
 
 # Every installation's serial number and eth0 address (identity.json beside the
-# data disk): the guest reports the file's values, a reboot and a new launch
-# keep them, and a second instance gets its own. It boots Android three times
+# data disk, with the Bluetooth values in identity.json.bluetooth): the guest
+# reports the file's values, a reboot and a new launch keep them, an
+# installation of an earlier build gets its Bluetooth file and keeps its
+# identity file, and a second instance gets its own. It boots Android four times
 # with the macOS launcher, so it is opt-in: name the release under test.
 set(UML_ANDROID_INSTALLATION_IDENTITY_RELEASE "" CACHE PATH
     "Installed Android release directory that the android-installation-identity test boots")
@@ -70,6 +72,27 @@ if(UML_ANDROID_OLDAPP_SWITCH_RELEASE AND TARGET uml-darwin-android17)
         COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/run_android_oldapp_switch.py
             --release ${UML_ANDROID_OLDAPP_SWITCH_RELEASE}
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+        LABELS guest;boot;android
+        TIMEOUT 1800
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4)
+endif()
+
+# The media reader tool (android/lineage-24/overlay/media_bridge), as the adb shell user: the
+# runner reads the stream with its own decoder and checks the image, the command line, the
+# idle stream, the host bytes the tool must refuse, the commands with no session and the
+# rate, and, with the image's music player playing a track the runner writes, the session as
+# the frames show it and the commands that change it. It boots Android with the macOS
+# launcher, so it is opt-in: name a release built with the tool.
+set(UML_ANDROID_MEDIA_BRIDGE_RELEASE "" CACHE PATH
+    "Installed Android release directory, built with kernarium_media, that the android-media-bridge test boots")
+if(UML_ANDROID_MEDIA_BRIDGE_RELEASE AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-media-bridge
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_media_bridge.py
+            --release ${UML_ANDROID_MEDIA_BRIDGE_RELEASE}
             --emulator $<TARGET_FILE:uml-darwin-android17>
         LABELS guest;boot;android
         TIMEOUT 1800
@@ -284,6 +307,27 @@ if(UML_ANDROID_WIFI_NETWORK_RELEASE AND TARGET uml-darwin-android17)
         RESOURCE_GROUPS cpus:4)
 endif()
 
+# The safe start of a rooted Android guest (Home's "Start in safe mode"): the
+# launcher's first-boot argument turns Magisk's modules and Zygisk off and starts
+# Android's own safe mode, a restart in the same run leaves it, and a boot-breaking
+# module is disabled and kept. It boots Android five times with the macOS
+# launcher, so it is opt-in: name an installed release that carries root files
+# and the safe_mode boot option.
+set(UML_ANDROID_ROOT_SAFE_MODE_RELEASE "" CACHE PATH
+    "Installed Android release directory that the android-root-safe-mode test boots")
+if(UML_ANDROID_ROOT_SAFE_MODE_RELEASE AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-root-safe-mode
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_root_safe_mode.py
+            --release ${UML_ANDROID_ROOT_SAFE_MODE_RELEASE}
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+        LABELS guest;boot;android
+        TIMEOUT 5400
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4)
+endif()
+
 # The launcher's restart-loop guard on an Android guest: a guest restarted after
 # the launcher's 15 s window but before its boot finishes ends the launch with
 # status 3 after eight boots, and restarts after finished boots (a reboot
@@ -486,6 +530,82 @@ if(UML_ANDROID_GAMEPAD_RELEASE AND UML_ANDROID_GAMEPAD_PROBE_APK AND TARGET uml-
         RESOURCE_GROUPS cpus:4)
 endif()
 
+# Bluetooth Low Energy in the guest (android/lineage-24/overlay/bluetooth and the
+# package's Bluetooth bridge): the runner starts andarium-bluetooth-probe, the
+# package's HCI controller and bridge over scripted peripherals, on the vsock
+# forward to the guest HAL's stream, and judges what the platform's own scanner
+# and GATT client see (scan records, the attribute tree, reads, writes, bursts,
+# notifications, indications, service changes, bonding, reconnects, Bluetooth
+# off and on, the Settings surfaces). android-bluetooth-absent boots the same
+# release without the boot argument and checks that no Bluetooth exists. Both
+# boot Android with the macOS launcher, so they are opt-in: name the release
+# under test and the probe application's APK
+# (tests/integration/android/bluetooth/build-apk.sh). The runner's memory mode
+# and the rows that need a debuggable image are run by hand.
+set(UML_ANDROID_BLUETOOTH_RELEASE "" CACHE PATH
+    "Installed Android release directory that the android-bluetooth tests boot")
+set(UML_ANDROID_BLUETOOTH_PROBE_APK "" CACHE FILEPATH
+    "AndariumBluetoothProbe.apk that the android-bluetooth tests install")
+if(UML_ANDROID_BLUETOOTH_RELEASE AND UML_ANDROID_BLUETOOTH_PROBE_APK AND TARGET uml-darwin-android17)
+    foreach(mode IN ITEMS on absent)
+        set(test_name android-bluetooth)
+        if(mode STREQUAL "absent")
+            set(test_name android-bluetooth-absent)
+        endif()
+        uml_add_integration_test(
+            NAME ${test_name}
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/run_android_bluetooth.py
+                --release ${UML_ANDROID_BLUETOOTH_RELEASE}
+                --emulator $<TARGET_FILE:uml-darwin-android17>
+                --probe-apk ${UML_ANDROID_BLUETOOTH_PROBE_APK}
+                --mode ${mode}
+            LABELS guest;boot;android
+            TIMEOUT 3600
+            PROCESSORS 4
+            RESOURCE_GROUPS cpus:4)
+    endforeach()
+endif()
+
+# What an NMEA listener is given when the host takes an approximate position back
+# in the middle of an epoch (android/lineage-24/overlay/gnss, listener_sentences):
+# nothing of that epoch, and the epochs after it. The test-only launcher
+# uml-darwin-android17-gnss-test, which no product has, reports an approximate fix
+# with an altitude, a speed and a course and withdraws it once, between the two
+# buffers of one epoch; the runner reads the platform's own listeners through
+# the location probe and requires the launcher's record of the cut in that run.
+# It boots Android with the macOS launcher, so it is opt-in: name the release
+# under test and the probe application's APK (tests/integration/android/location).
+# android-gnss-test-launcher needs neither: it checks that only the test launcher
+# takes the source and holds its code.
+set(UML_ANDROID_GNSS_RELEASE "" CACHE PATH
+    "Installed Android release directory that the android-gnss-listener test boots")
+set(UML_ANDROID_GNSS_PROBE_APK "" CACHE FILEPATH
+    "AndariumLocationProbe.apk that the android-gnss-listener test installs")
+if(TARGET uml-darwin-android17-gnss-test AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-gnss-test-launcher
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/../boot/run_launcher_refusals.py
+            --emulator $<TARGET_FILE:uml-darwin-android17-gnss-test>
+            --android-gnss-launchers $<TARGET_FILE:uml-darwin-android17>
+        LABELS launcher;boot;gnss
+        TIMEOUT 120)
+    if(UML_ANDROID_GNSS_RELEASE AND UML_ANDROID_GNSS_PROBE_APK)
+        uml_add_integration_test(
+            NAME android-gnss-listener
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/run_android_gnss_listener.py
+                --release ${UML_ANDROID_GNSS_RELEASE}
+                --emulator $<TARGET_FILE:uml-darwin-android17-gnss-test>
+                --probe-apk ${UML_ANDROID_GNSS_PROBE_APK}
+            LABELS guest;boot;android;gnss
+            TIMEOUT 1800
+            PROCESSORS 4
+            RESOURCE_GROUPS cpus:4)
+    endif()
+endif()
+
 # The text-message service (android/lineage-24/overlay/sms): the runner plays the
 # host application over a vsock forward to the service's port and sends the
 # contract's frames. Its channel mode checks the channel (what the host may and
@@ -564,6 +684,28 @@ if(UML_ANDROID_OLDAPP_RELEASE AND TARGET uml-darwin-android17)
         RESOURCE_GROUPS cpus:4)
 endif()
 
+# The 32-bit getdents call of an application process (route p0036 of android/lineage-24/patches): a
+# probe application of its own, built for armeabi-v7a only, lists a directory with the old getdents
+# system call (ARM 141) in a child process that inherits the application's seccomp filter, and
+# reports whether the policy let the call through or ended the child with SIGSYS. The release must be
+# built from this repository's route table (the accepted release predates the route and fails the
+# test), and it boots Android with the macOS launcher, so the test is opt-in. The probe's native code
+# is built with the host's clang++ and ld.lld (PATH).
+set(UML_ANDROID_GETDENTS_RELEASE "" CACHE PATH
+    "Installed Android release directory, built with route p0036, that the android-getdents test boots")
+if(UML_ANDROID_GETDENTS_RELEASE AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-getdents
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_getdents.py
+            --release ${UML_ANDROID_GETDENTS_RELEASE}
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+        LABELS guest;boot;android
+        TIMEOUT 3600
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4)
+endif()
+
 # The guest kernel's vDSO (kernel/common/README.md, arm64 task interface) on
 # Android: the probes of guest-vdso-* run as the shell user, and bionic's own
 # clock_gettime, gettimeofday and time are checked to call the vDSO. The probes
@@ -582,4 +724,29 @@ if(UML_ANDROID_VDSO_RELEASE AND TARGET uml-darwin-android17)
         TIMEOUT 3600
         PROCESSORS 4
         RESOURCE_GROUPS cpus:4)
+endif()
+
+# The display edges helper (android/lineage-24/overlay/edges): the runner plays
+# the host against a release built with the helper, at each golden-file display.
+# It boots the release on a fresh data disk, applies the display's shapes and
+# compares what `dumpsys display` shows with an independent model, runs the
+# negative, duplicate, check, budget, kill and persistence cases, and passes the
+# cutout strings of the golden file to the framework's parser through app_process.
+# An unsigned proof image qualifies it before any release carries the helper.
+set(UML_ANDROID_EDGES_RELEASE "" CACHE PATH
+    "Installed Android release directory, built with the display edges helper, that the android-edges tests boot")
+if(UML_ANDROID_EDGES_RELEASE AND TARGET uml-darwin-android17)
+    foreach(display phone phone-odd cover notch inner ipad laptop landscape)
+        uml_add_integration_test(
+            NAME android-edges-${display}
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/run_android_edges.py
+                --release ${UML_ANDROID_EDGES_RELEASE}
+                --emulator $<TARGET_FILE:uml-darwin-android17>
+                --display ${display}
+            LABELS guest;boot;android
+            TIMEOUT 3600
+            PROCESSORS 4
+            RESOURCE_GROUPS cpus:4)
+    endforeach()
 endif()

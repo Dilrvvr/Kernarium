@@ -46,24 +46,24 @@
         }
       }
     },
-    "Checks once a day for a newer version. Sends no account, identifier or usage data." : {
+    "Checks once a day. Sends no account, identifier or usage data." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "1日に1回、新しいバージョンがあるか確認します。アカウント、識別子、使用状況のデータは送信しません。"
+            "value" : "1日に1回確認します。アカウント、識別子、使用状況のデータは送信しません。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "每天检查一次是否有新版本。不会发送任何账户、标识符或使用数据。"
+            "value" : "每天检查一次。不会发送任何账户、标识符或使用数据。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "每天檢查一次是否有較新的版本。不會傳送任何帳號、識別碼或使用狀況資料。"
+            "value" : "每天檢查一次。不會傳送任何帳號、識別碼或使用狀況資料。"
           }
         }
       }
@@ -174,28 +174,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "如何更新"
-          }
-        }
-      }
-    },
-    "Install it with the same Apple ID and the same app as before, so it replaces this version and keeps your virtual machine." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "以前と同じApple IDと同じアプリでインストールすると、このバージョンが置き換えられ、仮想マシンも残ります。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请使用与之前相同的Apple ID和相同的App安装，这样新版本会替换此版本，并保留你的虚拟机。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "請使用與之前相同的Apple ID和相同的App來安裝，這樣新版本會取代此版本，並保留你的虛擬機器。"
           }
         }
       }
@@ -462,6 +440,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "更新"
+          }
+        }
+      }
+    },
+    "Use the same Apple ID and app as before to keep your virtual machine." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンを残すには、以前と同じApple IDと同じアプリでインストールしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请使用与之前相同的Apple ID和App安装，以保留你的虚拟机。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請使用與之前相同的Apple ID和App來安裝，以保留你的虛擬機器。"
           }
         }
       }

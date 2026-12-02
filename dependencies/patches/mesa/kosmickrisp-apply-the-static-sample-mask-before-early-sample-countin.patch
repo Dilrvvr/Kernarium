@@ -335,7 +335,7 @@ index b8a5ad1cec6b3fddbd26c0cba8774775dbdd0762..70ea704cd8c78b5a36cb9364225a4526
  
        struct {
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 54863152b5916736cd3e25e1de68273c2ad72685..6fd397bf692dd16b86e982efa961f6978a15487a 100644
+index b363852063b866c217eae4f6bc472997b968e35e..69cb8f4bde563fca9eaaa5aafb815ef5044e904e 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -633,6 +633,20 @@ if with_tests

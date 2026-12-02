@@ -3,6 +3,7 @@
 
 #include "context_memory_ledger.hpp"
 #include "display.hpp"
+#include "held_spool_limits.hpp"
 #include "protocol.hpp"
 #include "virgl_renderer.hpp"
 
@@ -142,6 +143,14 @@ public:
         std::uint32_t layerStride,
         const VirglRenderer::Box& box,
         std::uint64_t offset) noexcept = 0;
+    [[nodiscard]] virtual int transferResourceFromBytes(
+        std::uint32_t resourceId,
+        std::uint32_t contextId,
+        std::uint32_t level,
+        std::uint32_t stride,
+        std::uint32_t layerStride,
+        const VirglRenderer::Box& box,
+        std::span<const std::uint8_t> bytes) noexcept = 0;
     [[nodiscard]] virtual int readResourceRectangle(
         std::uint32_t resourceId,
         std::span<std::uint8_t> destination,
@@ -194,6 +203,19 @@ public:
         std::uint32_t contextId,
         std::uint32_t resourceId) noexcept = 0;
     virtual void resetFenceState() noexcept = 0;
+    /* The bounds of a held gate's spool (held_spool_limits.hpp); a test that
+     * fills it lowers them. */
+    [[nodiscard]] virtual std::size_t heldSpoolEntries() const noexcept
+    {
+        return heldSpoolMaximumEntries;
+    }
+    [[nodiscard]] virtual std::size_t heldSpoolBytes() const noexcept
+    {
+        return heldSpoolMaximumBytes;
+    }
+    /* The server armed its fence poll timer to fire after `microseconds`:
+     * what a test counts to know the arms, which the kernel does not show. */
+    virtual void fenceTimerArmed(std::intptr_t) noexcept {}
 
 private:
     ContextMemoryLedger graphicsLedger_;

@@ -49,7 +49,6 @@ struct GuestStopTests {
     ) -> EmulatorLauncher {
         EmulatorLauncher(
             configuration: .load(),
-            job: BackgroundJob(scheduler: FakeJobScheduler()),
             deliverStop: deliver
         )
     }
@@ -261,7 +260,6 @@ struct GuestStopTests {
         let calls = Calls()
         let launcher = EmulatorLauncher(
             configuration: .load(),
-            job: BackgroundJob(scheduler: FakeJobScheduler()),
             stopRuntime: .init(
                 sync: {
                     calls.add("write back")

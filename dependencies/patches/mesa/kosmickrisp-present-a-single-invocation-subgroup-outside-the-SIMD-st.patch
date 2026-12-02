@@ -187,10 +187,10 @@ index 87a46649370856ba4fdf2c801dcab1b574f555bd..01bfbe41a9bda83c48a2e3d8f66a309a
              nir_metadata_control_flow, NULL);
  }
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index d189f090a3f999a531f039721c7e9f156fda535f..214ef3aedca7e94295f41d810c46f2f957382c13 100644
+index 28414170830c32d7e5669dca816e43bfa05e3612..baf2c30c08667e0bd109d0b0bfc08fd3d90e0953 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -1077,6 +1077,20 @@ if with_tests
+@@ -1086,6 +1086,20 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  

@@ -6,8 +6,15 @@
 
 namespace uml::cpu::arm64 {
 
-Arm64Emitter::Arm64Emitter(std::size_t literal_range_words) noexcept
-      : literal_range_words_{
+Arm64Emitter::Arm64Emitter(std::size_t literal_range_words,
+                           jit::CompileArena *arena) noexcept
+      : arena_{arena},
+        words_{jit::ArenaAllocator<std::uint32_t>{arena}},
+        labels_{jit::ArenaAllocator<std::size_t>{arena}},
+        patches_{jit::ArenaAllocator<Patch>{arena}},
+        literal_patches_{jit::ArenaAllocator<StablePointerPatch>{arena}},
+        relocations_{jit::ArenaAllocator<JitRelocation>{arena}},
+        literal_range_words_{
             std::min(literal_range_words, std::size_t{1} << 18U)} {}
 
 [[nodiscard]] Arm64Emitter::Label Arm64Emitter::make_label() {
@@ -295,6 +302,15 @@ void Arm64Emitter::branch_register(unsigned reg) {
   }
 
 void Arm64Emitter::prologue() {
+    if (arena_ != nullptr && words_.capacity() == 0) {
+      /* Room for the usual block at once, instead of the doublings from one
+       * element; a larger block grows past it as any vector does. */
+      words_.reserve(384);
+      labels_.reserve(48);
+      patches_.reserve(96);
+      literal_patches_.reserve(24);
+      relocations_.reserve(12);
+    }
     /*
      * Preserve the original argument slots, especially x2 at +32: tracked
      * store lowering consumes that stable stack ABI. x19-x21 remain private
@@ -328,6 +344,18 @@ void Arm64Emitter::prologue() {
   }
 
 void Arm64Emitter::epilogue() {
+    /*
+     * Every exit of a translation leaves through these words, so the first
+     * exit emits them and each later one branches to that copy. The
+     * registers and the result are already in place when it does, and a
+     * linked edge never comes here, so a chain gains no instruction.
+     */
+    if (epilogue_label_ != unbound) {
+      branch(epilogue_label_);
+      return;
+    }
+    epilogue_label_ = make_label();
+    bind(epilogue_label_);
     /*
      * Leave streaming mode before returning to C++; after a terminal
      * helper's own leave this finds nothing to do. It keeps x0, the result.
@@ -434,7 +462,8 @@ void Arm64Emitter::return_dynamic(std::size_t instructions) {
         (words_.size() +
          literal_patches_.size() * maximum_fallback_words + 1U) &
         ~std::size_t{1};
-    std::vector<bool> literal_mask(literal_patches_.size());
+    std::vector<bool, jit::ArenaAllocator<bool>> literal_mask(
+        literal_patches_.size(), false, jit::ArenaAllocator<bool>{arena_});
     std::size_t literal_count = 0;
     for (std::size_t index = 0; index < literal_patches_.size(); ++index) {
       const auto source = literal_patches_[index].word;
@@ -467,10 +496,6 @@ void Arm64Emitter::return_dynamic(std::size_t instructions) {
       if (literal_mask[index])
         continue;
       const auto patch = literal_patches_[index];
-      /* Spread across MOV-wide immediates rather than one slot, so another
-       * executor cannot rewrite it. See relocatable().
-       */
-      relocatable_ &= !patch.relocatable;
       const auto fallback = words_.size();
       if (!encode_unconditional_branch(patch.word, fallback,
                                        words_[patch.word]))

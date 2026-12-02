@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Fail if a packaged product carries the AOT diagnostics build.
+"""Fail if a packaged product carries a diagnostics build.
 
 UML_AOT_DIAGNOSTICS composes a second compilation of the AOT runtime with
 counters, a report writer and the test switches, and a second compilation of
@@ -11,6 +11,12 @@ or a built product linked. Every Mach-O binary and static archive below each
 path must hold neither the diagnostics namespace, nor the audit's entry
 points, nor the report environment name and the audit's own string, which
 outlive a stripped symbol table.
+
+UML_JIT_MEASUREMENT compiles the JIT executor's measurement counters and the
+reporter that writes them (a phone measurement build). A path that holds the
+reporter fails the same way, unless the packaging names a measurement build
+with --allow-jit-measurement; the reporter's line tag and entry points are the
+markers.
 """
 
 from __future__ import annotations
@@ -48,6 +54,13 @@ AUDIT_MARKERS = (
     b"UML_MEMORY_COUNT_AUDIT_BUILD",
 )
 MARKERS = (b"3aot11diagnostics", b"DARWIN_UML_AOT_REPORT") + AUDIT_MARKERS
+# The measurement reporter (cpu/arm64/jit/jit_measurement.cpp): the tag of the
+# line it writes, which outlives a stripped symbol table, and its entry points.
+MEASUREMENT_MARKERS = (
+    b"JITMEAS ",
+    b"register_jit_measurement",
+    b"format_jit_measurement",
+)
 
 
 def binaries(root: Path) -> list[Path]:
@@ -63,19 +76,31 @@ def binaries(root: Path) -> list[Path]:
     return found
 
 
-def problems(path: Path) -> list[str]:
+def problems(path: Path, allow_measurement: bool = False) -> list[str]:
     data = path.read_bytes()
-    return [
+    found = [
         f"{path}: holds the AOT diagnostics build's {marker.decode()}"
         + (" (the memory layer's count audit)" if marker in AUDIT_MARKERS else "")
         for marker in MARKERS
         if marker in data
     ]
+    if not allow_measurement:
+        found.extend(
+            f"{path}: holds the JIT measurement build's {marker.decode().strip()}"
+            for marker in MEASUREMENT_MARKERS
+            if marker in data
+        )
+    return found
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", nargs="+", type=Path)
+    parser.add_argument(
+        "--allow-jit-measurement",
+        action="store_true",
+        help="the paths are a phone measurement build: its reporter is not a failure",
+    )
     arguments = parser.parse_args()
 
     checked = 0
@@ -89,11 +114,15 @@ def main() -> int:
             failures.append(f"{root}: holds no Mach-O binary or archive")
         for path in found:
             checked += 1
-            failures.extend(problems(path))
+            failures.extend(problems(path, arguments.allow_jit_measurement))
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
-    print(f"no AOT diagnostics build in {checked} binaries")
+    print(
+        f"no AOT diagnostics build in {checked} binaries"
+        if arguments.allow_jit_measurement
+        else f"no AOT diagnostics or JIT measurement build in {checked} binaries"
+    )
     return 0
 
 

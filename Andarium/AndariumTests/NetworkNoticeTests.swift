@@ -176,7 +176,7 @@ struct NetworkNoticeFlowTests {
         }
         #expect(NetworkWords.title(for: .cellular) != NetworkWords.title(for: .wifi))
         #expect(NetworkWords.text(for: .cellular).contains("Cellular Data"))
-        #expect(NetworkWords.text(for: .wifi).contains(NetworkWords.wifiName))
+        #expect(NetworkWords.text(for: .wifi).contains("wireless data"))
     }
 
     // MARK: The session banner

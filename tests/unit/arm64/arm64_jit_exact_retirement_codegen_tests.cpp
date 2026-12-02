@@ -412,8 +412,8 @@ void compare_retry_with_shared_result_and_status_is_fused() {
   }
 }
 
-/* What a run may not be: a register read before the run writes it, the base
- * written, the status the data or the base, SP or a reserved encoding named,
+/* What a run may not be: the base written, the status the data or the base,
+ * SP or a reserved encoding named,
  * a side exit into the run, more than four words between the pair, or more
  * registers than the pool. Each declines to one semantic instruction. */
 void runs_that_cannot_be_fused_decline() {
@@ -431,8 +431,17 @@ void runs_that_cannot_be_fused_decline() {
       require(std::ranges::none_of(hot(compiled), native_store_exclusive));
     }
   };
-  declines({load, 0x9100'0442U /* add x2, x2, #1: live-in written */, store,
-            retry}, 0x5b10'0000U);
+  /* A register the run reads and then writes is no hazard: its shadow takes
+   * the write and the guest's register is published after the store. */
+  for (const bool tracked : {false, true}) {
+    const std::array fuses{load, std::uint32_t{0x9100'0442U} /* add x2, x2, #1 */,
+                           store, retry};
+    const auto compiled = tracked
+        ? jit_test::compile_tracked_block(0x5b10'0000U, fuses)
+        : jit_test::compile_block(0x5b10'0000U, fuses);
+    require(compiled.guest_instructions == fuses.size());
+    (void)require_fused_interval(compiled);
+  }
   declines({load, 0x9100'0421U /* add x1, x1, #1: the base */, store, retry},
            0x5b11'0000U);
   declines({load, 0x9100'03e3U /* add x3, sp, #0 */, store, retry},

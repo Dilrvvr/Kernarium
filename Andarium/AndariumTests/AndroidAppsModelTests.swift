@@ -87,6 +87,14 @@ final class RecordingAppsIndex: AndroidAppsSearchIndexing {
 
 /// The waits of the run's first listing, held until a test lets them go: nothing of it depends on a clock.
 /// A wait that is cancelled ends at once.
+/// A clock that stands still until a test moves it.
+nonisolated final class HeldClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var instant = ContinuousClock.now
+    var now: ContinuousClock.Instant { lock.withLock { instant } }
+    func advance(by duration: Duration) { lock.withLock { instant += duration } }
+}
+
 nonisolated final class HeldWaits: @unchecked Sendable {
     private let lock = NSLock()
     private var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
@@ -159,6 +167,8 @@ final class AndroidAppsModelTests {
         let directory: URL
         /// The run's first listing waits here, until a test lets it go.
         let waits: HeldWaits
+        /// The clock the first listing's deadline is judged by.
+        let clock: HeldClock
         var state: AndroidAppsState { model.androidApps }
         var tool: ScriptedAppsTool { scripted.tool }
 
@@ -201,7 +211,12 @@ final class AndroidAppsModelTests {
         state.adoptCache()
         let waits = HeldWaits()
         state.sleep = { await waits.wait($0) }
-        return Rig(model: model, driver: driver, scripted: scripted, index: index, directory: directory, waits: waits)
+        // The first listing's deadline is judged by a clock the tests move.
+        let clock = HeldClock()
+        state.now = { clock.now }
+        return Rig(
+            model: model, driver: driver, scripted: scripted, index: index, directory: directory, waits: waits,
+            clock: clock)
     }
 
     private func eventually(_ seconds: Double = 10, _ condition: () -> Bool) async -> Bool {
@@ -404,6 +419,116 @@ final class AndroidAppsModelTests {
         rig.model.requestAndroidApp(comet.component)
         #expect(rig.driver.begun.isEmpty, "no second start")
         #expect(rig.state.open.pending?.stage == .starting)
+    }
+
+    /// A guest at Home of a release that takes the shape at boot, on a display the scene has not been read for.
+    private func rigBeforeTheSceneIsRead() throws -> Rig {
+        let rig = try rig(phase: .home)
+        rig.model.system = SystemInfo(
+            version: "17", release: "r31", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages",
+            displayEdges: 1, appVersion: "1")
+        rig.model.releaseTakesEdgesAtBoot = true
+        rig.model.screenNativeScale = 1
+        rig.model.launchScale = .factor(2)
+        rig.model.screenArea = .whole
+        #expect(rig.model.screen == nil)
+        return rig
+    }
+
+    /// The scene's first layout: the reading the shape is made from.
+    private func sceneIsRead(_ model: AppModel) {
+        let reading = ScreenFixtures.island()
+        model.fold = reading.fold
+        model.screen = reading
+    }
+
+    @Test func aRequestAtLaunchWaitsForTheScenesReadingAndStartsToldTheShape() async throws {
+        let rig = try rigBeforeTheSceneIsRead()
+        rig.model.requestAndroidApp(comet.component)
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(rig.driver.begun.isEmpty, "the start waits for the first reading")
+        #expect(!rig.model.phase.showsGuestDisplay, "no display is mounted before the start, so none waits for a layout")
+        sceneIsRead(rig.model)
+        #expect(await eventually { rig.driver.begun.count == 1 })
+        #expect(rig.model.phase.showsGuestDisplay)
+        #expect(rig.model.edgesLink.outcome == .boot, "told at its boot")
+        rig.stop()
+    }
+
+    @Test func aSecondRequestDuringTheWaitIsNotLostAndTheBootStartsOnce() async throws {
+        let rig = try rigBeforeTheSceneIsRead()
+        rig.model.requestAndroidApp(comet.component)
+        rig.model.requestAndroidApp(inkleaf.component)
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(rig.driver.begun.isEmpty)
+        #expect(rig.state.open.pending?.request.component == inkleaf.component, "the later request replaces the first")
+        sceneIsRead(rig.model)
+        #expect(await eventually { rig.driver.begun.count == 1 })
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(rig.driver.begun.count == 1, "one boot for both requests")
+        #expect(rig.state.open.pending?.request.component == inkleaf.component)
+        #expect(rig.state.open.pending?.stage == .starting, "the request that is left opens when Android is up")
+        #expect(rig.state.sceneWait == nil)
+        rig.stop()
+    }
+
+    @Test func aPersonsStartDuringTheWaitTakesTheBootAndTheRequestStaysForIt() async throws {
+        let rig = try rigBeforeTheSceneIsRead()
+        rig.model.requestAndroidApp(comet.component)
+        try await Task.sleep(for: .milliseconds(30))
+        rig.model.start(.normal)
+        #expect(rig.driver.begun.count == 1, "the person's Start does not wait")
+        sceneIsRead(rig.model)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(rig.driver.begun.count == 1, "the request's wait does not start a second boot")
+        #expect(rig.state.open.pending?.request.component == comet.component)
+        #expect(rig.state.open.pending?.stage == .starting, "the request opens when Android is up")
+        #expect(rig.state.sceneWait == nil)
+        rig.stop()
+    }
+
+    @Test func aRequestThatEndsDuringTheWaitStartsNothing() async throws {
+        let rig = try rigBeforeTheSceneIsRead()
+        rig.model.requestAndroidApp(comet.component)
+        try await Task.sleep(for: .milliseconds(30))
+        rig.state.open.drop()
+        sceneIsRead(rig.model)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(rig.driver.begun.isEmpty, "a request that is over has no boot to begin")
+        #expect(rig.state.bootStartedBy == nil)
+        #expect(rig.state.sceneWait == nil)
+        rig.stop()
+    }
+
+    @Test func aRequestWhoseSituationBecameAHoldDuringTheWaitWaitsAtHomeWithoutAStart() async throws {
+        let rig = try rigBeforeTheSceneIsRead()
+        rig.model.requestAndroidApp(comet.component)
+        try await Task.sleep(for: .milliseconds(30))
+        rig.state.restoring = true
+        sceneIsRead(rig.model)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(rig.driver.begun.isEmpty)
+        guard case .waiting(.snapshot, _)? = rig.state.open.pending?.stage else {
+            Issue.record("the request should wait for the restore, as one made during it does: \(String(describing: rig.state.open.pending))")
+            return
+        }
+        #expect(rig.state.open.pending?.request.component == comet.component)
+        // The restore ends: the request is decided again and starts Android.
+        rig.model.androidAppsRestoreFinished()
+        #expect(await eventually { rig.driver.begun.count == 1 })
+        rig.stop()
+    }
+
+    @Test func aRequestThatAnAlertCameUpOverDuringTheWaitStartsNothing() async throws {
+        let rig = try rigBeforeTheSceneIsRead()
+        rig.model.requestAndroidApp(comet.component)
+        try await Task.sleep(for: .milliseconds(30))
+        rig.model.alert = AppAlert(title: "An alert", message: "Something needs the person.")
+        sceneIsRead(rig.model)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(rig.driver.begun.isEmpty, "the automated start does not start behind an alert, nor does a request")
+        #expect(rig.state.open.pending == nil && rig.state.bootStartedBy == nil)
+        rig.stop()
     }
 
     @Test func aRequestWaitsAtHomeForAnUnfinishedUpdateAndStartsWithTheAnswer() async throws {
@@ -1279,6 +1404,79 @@ final class AndroidAppsModelTests {
         #expect(await eventually { rig.waits.durations == [rig.state.startDelay] }, "the pause ending starts the wait: \(rig.waits.durations)")
         rig.waits.releaseAll()
         #expect(await eventually { rig.state.listed })
+    }
+
+    @Test func aBootThatEndsWhileTheApplicationIsAwayOwesTheFirstListingUntilTheReturn() async throws {
+        let rig = try rig(phase: .running(.normal))
+        defer { rig.stop() }
+        rig.model.applicationActive = false
+        rig.model.androidAppsBootFinished(recovery: false)
+        #expect(rig.state.first == nil, "nothing is asked while the application is away")
+        #expect(rig.waits.durations.isEmpty && rig.tool.listingsAsked == 0 && rig.tool.digestsAsked == 0)
+        #expect(rig.state.firstOwed, "the listing stays owed")
+        rig.model.applicationActive = true
+        #expect(await eventually { rig.waits.durations == [rig.state.startDelay] }, "the return starts the wait: \(rig.waits.durations)")
+        rig.waits.releaseAll()
+        #expect(await eventually { rig.state.listed })
+    }
+
+    @Test func aWaitThatEndsWhileTheApplicationIsAwayAsksNothingAndTheReturnWaitsAgain() async throws {
+        let rig = try rig(phase: .running(.normal))
+        defer { rig.stop() }
+        rig.model.androidAppsBootFinished(recovery: false)
+        let first = try #require(rig.state.first)
+        #expect(await eventually { rig.waits.holding == 1 })
+        rig.model.applicationActive = false
+        rig.waits.releaseAll()
+        #expect(await ends(first), "the task ends when the application is away")
+        #expect(rig.tool.digestsAsked == 0 && rig.tool.listingsAsked == 0, "Android is asked nothing in the background")
+        rig.model.applicationActive = true
+        #expect(await eventually { rig.waits.durations == [rig.state.startDelay, rig.state.startDelay] }, "waits: \(rig.waits.durations)")
+        rig.waits.releaseAll()
+        #expect(await eventually { rig.state.listed })
+    }
+
+    @Test func theReturnWaitsOnlyForWhatIsLeftOfTheFirstDelay() async throws {
+        let rig = try rig(phase: .running(.normal))
+        defer { rig.stop() }
+        rig.model.applicationActive = false
+        rig.model.androidAppsBootFinished(recovery: false)
+        #expect(rig.state.first == nil && rig.state.firstOwed)
+        rig.clock.advance(by: .seconds(20))
+        rig.model.applicationActive = true
+        let left = rig.state.startDelay - .seconds(20)
+        #expect(await eventually { rig.waits.durations == [left] }, "the return waits for the rest: \(rig.waits.durations)")
+        rig.waits.releaseAll()
+        #expect(await eventually { rig.state.listed })
+    }
+
+    @Test func visitsMinutesApartThatAreShorterThanTheDelayStillListAfterTheDeadline() async throws {
+        let rig = try rig(phase: .running(.normal))
+        defer { rig.stop() }
+        // Android is up while the application is away; the first visit comes minutes later and is short.
+        rig.model.applicationActive = false
+        rig.model.androidAppsBootFinished(recovery: false)
+        rig.clock.advance(by: .seconds(300))
+        rig.model.applicationActive = true
+        #expect(await eventually { rig.state.listed }, "the deadline has passed, so the visit asks at once")
+        #expect(rig.waits.durations.isEmpty, "no wait is made after the deadline: \(rig.waits.durations)")
+        #expect(rig.tool.listingsAsked + rig.tool.digestsAsked > 0, "Android was asked")
+    }
+
+    @Test func aWaitThatTheVisitEndedKeepsTheOriginalDeadlineForTheNextVisit() async throws {
+        let rig = try rig(phase: .running(.normal))
+        defer { rig.stop() }
+        rig.model.androidAppsBootFinished(recovery: false)
+        let first = try #require(rig.state.first)
+        #expect(await eventually { rig.waits.holding == 1 })
+        // The visit ends before the delay does; the next one comes after the deadline.
+        rig.model.applicationActive = false
+        rig.clock.advance(by: .seconds(120))
+        rig.waits.releaseAll()
+        #expect(await ends(first), "the task ends when the application is away")
+        rig.model.applicationActive = true
+        #expect(await eventually { rig.state.listed }, "the second visit finds the deadline passed")
+        #expect(rig.waits.durations == [rig.state.startDelay], "only the first wait was made: \(rig.waits.durations)")
     }
 
     @Test func aPauseForSpaceDuringTheWaitKeepsTheFirstListingOwed() async throws {

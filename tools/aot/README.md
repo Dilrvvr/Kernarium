@@ -20,7 +20,9 @@ blob and the framework are generated and never committed.
   (`install-release.py --aot-artifact` does the same with the release). A
   product build wraps the accepted artifact, or the one `UML_AOT_ARTIFACT`
   names, and checks it again at build time; a tree whose tools differ from the
-  artifact's fails the check.
+  artifact's fails the check. The check reads the blob's layout as well: the
+  library records, the units, every entry table group and the digest hash
+  must lie where the runtime follows them.
 
 - `elf64.py` reads program headers and function ranges (`.eh_frame`, `.plt`
   and `.iplt`, and for a library that has unwind tables the sized function
@@ -80,18 +82,17 @@ release manifest (0x90) and the SHA-256 of its system partition (0xB0), which
 the runtime compares with the release it boots (version 3); `verify` holds all
 three to `artifact.json`.
 
-The entry table holds 16 bits per source word (the offset of the word's native
-code, in words, from its page's anchor) and one signed 32-bit anchor per text
-page, half the bytes of a 32-bit entry per word; the blob's magic is
-`UMLAOT16`. An indirect branch and a refill spend four words more to reach the
-native code than a table of 32-bit entries would. A page that holds the end of
-a function of 32 KiB or more (its out-of-line stubs follow it, so its entries
-can lie further apart than 16 bits reach) is a row of branches, one per word,
-instead of entries. A library whose table cannot be formed (a page whose
-entries are still further apart, or more than 32 MiB of text) is not in the
-blob: the engine runs it, the manifest's `refused` lists it, and the
-diagnostics report counts it (`libraries_refused`, from the header;
-`BLOB_VERSION` 2 or later).
+The entry table is one record of 20 bytes for each group of 16 source words:
+a byte for each word (the offset of the word's native code, in words, from the
+group's anchor) and one signed 32-bit anchor, relative to the record. That is
+10 bits a word, and the blob's magic is `UMLAOT19`. A group whose entries lie
+more than 254 words apart (long code for its words, or the out-of-line stubs
+of a function between them) is a row of 16 branches at the end of the unit
+instead, which the anchor names. The rewriter picks those groups from the
+layout before it relaxes branches and adds any the final layout shows it
+missed. A library the rewriter refuses is not in the blob: the engine runs it,
+the manifest's `refused` lists it, and the diagnostics report counts it
+(`libraries_refused`, from the header; `BLOB_VERSION` 2 or later).
 
 `UML_AOT_INSTANCE_CAPACITY` (a CMake cache value, 2048 by default) is the
 number of library instances each executor thread's binder holds before it

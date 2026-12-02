@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# The Bluetooth HAL (overlay/bluetooth) exchanges the stack's HCI packets with
+# the host application over vsock, like the thermal and vibrator HALs. The
+# platform requires this explicit domain classification for direct vsock
+# access. The service listens on port 5561, accepts only host CID 2 and never
+# connects out. It runs in the platform's Bluetooth HAL domain, which the AOSP
+# file contexts assign to its own example binary only.
+typeattribute hal_bluetooth_default unconstrained_vsock_violators;
+allow hal_bluetooth_default self:vsock_socket { create bind listen accept read write shutdown getattr getopt };
+
+# The HAL implements no dump: the binder library's default writes nothing, so
+# unlike the thermal and vibrator HALs it takes no grant for dumpsys's pipes.

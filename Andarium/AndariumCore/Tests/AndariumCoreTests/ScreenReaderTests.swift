@@ -215,29 +215,6 @@ struct ScreenReaderTests {
 
     // MARK: The switch
 
-    @Test func theSwitchOffersWhatTheGuestHas() {
-        let off = ScreenReaderState(installedService: talkBack, enabledServices: [])
-        let on = ScreenReaderState(installedService: talkBack, enabledServices: [talkBack])
-        let none = ScreenReaderState(installedService: nil, enabledServices: [switchAccess])
-        #expect(ScreenReaderOffer(state: nil) == .unknown)
-        #expect(ScreenReaderOffer(state: on) == .on)
-        #expect(ScreenReaderOffer(state: off) == .off)
-        #expect(ScreenReaderOffer(state: none) == .unavailable)
-    }
-
-    @Test func aReadThatFailedIsNotTheStateBeforeIt() {
-        let on = ScreenReaderState(installedService: talkBack, enabledServices: [talkBack])
-        #expect(ScreenReaderOffer(state: on, readFailed: true) == .failed)
-        #expect(ScreenReaderOffer(state: nil, readFailed: true) == .failed)
-    }
-
-    @Test func onlyAKnownStateCanBeChanged() {
-        #expect(ScreenReaderOffer.on.canChange && ScreenReaderOffer.off.canChange)
-        #expect(!ScreenReaderOffer.unknown.canChange && !ScreenReaderOffer.unavailable.canChange)
-        #expect(!ScreenReaderOffer.failed.canChange)
-        #expect(ScreenReaderOffer.on.isOn && !ScreenReaderOffer.off.isOn)
-    }
-
     @Test func aMockGuestChangesAsTheShellWould() {
         let state = ScreenReaderState(installedService: talkBack, enabledServices: [switchAccess, talkBack])
         #expect(ScreenReader.state(afterTurningOn: false, state).enabledServices == [switchAccess])

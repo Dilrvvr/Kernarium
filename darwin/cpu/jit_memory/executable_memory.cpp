@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 
 /* Which route this object takes to JIT memory.
  *
@@ -263,7 +264,21 @@ constinit Window window;
  *   5. wire the pages through the writable mapping, because whether a blessing
  *      survives the kernel reclaiming or compressing a page is not known;
  *   6. write a stub through the alias and call it through the executable
- *      mapping, so a region that does not run fails here and not in a guest.
+ *      mapping, so a region that does not run fails here and not in a guest;
+ *   7. give the alias's page-table entries back (retire_written_pages). The
+ *      kernel charges the process for every entry that maps a page, so the
+ *      debugger's pass through the executable mapping plus the wiring through
+ *      the alias would charge each page twice. An inaccessible range keeps no
+ *      entries and stays wired, because the wire belongs to the mapping.
+ *
+ * Every page the JIT writes through the alias gets an entry again, so a writer
+ * gives back the entries of its completed pages as it goes, and the owner
+ * those of a range released. A range is inaccessible during the two calls that
+ * do it, so only the thread that owns the range and writes none of it
+ * meanwhile may: each arena's range has one writer at a time, and a page it
+ * gives back lies behind its write position. A kernel that refuses, or that
+ * unwires the pages with the entries (only the preparation's call is checked,
+ * and the pages are wired again then), leaves the region charged twice.
  *
  * The debugger reads x0 and x1 as 40 bits, so the region lies below 1 TiB.
  * The process is released from its CS_KILL flag while a debugger is attached
@@ -271,7 +286,7 @@ constinit Window window;
  * the check can catch it. A debugger that stops the process stops every
  * thread; the bound on the request guards a debugger that stops one.
  */
-constexpr std::size_t region_granule = 16U * 1024U;
+constexpr std::size_t region_granule = host_page_bytes;
 /* The most one region holds. The JIT's budget is a few hundred MiB. */
 constexpr std::size_t region_limit = 1024U * 1024U * 1024U;
 constexpr std::uintptr_t region_address_limit = std::uintptr_t{1} << 40U;
@@ -285,6 +300,10 @@ constexpr std::uint32_t request_word = 0xd43e01a0U;
 /* What the host test steers; see executable_memory_testing.hpp. */
 std::atomic<bool> test_sends_requests{false};
 std::atomic<bool (*)() noexcept> test_traced_probe{nullptr};
+std::atomic<void (*)(void *, std::size_t) noexcept> test_blessing{nullptr};
+std::atomic<bool> test_refuses_retirement{false};
+std::atomic<bool> test_unwires_on_retirement{false};
+std::atomic<unsigned> test_retirement_attempts{0};
 #endif
 
 /* How a request to the debugger came back. */
@@ -428,8 +447,12 @@ struct Answer final {
 	std::uint64_t length) noexcept
 {
 #if UML_JIT_MEMORY_REGION_TEST
-	if (!test_sends_requests.load())
+	if (!test_sends_requests.load()) {
+		const auto bless = test_blessing.load();
+		if (command == 1 && bless != nullptr)
+			bless(reinterpret_cast<void *>(address), length);
 		return Reply::answered;
+	}
 #endif
 	if (!traced())
 		return Reply::no_debugger;
@@ -515,6 +538,16 @@ void note(const char *step, bool with_errno = false) noexcept
 		std::fprintf(stderr, "Kernarium: JIT memory: %s\n", step);
 }
 
+/* How giving back a range of the alias's page-table entries ended. */
+enum class Retired : std::uint8_t {
+	/* The entries are gone and the range is writable again. */
+	done,
+	/* The kernel refused to make the range inaccessible: nothing changed. */
+	refused,
+	/* The range was made inaccessible and could not be made writable again. */
+	lost,
+};
+
 class Region final {
 public:
 	[[nodiscard]] bool ready() const noexcept
@@ -590,6 +623,36 @@ public:
 			give_back(executable, writable, size);
 			return RegionStatus::failed;
 		}
+		/* No thread holds an address of the alias before the region is ready,
+		 * so nothing writes while its pages are inaccessible. A kernel that
+		 * refuses leaves the region as it is, charged twice. */
+		kern_return_t failure = KERN_SUCCESS;
+		switch (drop_entries(writable, size, failure)) {
+		case Retired::done:
+			/* The wire belongs to the mapping on a kernel that keeps it. One
+			 * that dropped it with the entries leaves the pages to be
+			 * reclaimed and their blessing lost: wire them again, entries
+			 * and all, and stop giving entries back. This is the only place
+			 * the wire is checked; the later calls are not. */
+			if (!wired(writable, size)) {
+				if (mlock(writable, size) != 0) {
+					note("the region could not be wired again", true);
+					give_back(executable, writable, size);
+					return RegionStatus::failed;
+				}
+				stop_retiring("giving the writable mapping's entries back "
+					      "unwired it, so it is wired again and the region is "
+					      "charged twice in the footprint");
+			}
+			break;
+		case Retired::refused:
+			stop_retiring(kept_note);
+			break;
+		case Retired::lost:
+			note_lost(failure);
+			give_back(executable, writable, size);
+			return RegionStatus::failed;
+		}
 		base_ = executable;
 		delta_ = writable - executable;
 		granules_ = granules;
@@ -621,10 +684,53 @@ public:
 		const auto count = granules_for(size);
 		if (count > granules_ - first)
 			return true;
+		/* The caller wrote the range last and owns it until the granules are
+		 * free, so no thread writes it while it is retired. */
+		retire(mapping, count * region_granule);
 		os_unfair_lock_lock(&lock_);
 		used_.mark(first, count, false);
 		os_unfair_lock_unlock(&lock_);
 		return true;
+	}
+
+	/* Gives back the writable mapping's page-table entries for the whole pages
+	 * inside `size` bytes at `executable`. The caller owns the range, and no
+	 * thread writes any page of it until the call returns. */
+	void retire(void *executable, std::size_t size) noexcept
+	{
+		if (!ready() || !retiring_.load(std::memory_order_relaxed))
+			return;
+		auto *begin = static_cast<std::byte *>(executable);
+		if (!contains(begin) ||
+		    size > static_cast<std::size_t>(
+				   base_ + granules_ * region_granule - begin))
+			return;
+		/* base_ is page aligned, so the pages of the region are the
+		 * multiples of the granule from it. The range shrinks to the pages
+		 * it holds whole. */
+		const auto first = (static_cast<std::size_t>(begin - base_) +
+				    region_granule - 1U) / region_granule;
+		const auto last = (static_cast<std::size_t>(begin - base_) + size) /
+				  region_granule;
+		if (first >= last)
+			return;
+		begin = base_ + first * region_granule;
+		auto *const end = base_ + last * region_granule;
+		kern_return_t failure = KERN_SUCCESS;
+		switch (drop_entries(begin + delta_,
+			static_cast<std::size_t>(end - begin), failure)) {
+		case Retired::done:
+			return;
+		case Retired::refused:
+			stop_retiring(kept_note);
+			return;
+		case Retired::lost:
+			/* A range no thread can write would fault the next writer, and
+			 * that is a crash in a guest that nothing can tell from this
+			 * one. */
+			note_lost(failure);
+			std::abort();
+		}
 	}
 
 	[[nodiscard]] void *alias(void *executable) const noexcept
@@ -721,6 +827,85 @@ private:
 		return true;
 	}
 
+	static constexpr const char *kept_note =
+		"the kernel keeps the writable mapping's page-table entries, so the "
+		"region is charged twice in the footprint";
+
+	/* Dropping entries does not work here: the region goes on as it is and
+	 * says why once. */
+	void stop_retiring(const char *why) noexcept
+	{
+		if (retiring_.exchange(false))
+			note(why);
+	}
+
+	/* Whether every page of the `size` bytes at `start` lies in a mapping that
+	 * holds a wire. */
+	[[nodiscard]] static bool wired(const std::byte *start,
+		std::size_t size) noexcept
+	{
+		auto cursor = reinterpret_cast<vm_address_t>(start);
+		const auto end = cursor + size;
+		natural_t depth = 0;
+		while (cursor < end) {
+			auto address = cursor;
+			vm_size_t length = 0;
+			vm_region_submap_info_data_64_t information{};
+			mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+			if (vm_region_recurse_64(mach_task_self(), &address, &length,
+				    &depth,
+				    reinterpret_cast<vm_region_recurse_info_t>(&information),
+				    &count) != KERN_SUCCESS)
+				return false;
+			if (information.is_submap) {
+				++depth;
+				continue;
+			}
+			if (address > cursor || information.user_wired_count == 0)
+				return false;
+			cursor = address + length;
+		}
+		return true;
+	}
+
+	/* Makes `size` bytes of the writable mapping inaccessible and writable
+	 * again, which takes away the page-table entries of every page in it and
+	 * leaves each page wired. The caller owns the range: a thread that writes
+	 * it meanwhile faults. */
+	[[nodiscard]] static Retired drop_entries(std::byte *alias,
+		std::size_t size, kern_return_t &failure) noexcept
+	{
+#if UML_JIT_MEMORY_REGION_TEST
+		test_retirement_attempts.fetch_add(1);
+		if (test_refuses_retirement.load())
+			return Retired::refused;
+		if (test_unwires_on_retirement.load())
+			(void)munlock(alias, size);
+#endif
+		const auto address = reinterpret_cast<vm_address_t>(alias);
+		if (vm_protect(mach_task_self(), address, size, FALSE,
+			    VM_PROT_NONE) != KERN_SUCCESS)
+			return Retired::refused;
+		/* The same call that made the range writable before, on a range
+		 * that is still mapped: a second attempt is for a call the kernel
+		 * interrupted, which does not happen. */
+		for (int attempt = 0; attempt != 3; ++attempt) {
+			failure = vm_protect(mach_task_self(), address, size, FALSE,
+				VM_PROT_READ | VM_PROT_WRITE);
+			if (failure == KERN_SUCCESS)
+				return Retired::done;
+		}
+		return Retired::lost;
+	}
+
+	static void note_lost(kern_return_t failure) noexcept
+	{
+		std::fprintf(stderr,
+			"Kernarium: JIT memory: the writable mapping could not be made "
+			"writable again (kern_return_t %d)\n",
+			static_cast<int>(failure));
+	}
+
 	/* A region the debugger blessed and the process cannot use. */
 	static void give_back(std::byte *executable, std::byte *writable,
 		std::size_t size) noexcept
@@ -734,6 +919,9 @@ private:
 	std::mutex prepare_mutex_;
 	os_unfair_lock lock_ = OS_UNFAIR_LOCK_INIT;
 	std::atomic<bool> ready_{};
+	/* Whether the kernel lets the alias's entries go; false from its first
+	 * refusal. */
+	std::atomic<bool> retiring_{true};
 	bool spent_{};
 	std::byte *base_{};
 	std::ptrdiff_t delta_{};
@@ -758,6 +946,26 @@ void send_real_requests(bool send) noexcept
 void set_traced_probe(bool (*probe)() noexcept) noexcept
 {
 	test_traced_probe.store(probe);
+}
+
+void set_blessing(void (*bless)(void *, std::size_t) noexcept) noexcept
+{
+	test_blessing.store(bless);
+}
+
+void refuse_retirement(bool refuse) noexcept
+{
+	test_refuses_retirement.store(refuse);
+}
+
+void unwire_on_retirement(bool unwire) noexcept
+{
+	test_unwires_on_retirement.store(unwire);
+}
+
+unsigned retirement_attempts() noexcept
+{
+	return test_retirement_attempts.load();
 }
 
 int request(std::uint64_t command) noexcept
@@ -848,6 +1056,16 @@ void *writable_alias(void *executable) noexcept
 void invalidate_instruction_cache(void *code, std::size_t size)
 {
 	sys_icache_invalidate(code, size);
+}
+
+void retire_written_pages(void *executable, std::size_t size)
+{
+#if UML_JIT_MEMORY_REGION_ROUTE
+	region.retire(executable, size);
+#else
+	(void)executable;
+	(void)size;
+#endif
 }
 
 bool debugger_route() noexcept

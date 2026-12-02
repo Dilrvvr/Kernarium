@@ -1,0 +1,5 @@
+android
+[ ] com.android.internal.display.cutout.emulation.corner
+[x] com.android.systemui:accent
+[ ] android.kernarium.edges:edges_b
+[x] android.kernarium.edges:edges_a

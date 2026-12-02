@@ -44,3 +44,17 @@ uml_add_unit_test(NAME vhost-user-idle-transport
     COMMAND uml_vhost_user_idle_transport_tests
     TIMEOUT 120
     LABELS vhost-user)
+
+# The request gate's hold that waits for the guest's requests to be quiet, and
+# what the server tells the gate of the requests its device still owes an
+# answer: the gate alone, then the real transport with a device that defers.
+add_executable(uml_vhost_user_request_gate_quiet_tests request_gate_quiet_tests.cpp)
+target_include_directories(uml_vhost_user_request_gate_quiet_tests BEFORE PRIVATE
+    ${PROJECT_SOURCE_DIR}/tests/unit/gpu
+    ${PROJECT_SOURCE_DIR}/darwin/device/gpu)
+target_link_libraries(uml_vhost_user_request_gate_quiet_tests PRIVATE
+    UML::VhostUserTransport)
+uml_add_unit_test(NAME vhost-user-request-gate-quiet
+    COMMAND uml_vhost_user_request_gate_quiet_tests
+    TIMEOUT 120
+    LABELS vhost-user)

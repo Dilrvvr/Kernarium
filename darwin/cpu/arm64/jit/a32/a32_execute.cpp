@@ -23,6 +23,7 @@
 #include "cpu/arm64/aarch32/semantics.hpp"
 #include "cpu/arm64/fp_environment.hpp"
 #include "cpu/arm64/jit/jit_publication.hpp"
+#include "cpu/arm64/jit/jit_reservation_life.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/arm64/jit/jit_semantic_reservation.hpp"
 #include "cpu/arm64/memory.hpp"
@@ -254,6 +255,10 @@ extern "C" std::uint64_t uml_arm64_jit_a32_execute(
   const bool uses_software_reservation =
       establishes || cpu->exclusive_size != 0U;
   const auto run = [&]() noexcept {
+    if (establishes)
+      note_reservation_opened(*cpu, key);
+    else
+      note_store_exclusive(*cpu);
     const bool registered = establishes && begin_jit_reservation(*cpu);
     const auto result = execute_in_library(*cpu, *tlb, inst, key, itstate);
     if (establishes && cpu->exclusive_size != 0U &&

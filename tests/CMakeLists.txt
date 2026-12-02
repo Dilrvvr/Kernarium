@@ -120,6 +120,16 @@ if(UML_BUILD_TOOLING_TESTS)
     if(TARGET uml_arm64_aot_runtime)
         add_dependencies(tooling-test-binaries uml_arm64_aot_runtime)
     endif()
+    # arm64-jit-executor-product-carries-no-measurement reads this target's
+    # objects.
+    if(TARGET uml_arm64_jit_executor)
+        add_dependencies(tooling-test-binaries uml_arm64_jit_executor)
+    endif()
+    # arm64-jit-measurement-fails-packaging and
+    # arm64-jit-measurement-named-by-packaging read this target's objects.
+    if(TARGET uml_arm64_jit_measurement_probe)
+        add_dependencies(tooling-test-binaries uml_arm64_jit_measurement_probe)
+    endif()
     # memory-product-carries-no-count-audit reads this target's objects.
     if(TARGET uml_static_mmu)
         add_dependencies(tooling-test-binaries uml_static_mmu)

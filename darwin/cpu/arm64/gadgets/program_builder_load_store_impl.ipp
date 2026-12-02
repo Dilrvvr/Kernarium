@@ -226,6 +226,12 @@ DecodeResult decode_load_store(DecodeContext &context)
 		const auto offset = no_offset ? std::int64_t{0} :
 			sign_extend((instruction >> 12) & 0x1ffU, 9);
 		const unsigned transfer = instruction & 31U;
+		/* An SP base is checked for 16-byte alignment before the offset
+		 * is added. */
+		if (((instruction >> 5) & 31U) == 31U)
+			emit(words, operation == 0U ?
+				uml_arm64_gadget_atomic_sp_alignment_write :
+				uml_arm64_gadget_atomic_sp_alignment_read);
 		if (operation == 0U) {
 			emit(words, rcpc_store_gadgets[size][transfer == 31U]);
 		} else {
@@ -252,6 +258,10 @@ DecodeResult decode_load_store(DecodeContext &context)
 			const unsigned size = instruction >> 30;
 			const unsigned transfer = instruction & 31U;
 			const unsigned base = (instruction >> 5) & 31U;
+			if (base == 31U)
+				emit(words, load ?
+					uml_arm64_gadget_atomic_sp_alignment_read :
+					uml_arm64_gadget_atomic_sp_alignment_write);
 			emit(words, load ?
 				ordered_load_gadgets[size][transfer == 31U] :
 				ordered_store_gadgets[size][transfer == 31U]);

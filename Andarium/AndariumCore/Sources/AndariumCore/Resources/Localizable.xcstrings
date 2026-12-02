@@ -104,29 +104,6 @@
         }
       }
     },
-    "Andarium draws the virtual machine with Metal 4, which this %@ does not have, so the virtual machine cannot start here." : {
-      "comment" : "%@ is the device name: iPhone, iPad or Mac.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "AndariumはMetal 4で仮想マシンを描画しますが、この%@はMetal 4に対応していないため、ここでは仮想マシンを起動できません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium使用Metal 4绘制虚拟机，而此%@不支持Metal 4，因此虚拟机无法在此启动。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium使用Metal 4繪製虛擬機器，而此%@不支援Metal 4，因此虛擬機器無法在此啟動。"
-          }
-        }
-      }
-    },
     "Andarium ended while Android was running." : {
       "comment" : "Home's card after Andarium ended while Android was running, with no known cause.",
       "localizations" : {
@@ -259,6 +236,97 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android無法繼續執行"
+          }
+        }
+      }
+    },
+    "Android gets less memory, and iOS may close Andarium more often. A free Apple Account can keep this capability." : {
+      "comment" : "The text of Home's notice that this copy of Andarium was installed without Increased Memory Limit. \"this capability\" is the capability named in the title.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidが使えるメモリが少なくなり、iOSがAndariumを終了することが増えます。無料のAppleアカウントでも、この機能を維持できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android可用的内存会变少，iOS也可能更常关闭Andarium。免费的Apple账户也能保留此功能。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android可用的記憶體會變少，iOS也可能更常關閉Andarium。免費的Apple帳號也能保留此功能。"
+          }
+        }
+      }
+    },
+    "Android kept to the safe area" : {
+      "comment" : "Title of the session notice: Android did not take the whole screen of the device and kept to the area the system keeps safe. Android is the virtual machine's system.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidはセーフエリア内にとどまりました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android保持在安全区域内"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android維持在安全區域內"
+          }
+        }
+      }
+    },
+    "Android may be partly covered" : {
+      "comment" : "Title of the session notice for the option that extends Android to the bottom of the screen: Android could not be told where the screen's corners and the bar at the bottom are, so some of its content may sit under them. Android is the virtual machine's system.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidの一部が隠れることがあります"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android可能被部分遮住"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android可能被部分遮住"
+          }
+        }
+      }
+    },
+    "Android needs %@ free and has %@. Free some up in Android, or add storage with Resize." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidには%1$@の空き容量が必要ですが、%2$@しかありません。Android内で容量を空けるか、“サイズを変更”でストレージを増やしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android需要%1$@可用空间，但仅有%2$@。请在Android中释放空间，或使用“调整大小”增加存储空间。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android需要%1$@可用空間，但僅有%2$@。請在Android中釋出空間，或使用「調整大小」增加儲存空間。"
           }
         }
       }
@@ -400,25 +468,25 @@
         }
       }
     },
-    "Android was using almost all the memory iOS allows Andarium. A smaller memory size is safer." : {
+    "Android used almost all the memory iOS allows. A smaller size is safer." : {
       "comment" : "Home's card after iOS ended Andarium because the memory it used came near the limit.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "AndroidがiOSでAndariumに許可されているメモリのほぼすべてを使用していました。メモリサイズを小さくする方が安全です。"
+            "value" : "AndroidがiOSの許容するメモリをほぼ使い切りました。メモリを小さくすると安全です。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android几乎用尽了iOS允许Andarium使用的全部内存。较小的内存大小更安全。"
+            "value" : "Android几乎用尽了iOS允许的内存。较小的内存更安全。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android幾乎用盡了iOS允許Andarium使用的所有記憶體。較小的記憶體大小更安全。"
+            "value" : "Android幾乎用盡了iOS允許的記憶體。較小的記憶體更安全。"
           }
         }
       }
@@ -605,6 +673,29 @@
         }
       }
     },
+    "How to fix" : {
+      "comment" : "The button of Home's notice about a missing capability; it opens the project's notes on sideloading.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "対処方法"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如何解决"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如何解決"
+          }
+        }
+      }
+    },
     "If an app looks broken, swipe it away in Recents and open it again." : {
       "comment" : "Recents is Android's list of recent apps inside the virtual machine; use the virtual machine's own name for it.",
       "localizations" : {
@@ -624,6 +715,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "如果應用程式顯示異常，請在「最近使用的應用程式」中將其滑掉，然後重新開啟。"
+          }
+        }
+      }
+    },
+    "Installed without %@" : {
+      "comment" : "The title of Home's notice that this copy of Andarium was installed without one of the two capabilities its memory needs. The argument is Apple's English name of the capability, kept in every language.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@なしでインストールされています"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装时缺少%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安裝時缺少%@"
           }
         }
       }
@@ -673,25 +787,25 @@
         }
       }
     },
-    "iOS is likely to close Andarium with %@ of virtual machine memory on this %@. %@ or less is safer. Lower it with Edit under Virtual machine." : {
-      "comment" : "Arguments: virtual machine memory, device name, the safer size. Edit and Virtual machine are labels on Home.",
+    "iOS may close Andarium. Lower memory to %@ or less with Edit under Virtual machine." : {
+      "comment" : "The argument is the safer size. Edit and Virtual machine are labels on Home.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この%2$@で仮想マシンのメモリが%1$@の場合、iOSによってAndariumが終了される可能性が高くなります。%3$@以下にする方が安全です。“仮想マシン”の“編集”で下げてください。"
+            "value" : "iOSによってAndariumが終了されることがあります。“仮想マシン”の“編集”でメモリを%@以下に下げてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此%2$@上的虚拟机内存为%1$@时，iOS很可能会关闭Andarium。%3$@或更低更为安全。请使用“虚拟机”下的“编辑”降低内存。"
+            "value" : "iOS可能会关闭Andarium。请使用“虚拟机”下的“编辑”将内存降至%@或更低。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此%2$@上的虛擬機器記憶體為%1$@時，iOS很可能會關閉Andarium。%3$@或更低更為安全。請使用「虛擬機器」下的「編輯」降低記憶體。"
+            "value" : "iOS可能會關閉Andarium。請使用「虛擬機器」下的「編輯」將記憶體降至%@或更低。"
           }
         }
       }
@@ -741,6 +855,51 @@
         }
       }
     },
+    "It couldn’t take the whole screen this time. Restart Android to try again." : {
+      "comment" : "The sentence of the session notice that Android kept to the safe area: the whole-screen option could not be applied in this run.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今回は画面全体を使用できませんでした。もう一度試すには、Androidを再起動してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这次无法使用整个屏幕。请重新启动Android后再试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這次無法使用整個螢幕。請重新啟動Android後再試一次。"
+          }
+        }
+      }
+    },
+    "It last ran with a newer Andarium. Install a newer version, or erase the virtual machine to start over." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前回は新しいバージョンのAndariumで起動されています。新しいバージョンをインストールするか、仮想マシンを消去して最初からやり直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它上次是用更高版本的Andarium启动的。请安装更高版本，或抹掉虚拟机以重新开始。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它上次是以較新版本的Andarium啟動。請安裝較新的版本，或清除虛擬機器以重新開始。"
+          }
+        }
+      }
+    },
     "it was stopped from the boot screen" : {
       "comment" : "A clause of the line the end screen offers to copy, after \"Virtual machine ended:\".",
       "localizations" : {
@@ -760,6 +919,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已在啟動畫面停止"
+          }
+        }
+      }
+    },
+    "Its data needs a newer Andarium. Erase the virtual machine to start over with this one." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "データには新しいバージョンのAndariumが必要です。このバージョンで使うには、仮想マシンを消去して最初からやり直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其数据需要更高版本的Andarium。请抹掉虚拟机，以便用此版本重新开始。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其資料需要較新版本的Andarium。請清除虛擬機器，以便用此版本重新開始。"
+          }
+        }
+      }
+    },
+    "Its files don’t match this app version. Erase the virtual machine to start over." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ファイルがこのバージョンのアプリと一致しません。仮想マシンを消去して最初からやり直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其文件与此App版本不匹配。请抹掉虚拟机以重新开始。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其檔案與此App版本不相符。請清除虛擬機器以重新開始。"
           }
         }
       }
@@ -811,6 +1014,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "需要A14或更新的晶片"
+          }
+        }
+      }
+    },
+    "Opens the sideloading notes on GitHub." : {
+      "comment" : "The VoiceOver hint of the How to fix button.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHubでサイドロードの説明を開きます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在GitHub上打开旁加载说明。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在GitHub上打開側載說明。"
+          }
+        }
+      }
+    },
+    "Parts may sit under the corners or the bottom bar. Restart Android to try again." : {
+      "comment" : "The sentence of the session notice that Android may be partly covered: Android could not be told the screen's corners and the bar at the bottom in this run.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画面の角や下部のバーに一部が隠れることがあります。もう一度試すには、Androidを再起動してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分内容可能被屏幕圆角或底部横条遮住。请重新启动Android后再试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分內容可能被螢幕圓角或底部橫條遮住。請重新啟動Android後再試一次。"
           }
         }
       }
@@ -889,28 +1138,6 @@
         }
       }
     },
-    "The virtual machine doesn’t have enough free space to install this app (%@ needed, %@ available). Free some up in the virtual machine, or give it more storage with Resize." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの空き容量が足りないため、このアプリをインストールできません（必要：%@、空き：%@）。仮想マシン内で容量を空けるか、“サイズを変更”でストレージを増やしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机的可用空间不足，无法安装此应用（需要%@，可用%@）。请在虚拟机中释放一些空间，或使用“调整大小”为其增加存储空间。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器的可用空間不足，無法安裝此應用程式（需要%@，可用%@）。請在虛擬機器中釋出一些空間，或使用「調整大小」為其增加儲存空間。"
-          }
-        }
-      }
-    },
     "the virtual machine kept restarting" : {
       "comment" : "A clause of the line the end screen offers to copy, after \"Virtual machine ended:\".",
       "localizations" : {
@@ -934,46 +1161,25 @@
         }
       }
     },
-    "The virtual machine’s data uses a newer layout than this app version can open. Erase the virtual machine to start again with this one." : {
+    "The virtual machine needs Metal 4, which this %@ doesn’t have." : {
+      "comment" : "%@ is the device name: iPhone, iPad or Mac.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仮想マシンのデータは、このバージョンのアプリでは開けない新しい形式です。仮想マシンを消去して、このバージョンで最初からやり直してください。"
+            "value" : "仮想マシンにはMetal 4が必要ですが、この%@は対応していません。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "虚拟机数据的格式比此App版本支持的更新。请抹掉虚拟机，以便用此版本重新开始。"
+            "value" : "虚拟机需要Metal 4，而此%@不支持。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "虛擬機器資料的格式比此App版本支援的更新。請清除虛擬機器，以便用此版本重新開始。"
-          }
-        }
-      }
-    },
-    "The virtual machine’s files do not match this app version. Erase the virtual machine to start again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンのファイルがこのバージョンのアプリと一致しません。仮想マシンを消去して最初からやり直してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机的文件与此App版本不匹配。请抹掉虚拟机以重新开始。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器的檔案與此App版本不相符。請清除虛擬機器以重新開始。"
+            "value" : "虛擬機器需要Metal 4，而此%@不支援。"
           }
         }
       }
@@ -1001,89 +1207,96 @@
       }
     },
     "There isn’t enough free space on this %@ to install this app (%@ needed, %@ available). Free up space in Settings › General › %@ Storage and try again." : {
+      "comment" : "The first argument is the device name, the second the size the install needs, the third the size available and the fourth the device name again; the English reads them in another order.",
       "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installing needs %2$@ free, and this %1$@ has %3$@. Free up space in Settings › General › %4$@ Storage."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この%@の空き容量が足りないため、このアプリをインストールできません（必要：%@、空き：%@）。“設定”＞“一般”＞“%@ストレージ”で容量を空けてから、もう一度お試しください。"
+            "value" : "インストールには%2$@の空き容量が必要ですが、この%1$@には%3$@しかありません。“設定”＞“一般”＞“%4$@ストレージ”で容量を空けてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此%@的可用空间不足，无法安装此应用（需要%@，可用%@）。请在“设置”>“通用”>“%@储存空间”中释放空间，然后重试。"
+            "value" : "安装需要%2$@可用空间，此%1$@仅有%3$@。请在“设置”>“通用”>“%4$@储存空间”中释放空间。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此%@的可用空間不足，無法安裝此應用程式（需要%@，可用%@）。請在「設定」>「一般」>「%@儲存空間」中釋出空間，然後再試一次。"
+            "value" : "安裝需要%2$@可用空間，此%1$@僅有%3$@。請在「設定」>「一般」>「%4$@儲存空間」中釋出空間。"
           }
         }
       }
     },
-    "There’s no app in this file. Choose an .apk, .apks, .xapk or .apkm file that holds an app." : {
+    "There’s no app in this file. Choose an .apk, .apks, .xapk or .apkm file." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このファイルにはアプリが含まれていません。アプリを含む.apk、.apks、.xapk、.apkmのいずれかのファイルを選択してください。"
+            "value" : "このファイルにはアプリが含まれていません。.apk、.apks、.xapk、.apkmのいずれかのファイルを選択してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此文件中没有应用。请选择包含应用的.apk、.apks、.xapk或.apkm文件。"
+            "value" : "此文件中没有应用。请选择.apk、.apks、.xapk或.apkm文件。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此檔案中沒有應用程式。請選擇包含應用程式的.apk、.apks、.xapk或.apkm檔案。"
+            "value" : "此檔案中沒有應用程式。請選擇.apk、.apks、.xapk或.apkm檔案。"
           }
         }
       }
     },
-    "This app has no code for this device’s processor. Choose a version of the app made for ARM processors." : {
+    "This app isn’t made for ARM processors. Choose an ARM version of it." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このアプリには、このデバイスのプロセッサ用のコードがありません。ARMプロセッサ用のバージョンのアプリを選択してください。"
+            "value" : "このアプリはARMプロセッサ向けではありません。ARM向けのバージョンを選択してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此应用没有适用于此设备处理器的代码。请选择适用于ARM处理器的应用版本。"
+            "value" : "此应用不适用于ARM处理器。请选择适用于ARM的版本。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此應用程式沒有適用於此裝置處理器的程式碼。請選擇適用於ARM處理器的應用程式版本。"
+            "value" : "此應用程式不適用於ARM處理器。請選擇適用於ARM的版本。"
           }
         }
       }
     },
-    "This app version is older than the one the virtual machine last started with, and its data does not go back. Install a newer version of Andarium, or erase the virtual machine to start again with this one." : {
+    "This bundle is only for publishing. Choose an .apk, .apks, .xapk or .apkm file." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このアプリのバージョンは、仮想マシンが前回起動したときのバージョンより古く、仮想マシンのデータを古いバージョンに戻すことはできません。新しいバージョンのAndariumをインストールするか、仮想マシンを消去してこのバージョンで最初からやり直してください。"
+            "value" : "これは公開用のバンドルです。.apk、.apks、.xapk、.apkmのいずれかのファイルを選択してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此App版本比虚拟机上次启动时使用的版本更旧，且虚拟机数据无法降级到旧版本。请安装更高版本的Andarium，或抹掉虚拟机以使用此版本重新开始。"
+            "value" : "这是仅用于发布的应用包。请选择.apk、.apks、.xapk或.apkm文件。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此App版本比虛擬機器上次啟動時使用的版本更舊，且虛擬機器資料無法降級回舊版本。請安裝較新版本的Andarium，或清除虛擬機器以使用此版本重新開始。"
+            "value" : "這是僅用於發布的應用程式套件。請選擇.apk、.apks、.xapk或.apkm檔案。"
           }
         }
       }
@@ -1110,90 +1323,91 @@
         }
       }
     },
-    "This file is damaged or encrypted, so it can’t be installed. Download it again, or choose another file." : {
+    "This device has no room for the virtual machine without it. Enabling it needs a paid Apple Developer account." : {
+      "comment" : "The text of Home's notice that this copy of Andarium was installed without Extended Virtual Addressing, shown only where the device's address space holds no virtual machine at all. \"it\" is the capability named in the title.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このファイルは破損しているか暗号化されているため、インストールできません。もう一度ダウンロードするか、別のファイルを選択してください。"
+            "value" : "これがないと、このデバイスには仮想マシンを動かす余地がありません。有効にするには、有料のApple Developerアカウントが必要です。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此文件已损坏或已加密，因此无法安装。请重新下载，或选择其他文件。"
+            "value" : "没有它，此设备没有足够的空间运行虚拟机。启用它需要付费的Apple开发者账户。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此檔案已損毀或已加密，因此無法安裝。請重新下載，或選擇其他檔案。"
+            "value" : "沒有它，此裝置沒有足夠的空間執行虛擬機器。啟用它需要付費的Apple開發者帳號。"
           }
         }
       }
     },
-    "This file is damaged, or the parts of the app don’t fit together. Download it again, or choose another file." : {
+    "This file is damaged or encrypted. Download it again or choose another." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このファイルが破損しているか、アプリの各パーツが一致していません。もう一度ダウンロードするか、別のファイルを選択してください。"
+            "value" : "このファイルは破損しているか、暗号化されています。もう一度ダウンロードするか、別のファイルを選択してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此文件已损坏，或应用的各个部分不匹配。请重新下载，或选择其他文件。"
+            "value" : "此文件已损坏或已加密。请重新下载，或选择其他文件。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此檔案已損毀，或應用程式的各個部分不相符。請重新下載，或選擇其他檔案。"
+            "value" : "此檔案已損毀或已加密。請重新下載，或選擇其他檔案。"
           }
         }
       }
     },
-    "This file is encrypted, so it can’t be installed. Choose an app file that isn’t encrypted." : {
+    "This file is damaged or its parts don’t match. Download it again or choose another." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このファイルは暗号化されているため、インストールできません。暗号化されていないアプリのファイルを選択してください。"
+            "value" : "このファイルは破損しているか、パーツが一致しません。もう一度ダウンロードするか、別のファイルを選択してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此文件已加密，因此无法安装。请选择未加密的应用文件。"
+            "value" : "此文件已损坏或各部分不匹配。请重新下载，或选择其他文件。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此檔案已加密，因此無法安裝。請選擇未加密的應用程式檔案。"
+            "value" : "此檔案已損毀或各部分不相符。請重新下載，或選擇其他檔案。"
           }
         }
       }
     },
-    "This is an app bundle for publishing apps, which can’t be installed. Choose an .apk, .apks, .xapk or .apkm file." : {
+    "This file is encrypted. Choose one that isn’t." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "これはアプリを公開するためのアプリバンドルで、インストールできません。.apk、.apks、.xapk、.apkmのいずれかのファイルを選択してください。"
+            "value" : "このファイルは暗号化されています。暗号化されていないファイルを選択してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这是用于发布应用的应用包，无法安装。请选择.apk、.apks、.xapk或.apkm文件。"
+            "value" : "此文件已加密。请选择未加密的文件。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "這是用於發布應用程式的應用程式套件，無法安裝。請選擇.apk、.apks、.xapk或.apkm檔案。"
+            "value" : "此檔案已加密。請選擇未加密的檔案。"
           }
         }
       }

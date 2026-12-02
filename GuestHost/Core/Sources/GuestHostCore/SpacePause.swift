@@ -82,16 +82,14 @@ public struct SpacePause: Equatable, Sendable {
                 return "Only \(free) is free. Free up more space, then resume. \(guest) needs \(needed) free to continue."
                     + endingNote
             }
-            return "This device has \(free) of free space left, too little for \(guest) to keep writing. "
-                + "Free up space, then resume. \(guest) needs \(needed) free to continue." + endingNote
+            return "\(free) is free. Free up space, then resume: \(guest) needs \(needed) free." + endingNote
         case .notPaused:
             if stillShort {
-                return "Only \(free) is free, and \(guest) is still running. Shut it down before the space "
-                    + "runs out, or free up more space and check again. \(guest) needs \(needed) free to continue."
-                    + endingNote
+                return "Only \(free) is free. Shut \(guest) down before space runs out, or free up more and check "
+                    + "again: it needs \(needed)." + endingNote
             }
-            return "This device has \(free) of free space left and \(guest) could not be paused. Shut it "
-                + "down before the space runs out, or free up space and check again." + endingNote
+            return "Only \(free) is free. Shut \(guest) down before space runs out, or free up space and check again."
+                + endingNote
         }
     }
 }

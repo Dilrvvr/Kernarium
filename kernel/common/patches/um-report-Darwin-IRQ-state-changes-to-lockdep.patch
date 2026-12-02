@@ -185,18 +185,18 @@ index 445785ad9f7d919d26afa87b5cf8992dacfdba75..757777fb3aca3f35797b51a887eb2847
  
  void block_signals_hard(void)
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index f7e902e4c2d826156278182b2fc7df005be946af..a08cb179663fe2011be0990430f526e98886d380 100644
+index e8a3ef4ed1d507dbb487647144e0280c97220d7e..e76a57d9be49d6841476b60eeaecd203b00a2482 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
-@@ -377,7 +377,7 @@ void userspace(struct uml_pt_regs *registers)
+@@ -409,7 +409,7 @@ void userspace(struct uml_pt_regs *registers)
  		 * user mode; do the equivalent explicitly before both guest execution
  		 * and the syscall entry which follows it.
  		 */
 -		unblock_signals();
 +		darwin_unblock_signals_trace();
  
- 		int result = darwin_uml_vm_activate(mm_id == NULL ? 0 :
- 						    mm_id->darwin_generation);
+ 		current_mm_sync();
+ 		/* The active mapping generation is the process's live address space. Linux
 diff --git a/arch/um/os-Darwin/smp.c b/arch/um/os-Darwin/smp.c
 index fdcd611582555b1b5427e47f8af1de790c4821cf..ccb63c8552d74dd9111197b20604b8035c5181d7 100644
 --- a/arch/um/os-Darwin/smp.c

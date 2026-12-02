@@ -526,6 +526,24 @@ uml_add_guest_integration_test(
     TIMEOUT 600
     CPUS 2)
 
+# A host that reported one position and has nothing new since (`silent:`, which
+# only the GNSS test launcher takes) keeps its position reported: more than a
+# minute of whole precise epochs, the time advancing with the clock and the
+# accuracy widening as the device's README says.
+if(TARGET uml-darwin-gnss-test)
+    uml_add_guest_integration_test(
+        NAME guest-gnss-holds-fix
+        SCRIPT gnss/run_guest_gnss_holds_fix.py
+        EMULATOR uml-darwin-gnss-test
+        LABELS guest;gnss;kernel
+        TIMEOUT 600
+        CPUS 2)
+else()
+    message(FATAL_ERROR
+        "guest-gnss-holds-fix needs the GNSS test launcher "
+        "(uml-darwin-gnss-test, UML_BUILD_CLI)")
+endif()
+
 add_subdirectory(aarch32)
 add_subdirectory(android)
 add_subdirectory(aot)
@@ -632,6 +650,19 @@ uml_add_integration_test(
     LABELS launcher;boot
     TIMEOUT 180)
 
+# The `silent:` form of `--location` is the GNSS test launcher's alone: it takes
+# it and names a bad one, and the launcher above refuses it.
+if(TARGET uml-darwin-gnss-test)
+    uml_add_integration_test(
+        NAME launcher-gnss-test-location
+        COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/boot/run_launcher_refusals.py"
+            --emulator "$<TARGET_FILE:uml-darwin-gnss-test>"
+            --gnss-test-launcher
+        LABELS launcher;boot;gnss
+        TIMEOUT 120)
+endif()
+
 # A faulting nofault kernel read resumes at its recovery point.
 uml_add_guest_integration_test(
     NAME guest-kernel-nofault
@@ -689,6 +720,29 @@ uml_add_guest_integration_test(
     LABELS guest;kernel;smoke
     TIMEOUT 900
     CPUS 2)
+
+# Test support only: a library the runner inserts into the launcher
+# (DYLD_INSERT_LIBRARIES), which delays every commit of guest RAM to the host
+# and counts the pages written before their commit returned.
+add_library(uml_guest_ram_probe SHARED kernel/guest_ram_probe.cpp)
+set_target_properties(uml_guest_ram_probe PROPERTIES
+    PREFIX ""
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_options(uml_guest_ram_probe PRIVATE -Wall -Wextra -Werror)
+target_compile_features(uml_guest_ram_probe PRIVATE cxx_std_20)
+add_dependencies(integration-test-binaries uml_guest_ram_probe)
+
+# No page of a released chunk reaches its caller before the host's commit of
+# the chunk returns, with every vCPU allocating while each commit takes a
+# millisecond, and the kernel never commits past the end of RAM, which here is
+# not a whole number of chunks.
+uml_add_guest_integration_test(
+    NAME guest-ram-commit-order
+    SCRIPT kernel/run_guest_ram_commit_order.py
+    ARGS --probe-library $<TARGET_FILE:uml_guest_ram_probe>
+    LABELS guest;kernel;memory;smp
+    TIMEOUT 600
+    CPUS 4)
 
 # A management-console command that sends what the kernel prints to its client,
 # "sysrq s" as the host asks for it before a suspend, ends with its final reply
@@ -858,6 +912,21 @@ if(UML_TEST_APPLE_AUDIO)
         TIMEOUT 300
         CPUS 2)
 endif()
+
+# PCM device 0 has two playback substreams and the capture one: a second open
+# of the device takes the free playback substream, a third is refused, both
+# play at once at their own rate on the null audio output, one ends and opens
+# again beside the other, and the capture stream is where it was.
+uml_add_guest_integration_test(
+    NAME guest-virtio-sound-two-streams
+    SCRIPT support/run_guest_probe.py
+    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/audio/virtio_sound_two_streams_probe.py
+        --guest-argument=--audio-output=null
+        --console-failure "WARNING:|Oops|BUG:|Call Trace:"
+        --ncpus 2 --probe-timeout 90
+    LABELS guest;audio
+    TIMEOUT 300
+    CPUS 2)
 
 # Path and name strings copied from user memory keep their contract.
 uml_add_guest_integration_test(

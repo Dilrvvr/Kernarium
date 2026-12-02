@@ -50,10 +50,14 @@ struct Reg final {
  */
 class Machine final {
 public:
+  /* `entry_offset` is where the hot sequence starts and `data_offset` the
+   * page of its data, for a sequence that straddles the first page's end. */
   Machine(unsigned long generation, std::uint64_t base, bool hold,
-          std::size_t pages = 4)
+          std::size_t pages = 4, std::uint64_t entry_offset = 0,
+          std::uint64_t data_offset = page)
       : backing_{pages}, mapping_{generation, base, backing_, pages},
-        generation_{generation}, base_{base}, hold_{hold} {
+        generation_{generation}, base_{base}, entry_offset_{entry_offset},
+        data_offset_{data_offset}, hold_{hold} {
     backing_.put32(holder_offset, load_exclusive(3, false, 3, 7));
     backing_.put32(holder_offset + 4, system_call);
   }
@@ -66,7 +70,9 @@ public:
     code(offset, std::span{words.begin(), words.size()});
   }
   [[nodiscard]] std::uint64_t base() const { return base_; }
-  [[nodiscard]] std::uint64_t data() const { return base_ + page; }
+  [[nodiscard]] std::uint64_t entry() const { return base_ + entry_offset_; }
+  [[nodiscard]] std::uint64_t entry_offset() const { return entry_offset_; }
+  [[nodiscard]] std::uint64_t data() const { return base_ + data_offset_; }
   void put(std::uint64_t address, std::uint64_t value) {
     backing_.put64(address - base_, value);
   }
@@ -124,9 +130,11 @@ private:
   JitMapping mapping_;
   unsigned long generation_;
   std::uint64_t base_;
+  std::uint64_t entry_offset_;
+  std::uint64_t data_offset_;
   bool hold_;
-  arm64::JitExecutor executor_;
-  arm64::JitExecutor holder_;
+  arm64::JitExecutor executor_{legacy_jit_backend()};
+  arm64::JitExecutor holder_{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory_;
   arm64::CpuState holder_cpu_{};
 };
@@ -178,13 +186,13 @@ void build(Machine &machine, const Case &c, std::uint64_t memory_value) {
   std::vector<std::uint32_t> words(c.shape->words.begin(),
                                    c.shape->words.begin() + c.shape->length);
   words.resize(16, system_call);
-  machine.code(0, words);
+  machine.code(machine.entry_offset(), words);
   machine.put(machine.data(), memory_value);
 }
 
 [[nodiscard]] arm64::CpuState initial(const Machine &machine, const Case &c,
                                       bool exit_path) {
-  auto cpu = start(machine.base(), {});
+  auto cpu = start(machine.entry(), {});
   cpu.registers[c.shape->base] = machine.data();
   for (const auto &reg : c.registers)
     cpu.registers[reg.index] = reg.value;
@@ -229,7 +237,7 @@ void exit_path(Machine &machine, const Case &c) {
   auto cpu = before;
   std::size_t executed = 0;
   require(machine.block(cpu, executed) == EngineEvent::continued);
-  require(executed == 1U && cpu.pc == machine.base() + 4U);
+  require(executed == 1U && cpu.pc == machine.entry() + 4U);
   require(cpu.exclusive_size == (std::size_t{1} << c.shape->size));
   require(cpu.nzcv == before.nzcv);
   for (unsigned index = 0; index < 31U; ++index) {
@@ -260,6 +268,28 @@ void hot_shapes_fuse_and_roll_back(bool tracked) {
     success_path(machine, c);
     exit_path(machine, c);
     machine.end();
+  }
+}
+
+/*
+ * Every hot sequence with a page boundary after each of its words: the block
+ * reads on into the next page and runs the sequence whole, the exit path
+ * discards it, and both variants agree.
+ */
+void sequences_straddle_a_page(bool tracked) {
+  unsigned long generation = tracked ? 10'470U : 10'465U;
+  for (const auto &c : cases()) {
+    for (std::size_t before = 1; before < c.shape->length; ++before) {
+      const auto base =
+          std::uint64_t{0x2c0'0000U} + 0x20'0000U * (generation % 5U);
+      const auto entry = page - before * 4U;
+      Machine machine{generation++, base, tracked, 4, entry, 2U * page};
+      machine.begin();
+      success_path(machine, c);
+      exit_path(machine, c);
+      success_path(machine, c);
+      machine.end();
+    }
   }
 }
 
@@ -494,6 +524,96 @@ void faults_are_the_semantic_paths(bool tracked) {
 }
 
 /*
+ * The monitor ends as a whole. A fused run replaces the software reservation
+ * an unfused load-exclusive opened before it, and ends it with its store, so
+ * the vCPU is left with no size and no key: nothing that asks whether the
+ * vCPU holds a monitor (the executor's reconciliation, an entry into
+ * ahead-of-time code) may meet a stale one. The emitted clears store the key
+ * with the size; the executor does not tidy a key when a block returns.
+ */
+void a_fused_run_ends_the_whole_monitor(bool tracked) {
+  Machine machine{static_cast<unsigned long>(tracked ? 10'511U : 10'510U),
+                  0x3c0'0000U, tracked};
+  machine.code(0, {shape_j1.words[0], shape_j1.words[1], shape_j1.words[2],
+                   shape_j1.words[3], shape_j1.words[4], system_call});
+  /* An unfused load-exclusive: the word after it is no word of a run. */
+  machine.code(0x200, {load_exclusive(3, false, 5, 6), load_x(7, 6),
+                       system_call});
+  machine.put(machine.data(), 0U);
+  machine.begin();
+  auto cpu = start(machine.base() + 0x200U,
+                   {{6, machine.data()}, {19, machine.data()}});
+  std::size_t executed = 0;
+  require(machine.block(cpu, executed) == EngineEvent::continued);
+  require(executed == 1U && cpu.exclusive_size == 8U &&
+          cpu.exclusive_key != 0U);
+  cpu.pc = machine.base();
+  require(machine.block(cpu, executed) == EngineEvent::continued);
+  require(executed >= 5U);
+  require(cpu.exclusive_size == 0U && cpu.exclusive_key == 0U);
+  machine.end();
+}
+
+/* A block that holds no exclusive leaves the monitor's fields as they were:
+ * the engines agree on a monitor the guest never touched, which the
+ * instruction corpus compares, so the executor does not tidy a key whose size
+ * is zero when a block returns. */
+void a_block_without_exclusives_leaves_the_monitor_alone(bool tracked) {
+  Machine machine{static_cast<unsigned long>(tracked ? 10'513U : 10'512U),
+                  0x3c4'0000U, tracked};
+  machine.code(0, {nop, nop, system_call});
+  machine.begin();
+  auto cpu = start(machine.base(), {});
+  const auto sentinel = machine.base() + page;
+  cpu.exclusive_key = sentinel;
+  std::size_t retired = 0;
+  require(machine.run(cpu, retired) == EngineEvent::system_call);
+  require(cpu.exclusive_size == 0U && cpu.exclusive_key == sentinel);
+  machine.end();
+}
+
+/*
+ * A CLREX ends its block. The vCPU's reservation ends with the monitor, and
+ * the executor ends it when a block returns, so the words after the CLREX run
+ * as ordinary code and not as the store-tracked variant that a reservation
+ * calls for. The block holds the CLREX alone, in the plain and the tracked
+ * translation; the words after it follow at once.
+ */
+void clrex_ends_its_block(bool tracked) {
+  constexpr std::uint32_t clrex = 0xd503'3f5fU;
+  const auto add_x1 = add_sub_immediate(true, false, false, 1, 1, 1);
+  const auto add_x2 = add_sub_immediate(true, false, false, 2, 2, 2);
+  const std::array<std::uint32_t, 4> guest{clrex, add_x1, add_x2, system_call};
+  const auto compiled = tracked ? jit_test::compile_tracked_block(0x2f00'0000U, guest)
+                                : jit_test::compile_block(0x2f00'0000U, guest);
+  require(compiled.guest_instructions == 1U);
+
+  Machine machine{static_cast<unsigned long>(tracked ? 10'515U : 10'514U),
+                  0x3c8'0000U, tracked};
+  machine.code(0, std::span{guest});
+  machine.code(0x200, {load_exclusive(3, false, 5, 6), load_x(7, 6),
+                       system_call});
+  machine.put(machine.data(), 0U);
+  machine.begin();
+  auto cpu = start(machine.base() + 0x200U, {{6, machine.data()}});
+  std::size_t executed = 0;
+  require(machine.block(cpu, executed) == EngineEvent::continued);
+  require(executed == 1U && cpu.exclusive_size == 8U);
+  require(jit_test::exclusive_monitor_state_for_testing().active_reservations != 0U);
+  /* The CLREX returns alone, the reservation is over, and the rest runs on. */
+  cpu.pc = machine.base();
+  require(machine.block(cpu, executed) == EngineEvent::continued);
+  require(executed == 1U && cpu.pc == machine.base() + 4U);
+  require(cpu.exclusive_size == 0U && cpu.exclusive_key == 0U);
+  require(jit_test::exclusive_monitor_state_for_testing().active_reservations ==
+          (tracked ? 1U : 0U));
+  std::size_t retired = 0;
+  require(machine.run(cpu, retired) == EngineEvent::system_call);
+  require(cpu.registers[1] == 1U && cpu.registers[2] == 2U);
+  machine.end();
+}
+
+/*
  * Every class of word a run may hold, against the semantic path: the same
  * program and state run once through the fused block and once single-stepped,
  * and the registers, the flags and the memory must agree. A side exit is taken
@@ -589,6 +709,16 @@ void every_word_class_matches_the_semantic_path(bool tracked) {
       {{logical_register(true, 2, true, 6, 3, 4, 1, 4)}},
       {{logical_register(true, 3, false, 6, 3, 4)}},
       {{logical_register(false, 3, true, 6, 3, 4)}},
+      /* A register the run reads and writes, then stores: the shadow takes
+       * the write, the guest's register is published after the store. */
+      {{logical_register(true, 1, false, 6, 6, 3)}},
+      {{add_sub_register(true, true, false, 6, 6, 9)},
+       {add_sub_register(true, true, true, 31, 3, 6)},
+       {0x5400'0001U, true},
+       {add_sub_register(true, true, false, 6, 9, 4)}},
+      {{logical_register(true, 1, false, 7, 7, 3)},
+       {add_sub_immediate(true, false, false, 6, 7, 1)}},
+
       /* The zero register as a source, a destination and a status. */
       {{logical_register(true, 1, false, 6, 31, 3)}},
       {{add_sub_register(true, false, false, 6, 3, 31)}},
@@ -645,6 +775,229 @@ void every_word_class_matches_the_semantic_path(bool tracked) {
   require(fused_runs > programs.size());
 }
 
+/*
+ * LDXP and STXP: the pair of registers is one access of eight or sixteen
+ * bytes, alignment and translation included, and every run of one agrees
+ * with the semantic path on the registers, the flags, both words of memory,
+ * the fault a bad address raises and the instructions retired.
+ */
+struct PairFinal final {
+  std::array<std::uint64_t, 31> registers;
+  std::uint32_t nzcv;
+  std::uint64_t memory;
+  std::uint64_t memory_high;
+  /* What the program retired, which a host store that fails now and then, as
+   * any may, makes more than the semantic path's: not compared. */
+  std::size_t retired;
+  EngineEvent event;
+  std::uint64_t fault_address;
+  [[nodiscard]] bool operator==(const PairFinal &other) const {
+    return registers == other.registers && nzcv == other.nzcv &&
+           memory == other.memory && memory_high == other.memory_high &&
+           event == other.event && fault_address == other.fault_address;
+  }
+};
+
+struct PairProgram final {
+  bool wide;
+  bool acquire;
+  bool release;
+  std::vector<Middle> middles;
+  unsigned store_rt;
+  unsigned store_rt2;
+};
+
+[[nodiscard]] PairFinal
+run_pair_program(const PairProgram &program, std::uint64_t memory_value,
+                 std::uint64_t memory_high, std::uint32_t nzcv,
+                 std::uint64_t x4, std::int64_t address_offset,
+                 unsigned long generation, bool single_step, bool tracked,
+                 std::size_t *first_block) {
+  Machine machine{generation, 0x380'0000U, tracked};
+  std::vector<std::uint32_t> words{
+      load_pair_exclusive(program.wide, program.acquire, 3, 8, 1)};
+  const auto end = program.middles.size() + 3U;
+  for (const auto &middle : program.middles) {
+    auto word = middle.word;
+    if (middle.exit) {
+      const auto offset =
+          static_cast<std::uint32_t>(end - words.size()) & 0x7ffffU;
+      if ((word & 0xff00'0010U) == 0x5400'0000U ||
+          (word & 0x7e00'0000U) == 0x3400'0000U)
+        word = (word & ~(0x7ffffU << 5U)) | (offset << 5U);
+      else
+        word = (word & ~(0x3fffU << 5U)) | ((offset & 0x3fffU) << 5U);
+    }
+    words.push_back(word);
+  }
+  words.push_back(store_pair_exclusive(program.wide, program.release, 5,
+                                       program.store_rt, program.store_rt2,
+                                       1));
+  words.push_back(compare_branch(false, true, 5,
+                                 -static_cast<int>(words.size())));
+  words.push_back(system_call);
+  machine.code(0, words);
+  machine.put(machine.data(), memory_value);
+  machine.put(machine.data() + 8U, memory_high);
+  machine.executor().set_single_step(single_step);
+  machine.begin();
+  const std::uint64_t address =
+      address_offset == INT64_MIN
+          ? 0x6000'0000U
+          : machine.data() + static_cast<std::uint64_t>(address_offset);
+  auto cpu = start(machine.base(), {{1, address}, {4, x4},
+                                    {6, 0x1111'2222'3333'4444ULL}, {7, 5},
+                                    {8, 0x8000'0000'0000'0001ULL},
+                                    {9, 0xffff'ffffULL}, {20, 0x2020}});
+  cpu.nzcv = nzcv;
+  PairFinal result{};
+  std::size_t first = 0;
+  auto event = machine.block(cpu, first);
+  result.retired = first;
+  if (first_block != nullptr)
+    *first_block = first;
+  if (event == EngineEvent::continued) {
+    std::size_t retired = 0;
+    event = machine.run(cpu, retired, 400U);
+    result.retired += retired;
+  }
+  result.event = event;
+  if (event != EngineEvent::system_call)
+    result.fault_address = machine.executor().fault_address();
+  for (unsigned index = 0; index < 31U; ++index)
+    result.registers[index] = cpu.registers[index];
+  result.nzcv = cpu.nzcv;
+  result.memory = machine.get(machine.data());
+  result.memory_high = machine.get(machine.data() + 8U);
+  machine.end();
+  return result;
+}
+
+void pair_runs_match_the_semantic_path(bool tracked) {
+  const auto add = [](bool wide, unsigned rd, unsigned rn, unsigned imm) {
+    return add_sub_immediate(wide, false, false, rd, rn, imm);
+  };
+  std::vector<PairProgram> programs;
+  for (const bool wide : {true, false}) {
+    programs.push_back({wide, false, false, {}, 3, 8});
+    programs.push_back({wide, true, true, {}, 3, 8});
+    programs.push_back({wide, false, false, {{add(wide, 3, 3, 1)}}, 3, 8});
+    programs.push_back(
+        {wide, true, true, {{add(wide, 3, 3, 1)}, {add(wide, 8, 8, 1)}}, 3, 8});
+    programs.push_back(
+        {wide, false, false,
+         {{add_sub_immediate(wide, false, true, 3, 3, 1)},
+          {logical_register(wide, 1, false, 8, 8, 3)}},
+         3, 8});
+    // Other registers than the load's, built from them.
+    programs.push_back(
+        {wide, false, false,
+         {{add_sub_register(wide, false, false, 6, 3, 4)},
+          {logical_register(wide, 2, false, 7, 8, 4)}},
+         6, 7});
+    programs.push_back({wide, false, false, {}, 8, 3}); // the pair swapped
+    programs.push_back({wide, false, false, {}, 3, 3});
+    programs.push_back({wide, false, false, {}, 31, 31}); // the zero register
+    programs.push_back({wide, false, false, {{add(wide, 3, 3, 1)}}, 3, 31});
+    // A compare-and-swap of the pair, and a side exit on a register.
+    programs.push_back(
+        {wide, true, true,
+         {{add_sub_register(wide, true, true, 31, 3, 4)},
+          {0x5400'0001U, true},
+          {logical_register(wide, 2, false, 6, 3, 8)}},
+         6, 8});
+    programs.push_back({wide, false, false,
+                        {{compare_branch(wide, true, 3, 0), true},
+                         {add(wide, 6, 8, 2)}},
+                        6, 8});
+  }
+  const std::array<std::uint64_t, 4> memories{
+      0x0123'4567'89ab'cdefULL, 0, 0x8000'0000'0000'0000ULL,
+      0xffff'ffff'ffff'ffffULL};
+  const std::array<std::uint32_t, 2> flags{0x0000'0000U, 0x6000'0000U};
+  unsigned long generation = tracked ? 10'900U : 10'800U;
+  for (const auto &program : programs) {
+    for (const auto memory : memories) {
+      for (const auto nzcv : flags) {
+        for (const auto x4 : {std::uint64_t{0x1111}, memory}) {
+          std::size_t first = 0;
+          const auto high = ~memory;
+          const auto native = run_pair_program(
+              program, memory, high, nzcv, x4, 0, generation++, false, tracked,
+              &first);
+          const auto control = run_pair_program(
+              program, memory, high, nzcv, x4, 0, generation++, true, tracked,
+              nullptr);
+          if (!(native == control)) {
+            std::fprintf(stderr,
+                         "pair program %zu memory %llx nzcv %x tracked %d\n",
+                         static_cast<std::size_t>(&program - programs.data()),
+                         static_cast<unsigned long long>(memory), nzcv,
+                         tracked);
+            for (unsigned r = 0; r < 31; ++r)
+              if (native.registers[r] != control.registers[r])
+                std::fprintf(stderr, "  x%u native %llx control %llx\n", r,
+                             static_cast<unsigned long long>(native.registers[r]),
+                             static_cast<unsigned long long>(control.registers[r]));
+            std::fprintf(stderr,
+                         "  memory %llx %llx / %llx %llx retired %zu %zu\n",
+                         static_cast<unsigned long long>(native.memory),
+                         static_cast<unsigned long long>(native.memory_high),
+                         static_cast<unsigned long long>(control.memory),
+                         static_cast<unsigned long long>(control.memory_high),
+                         native.retired, control.retired);
+          }
+          require(native == control);
+          require(native.event == EngineEvent::system_call);
+          /* The block that opens the program retires its whole run, unless
+           * the program leaves it. */
+          const bool leaves = std::any_of(
+              program.middles.begin(), program.middles.end(),
+              [](const Middle &m) { return m.exit; });
+          require(leaves || first >= program.middles.size() + 3U);
+        }
+      }
+    }
+  }
+}
+
+/* A pair that spans two sixteen-byte granules, or lies at an address that is
+ * not mapped, faults as the single instruction does and reads or writes
+ * nothing. One that is merely not aligned to its whole but stays within a
+ * granule is the semantic path's: the fused run declines it to the helper, and
+ * the two agree. */
+void pair_faults_are_the_semantic_paths(bool tracked) {
+  unsigned long generation = tracked ? 10'980U : 10'960U;
+  for (const bool wide : {true, false}) {
+    const PairProgram program{wide, false, false,
+                              {{add_sub_immediate(wide, false, false, 3, 3, 1)}},
+                              3, 8};
+    const std::int64_t spanning[] = {wide ? 8 : 12, wide ? 1 : 9,
+                                     wide ? 3 : 13, INT64_MIN};
+    for (const auto offset : spanning) {
+      const auto native = run_pair_program(program, 7, 9, 0, 0, offset,
+                                           generation++, false, tracked,
+                                           nullptr);
+      const auto control = run_pair_program(program, 7, 9, 0, 0, offset,
+                                            generation++, true, tracked,
+                                            nullptr);
+      require(native == control);
+      require(native.event != EngineEvent::system_call);
+      require(native.memory == 7U && native.memory_high == 9U);
+    }
+    const std::int64_t within[] = {1, 2, 3, 4, wide ? 0 : 5};
+    for (const auto offset : within) {
+      const auto native = run_pair_program(program, 7, 9, 0, 0, offset,
+                                           generation++, false, tracked,
+                                           nullptr);
+      const auto control = run_pair_program(program, 7, 9, 0, 0, offset,
+                                            generation++, true, tracked,
+                                            nullptr);
+      require(native == control);
+    }
+  }
+}
+
 } // namespace
 
 int main() {
@@ -652,12 +1005,18 @@ int main() {
   require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 10));
   for (const bool tracked : {false, true}) {
     hot_shapes_fuse_and_roll_back(tracked);
+    sequences_straddle_a_page(tracked);
     interior_store_entries_are_ordinary_code(tracked);
     recursive_lock_makes_progress(tracked);
     incoming_flags_under_scratch_pressure(tracked);
     a_run_beyond_the_pool_declines(tracked);
     faults_are_the_semantic_paths(tracked);
     every_word_class_matches_the_semantic_path(tracked);
+    a_fused_run_ends_the_whole_monitor(tracked);
+    a_block_without_exclusives_leaves_the_monitor_alone(tracked);
+    clrex_ends_its_block(tracked);
+    pair_runs_match_the_semantic_path(tracked);
+    pair_faults_are_the_semantic_paths(tracked);
   }
   return 0;
 }

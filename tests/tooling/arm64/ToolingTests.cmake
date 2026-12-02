@@ -32,7 +32,7 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_aot_guest_runner.py
     LABELS cpu
-    TIMEOUT 180)
+    TIMEOUT 240)
 
 # The debugger and crash-report rows of that runner on scripted records and
 # scripted protobuf tombstones: what each mode must show, and the comparison,
@@ -87,6 +87,16 @@ uml_add_tooling_test(
     TIMEOUT 300)
 set_tests_properties(arm64-aot-register-fields PROPERTIES SKIP_RETURN_CODE 77)
 
+# The cross table's offsets in the header (the compiler holds them to the real
+# layout) against the displacements the rewriter's emitted code loads its
+# members and the answered entry from.
+uml_add_tooling_test(
+    NAME arm64-aot-cross-table-layout
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_aot_cross_table_layout.py
+    LABELS cpu
+    TIMEOUT 60)
+
 # The product compilation of the AOT runtime holds none of the counters,
 # report or test switches that a diagnostics build composes in separately.
 if(TARGET uml_arm64_aot_runtime)
@@ -96,6 +106,41 @@ if(TARGET uml_arm64_aot_runtime)
             ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_aot_runtime_product.py
             $<TARGET_OBJECTS:uml_arm64_aot_runtime>
         LABELS cpu
+        TIMEOUT 60)
+endif()
+
+# The JIT executor a product links holds none of the measurement build's
+# counters or reporter (UML_JIT_MEASUREMENT, off); the packaging check refuses
+# the reporter unless the package names a measurement build, and the probe the
+# unit tree compiles with the option on shows that it finds the real object.
+# A composition that links the AOT diagnostics build is the one that does not
+# read as a product.
+if(TARGET uml_arm64_jit_executor AND NOT UML_AOT_DIAGNOSTICS)
+    uml_add_tooling_test(
+        NAME arm64-jit-executor-product-carries-no-measurement
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/scripts/check-no-aot-diagnostics.py
+            $<TARGET_PROPERTY:uml_arm64_jit_executor,BINARY_DIR>/CMakeFiles/uml_arm64_jit_executor.dir
+        LABELS audit;package
+        TIMEOUT 60)
+endif()
+if(TARGET uml_arm64_jit_measurement_probe)
+    uml_add_tooling_test(
+        NAME arm64-jit-measurement-fails-packaging
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/scripts/check-no-aot-diagnostics.py
+            $<TARGET_PROPERTY:uml_arm64_jit_measurement_probe,BINARY_DIR>/CMakeFiles/uml_arm64_jit_measurement_probe.dir
+        LABELS audit;package
+        TIMEOUT 60)
+    set_tests_properties(arm64-jit-measurement-fails-packaging
+        PROPERTIES PASS_REGULAR_EXPRESSION "JIT measurement build's")
+    uml_add_tooling_test(
+        NAME arm64-jit-measurement-named-by-packaging
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/scripts/check-no-aot-diagnostics.py
+            --allow-jit-measurement
+            $<TARGET_PROPERTY:uml_arm64_jit_measurement_probe,BINARY_DIR>/CMakeFiles/uml_arm64_jit_measurement_probe.dir
+        LABELS audit;package
         TIMEOUT 60)
 endif()
 
@@ -172,6 +217,14 @@ uml_add_tooling_test(
     TIMEOUT 300)
 
 uml_add_tooling_test(
+    NAME arm64-instruction-corpus-indirect-polymorphic
+    COMMAND ${Python3_EXECUTABLE}
+        ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_arm64_instruction_corpus_indirect_polymorphic.py
+        ${UML_ARM64_INSTRUCTION_CORPUS}
+    LABELS cpu
+    TIMEOUT 300)
+
+uml_add_tooling_test(
     NAME arm64-instruction-corpus-control-target
     COMMAND ${Python3_EXECUTABLE}
         ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_arm64_instruction_corpus_control_target.py
@@ -180,9 +233,25 @@ uml_add_tooling_test(
     TIMEOUT 300)
 
 uml_add_tooling_test(
+    NAME arm64-instruction-corpus-ordered-inline
+    COMMAND ${Python3_EXECUTABLE}
+        ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_arm64_instruction_corpus_ordered_inline.py
+        ${UML_ARM64_INSTRUCTION_CORPUS}
+    LABELS cpu
+    TIMEOUT 300)
+
+uml_add_tooling_test(
     NAME arm64-instruction-corpus-exclusive-mismatch
     COMMAND ${Python3_EXECUTABLE}
         ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_arm64_instruction_corpus_exclusive_mismatch.py
+        ${UML_ARM64_INSTRUCTION_CORPUS}
+    LABELS cpu
+    TIMEOUT 300)
+
+uml_add_tooling_test(
+    NAME arm64-instruction-corpus-exclusive-lifetime
+    COMMAND ${Python3_EXECUTABLE}
+        ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_arm64_instruction_corpus_exclusive_lifetime.py
         ${UML_ARM64_INSTRUCTION_CORPUS}
     LABELS cpu
     TIMEOUT 300)

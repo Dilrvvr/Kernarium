@@ -5,9 +5,11 @@
 #include "../../darwin/device/camera/camera_tiers.hpp"
 #include "../../darwin/platform/apple/os_address_space.hpp"
 #include "../../darwin/platform/apple/os_memory_limit.hpp"
+#include "../../darwin/platform/apple/os_process_entitlements.hpp"
 #include "../../darwin/runtime/guest_memory_budget.hpp"
 
 #import <Foundation/Foundation.h>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
@@ -15,11 +17,13 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <mutex>
+#include <optional>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/proc.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
+#include <utility>
 
 namespace {
 
@@ -27,10 +31,6 @@ std::mutex selectionMutex;
 std::atomic<const kernarium_runtime_api*> selectedApi;
 uint32_t selectedFlavor;
 bool selectionAttempted;
-/* The selected runtime's automation extensions (KernariumRuntime.h), or null:
- * a release runtime does not export them. */
-int (*automationJobAtStart)(void);
-int (*automationHoldDelayMs)(void);
 /* The runtime relay can still call into the loader while exit() destroys
  * ordinary statics. Keep its lock and retained handler alive together. */
 struct ConsoleOutputHandlerState final {
@@ -61,6 +61,34 @@ struct MemoryPressureHandlerState final {
     KernariumMemoryPressureHandler handler {nil};
 };
 MemoryPressureHandlerState& memoryPressure = *new MemoryPressureHandlerState;
+/* And for the audio activity, with the same lifetime: the sound thread can
+ * still deliver an event while exit() runs.
+ *
+ * What waits for the main queue is bounded. The events are kept in a ring of
+ * `pendingLimit` plain entries, with no handler: the main queue calls the
+ * handler that is set when it delivers each one. When the main queue is busy
+ * and the ring is full, the sound thread drops the oldest waiting event and
+ * goes on, so it never waits, holds no block and the application's memory does
+ * not grow with a guest that cycles its stream. What the application hears is
+ * therefore the events in order with a gap at the front of a burst, and the
+ * last event it hears is always the latest one the guest's sound reported, so
+ * its picture of the sound ends on the current state. One block drains the
+ * ring on the main queue at a time. */
+struct AudioActivityHandlerState final {
+    static constexpr std::size_t pendingLimit = 32;
+    struct Pending final {
+        int event {};
+        int detail {};
+    };
+    std::mutex handlerMutex;
+    KernariumAudioActivityHandler handler {nil};
+    // Guarded by handlerMutex.
+    std::array<Pending, pendingLimit> pending;
+    std::size_t first {};
+    std::size_t count {};
+    bool drainQueued {};
+};
+AudioActivityHandlerState& audioActivity = *new AudioActivityHandlerState;
 /* And for the input status. */
 std::mutex inputStatusHandlerMutex;
 std::mutex inputStatusRegistrationMutex;
@@ -207,6 +235,77 @@ void updateMemoryPressureForwarder(const kernarium_runtime_api* runtime)
     }
     runtime->set_memory_pressure_callback(
         wanted ? forwardMemoryPressure : nullptr, nullptr);
+}
+
+/* Delivers what waits, on the main queue, in the order it came, to the handler
+ * that is set at each call: the strong reference is taken under the mutex and
+ * the call is made outside it, so that a handler may set another from inside
+ * its call and is not released while it runs. A burst that is longer than one
+ * block delivers is finished by the next one, so that the main queue is shared
+ * with what else is queued on it. */
+void drainAudioActivity()
+{
+    std::size_t due;
+    {
+        std::lock_guard lock(audioActivity.handlerMutex);
+        due = audioActivity.count;
+    }
+    for (; due != 0U; --due) {
+        AudioActivityHandlerState::Pending item;
+        KernariumAudioActivityHandler handler;
+        {
+            std::lock_guard lock(audioActivity.handlerMutex);
+            if (audioActivity.count == 0U)
+                break;
+            item = audioActivity.pending[audioActivity.first];
+            audioActivity.first =
+                (audioActivity.first + 1U) % AudioActivityHandlerState::pendingLimit;
+            --audioActivity.count;
+            handler = audioActivity.handler;
+        }
+        if (handler != nil)
+            handler(item.event, item.detail);
+    }
+    bool more;
+    {
+        std::lock_guard lock(audioActivity.handlerMutex);
+        more = audioActivity.count != 0U;
+        audioActivity.drainQueued = more;
+    }
+    if (more)
+        dispatch_async(dispatch_get_main_queue(), ^{
+            drainAudioActivity();
+        });
+}
+
+/* Runs on the runtime's sound thread, inside the runtime's call, so it only
+ * queues the event for the main queue, within the bound above, and holds no
+ * block. */
+void forwardAudioActivity(void*, int event, int detail)
+{
+    bool schedule = false;
+    {
+        std::lock_guard lock(audioActivity.handlerMutex);
+        if (audioActivity.handler == nil)
+            return;
+        auto& state = audioActivity;
+        if (state.count == AudioActivityHandlerState::pendingLimit) {
+            state.first = (state.first + 1U) % AudioActivityHandlerState::pendingLimit;
+            --state.count;
+        }
+        const auto slot =
+            (state.first + state.count) % AudioActivityHandlerState::pendingLimit;
+        state.pending[slot] = {event, detail};
+        ++state.count;
+        if (!state.drainQueued) {
+            state.drainQueued = true;
+            schedule = true;
+        }
+    }
+    if (schedule)
+        dispatch_async(dispatch_get_main_queue(), ^{
+            drainAudioActivity();
+        });
 }
 
 /* Runs on a runtime thread, inside the runtime's call, so it only hands the
@@ -387,11 +486,44 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         api->set_camera_state_callback == nullptr ||
         api->set_camera_rotation == nullptr ||
         api->plan_camera_reserve == nullptr ||
-        api->set_memory_pressure_callback == nullptr) {
+        api->set_memory_pressure_callback == nullptr ||
+        api->set_audio_activity_callback == nullptr ||
+        api->set_audio_background == nullptr ||
+        api->get_audio_activity == nullptr ||
+        api->jit_matches_prepared == nullptr ||
+        api->hold_gpu_when_idle == nullptr ||
+        api->set_android_display_edges == nullptr ||
+        api->set_background_qos == nullptr ||
+        api->set_audio_media_paused == nullptr ||
+        api->read_gpu_waiters == nullptr ||
+        api->set_audio_cushion == nullptr ||
+        api->audio_cushion_command == nullptr) {
         std::fputs("Kernarium: runtime API validation failed\n", stderr);
         return false;
     }
     return true;
+}
+
+/* Makes the runtime the selected one and gives it the handlers the application
+ * has set. The audio activity forwarder is registered once, before the runtime
+ * is published, so that no call of the application reaches a runtime that has
+ * none, and the application's handler setter never calls the runtime. The rest
+ * is published first: a setter that stores its handler after the registrations
+ * below have read it finds the runtime published and registers it itself, and
+ * one that finds none stored its handler before the publication, so the
+ * registration here reads it. Either way the registration is not lost; the
+ * registrations of one handler are serialized by its own registration mutex,
+ * so a setter and this call cannot interleave them. */
+void publishRuntime(const kernarium_runtime_api* api)
+{
+    api->set_audio_activity_callback(forwardAudioActivity, nullptr);
+    selectedApi.store(api, std::memory_order_seq_cst);
+    updateConsoleOutputForwarder(api);
+    updateRestartForwarder(api);
+    updateLocationReceiverForwarder(api);
+    updateCameraStateForwarder(api);
+    updateMemoryPressureForwarder(api);
+    updateInputStatusForwarder(api);
 }
 
 /* `prefix` names the framework for `guestFlavor`; the caller has resolved it.
@@ -436,21 +568,8 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         return -1;
     }
 
-    updateConsoleOutputForwarder(api);
-    updateRestartForwarder(api);
-    updateLocationReceiverForwarder(api);
-    updateCameraStateForwarder(api);
-    updateMemoryPressureForwarder(api);
-    updateInputStatusForwarder(api);
-    /* Optional: only a runtime built for automation has it. */
-    automationJobAtStart = reinterpret_cast<int (*)(void)>(
-        dlsym(handle, "kernarium_runtime_automation_job_at_start"));
-    (void)dlerror();
-    automationHoldDelayMs = reinterpret_cast<int (*)(void)>(
-        dlsym(handle, "kernarium_runtime_automation_hold_delay_ms"));
-    (void)dlerror();
     selectedFlavor = guestFlavor;
-    selectedApi.store(api, std::memory_order_release);
+    publishRuntime(api);
     std::printf(
         "Kernarium: loaded runtime %s\n",
         framework.lastPathComponent.UTF8String);
@@ -459,7 +578,7 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
 
 [[nodiscard]] const kernarium_runtime_api* api() noexcept
 {
-    return selectedApi.load(std::memory_order_acquire);
+    return selectedApi.load(std::memory_order_seq_cst);
 }
 
 } // namespace
@@ -549,10 +668,36 @@ extern "C" int kernarium_runtime_loader_set_gpu_hold(int held)
     return runtime == nullptr ? -1 : runtime->set_gpu_hold(held);
 }
 
+extern "C" int kernarium_runtime_loader_hold_gpu_when_idle(
+    uint32_t quietMs,
+    uint32_t limitMs,
+    kernarium_runtime_gpu_idle_hold* report)
+{
+    const kernarium_runtime_api* runtime = api();
+    if (runtime == nullptr) {
+        /* No guest, so nothing was waited for; a report too small is refused
+         * as the runtime refuses it. */
+        if (report != nullptr) {
+            if (report->struct_size < sizeof(*report))
+                return -EINVAL;
+            report->outcome = KERNARIUM_RUNTIME_GPU_IDLE_NO_GUEST;
+            report->waited_ms = 0;
+        }
+        return -1;
+    }
+    return runtime->hold_gpu_when_idle(quietMs, limitMs, report);
+}
+
 extern "C" int kernarium_runtime_loader_set_background_throttle(int enabled)
 {
     const kernarium_runtime_api* runtime = api();
     return runtime == nullptr ? -1 : runtime->set_background_throttle(enabled);
+}
+
+extern "C" int kernarium_runtime_loader_set_background_qos(int raised)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr ? -1 : runtime->set_background_qos(raised);
 }
 
 extern "C" int kernarium_runtime_loader_set_frame_sink(
@@ -618,6 +763,38 @@ uml::runtime::guest_memory::LaunchMemorySet launchMemorySet(
         parameters.headroom_mib);
 }
 
+/* Whether the process is a macOS process (a Mac application, or an iOS
+ * application on a Mac): the runtime puts the kernel in the macOS window. */
+bool processIsMacosWindow()
+{
+#if TARGET_OS_OSX
+    return true;
+#else
+    return NSProcessInfo.processInfo.isiOSAppOnMac;
+#endif
+}
+
+/* The widest run of address space free above the lowest address a native
+ * window may begin at, for an application the system limits to a small span
+ * (signed without Extended Virtual Addressing); nothing for every other
+ * process. One walk of the map, at the first answer, before any run of the
+ * process has reserved a window of its own, shared by the memory ceiling and
+ * the reading of the entitlements, and a run of none is a byte, so a measured
+ * run is never taken for an unmeasured one. */
+std::optional<uint64_t> limitedAddressRun()
+{
+    static const std::optional<uint64_t> run = [] () -> std::optional<uint64_t> {
+        if (processIsMacosWindow())
+            return std::nullopt;
+        const auto measured = uml::platform::os_limited_free_address_run(
+            uml::runtime::guest_memory::native_window_floor_bytes);
+        if (!measured)
+            return std::nullopt;
+        return *measured > 0 ? *measured : uint64_t{1};
+    }();
+    return run;
+}
+
 /* C of runtime/guest_memory_budget.hpp for this process: the window the
  * runtime puts the kernel in (a macOS process, and an iOS application on a Mac,
  * get the macOS window; a device and the Simulator get the signed iOS
@@ -638,20 +815,8 @@ uint32_t guestMemoryCeilingMiB()
 {
     static const uint32_t ceiling = [] {
         NSProcessInfo* info = NSProcessInfo.processInfo;
-#if TARGET_OS_OSX
-        const bool macosWindow = true;
-#else
-        const bool macosWindow = info.isiOSAppOnMac;
-#endif
-        uint64_t addressSpace = 0;
-        if (!macosWindow) {
-            const auto run = uml::platform::os_limited_free_address_run(
-                uml::runtime::guest_memory::native_window_floor_bytes);
-            /* A measured run is never taken for an unmeasured one: a run of
-             * none is a byte, and no window fits it. */
-            if (run)
-                addressSpace = *run > 0 ? *run : 1;
-        }
+        const bool macosWindow = processIsMacosWindow();
+        const uint64_t addressSpace = limitedAddressRun().value_or(0);
         const uint32_t answer =
             uml::runtime::guest_memory::process_guest_memory_ceiling_mib(
                 macosWindow, info.physicalMemory, addressSpace);
@@ -666,6 +831,39 @@ uint32_t guestMemoryCeilingMiB()
         return answer;
     }();
     return ceiling;
+}
+
+/* The kind of process this is, for the reading of the entitlements. */
+uml::platform::EntitlementPlatform entitlementPlatform()
+{
+#if TARGET_OS_OSX
+    return uml::platform::EntitlementPlatform::macos;
+#elif TARGET_OS_SIMULATOR
+    return uml::platform::EntitlementPlatform::ios_simulator;
+#else
+    return NSProcessInfo.processInfo.isiOSAppOnMac
+        ? uml::platform::EntitlementPlatform::ios_app_on_mac
+        : uml::platform::EntitlementPlatform::ios_device;
+#endif
+}
+
+/* The process's two capabilities, read once at the first answer. A device's
+ * reading is the one line of the log that says what the decision was made
+ * from. */
+const uml::platform::ProcessEntitlementReading& processEntitlements()
+{
+    static const uml::platform::ProcessEntitlementReading reading = [] {
+        const auto platform = entitlementPlatform();
+        const auto read = uml::platform::os_read_process_entitlements(
+            platform, limitedAddressRun(),
+            uml::runtime::guest_memory::measured_address_space_guest_memory_mib(
+                limitedAddressRun()));
+        if (platform == uml::platform::EntitlementPlatform::ios_device)
+            std::fprintf(stderr, "Kernarium: entitlements: %s\n",
+                uml::platform::describe_process_entitlements(read).c_str());
+        return read;
+    }();
+    return reading;
 }
 
 } // namespace
@@ -706,6 +904,29 @@ extern "C" uint32_t kernarium_runtime_loader_maximum_guest_memory_mib_for_limit(
         guestProcessorCount,
         launchMemorySet(parameters),
         guestMemoryCeilingMiB());
+}
+
+extern "C" kernarium_memory_entitlements
+kernarium_runtime_loader_memory_entitlements(void)
+{
+    const auto& reading = processEntitlements();
+    return {
+        .increased_memory_limit =
+            static_cast<uint8_t>(reading.result.increased_memory_limit),
+        .extended_virtual_addressing =
+            static_cast<uint8_t>(reading.result.extended_virtual_addressing),
+        .increased_memory_limit_key =
+            static_cast<uint8_t>(reading.inputs.keys.increased_memory_limit),
+        .extended_virtual_addressing_key = static_cast<uint8_t>(
+            reading.inputs.keys.extended_virtual_addressing),
+        .largest_free_address_known =
+            static_cast<uint8_t>(reading.inputs.largest_free_va_bytes ? 1 : 0),
+        .physical_memory_bytes = reading.inputs.physical_memory_bytes,
+        .memory_limit_bytes = reading.inputs.memory_limit_bytes,
+        .max_address_bytes = reading.inputs.max_address,
+        .largest_free_address_bytes =
+            reading.inputs.largest_free_va_bytes.value_or(0),
+    };
 }
 
 extern "C" uint32_t kernarium_runtime_loader_guest_memory_ceiling_mib(void)
@@ -969,6 +1190,57 @@ extern "C" void kernarium_runtime_loader_set_memory_pressure_handler(
         updateMemoryPressureForwarder(runtime);
 }
 
+extern "C" void kernarium_runtime_loader_set_audio_activity_handler(
+    KernariumAudioActivityHandler handler)
+{
+    KernariumAudioActivityHandler replacement = [handler copy];
+    __attribute__((objc_precise_lifetime)) KernariumAudioActivityHandler replaced;
+    {
+        std::lock_guard lock(audioActivity.handlerMutex);
+        replaced = audioActivity.handler;
+        audioActivity.handler = replacement;
+    }
+    // The replaced block is released at the end of this call, outside the
+    // lock, by the thread that replaced it.
+    (void)replaced;
+}
+
+extern "C" int kernarium_runtime_loader_audio_activity(int* _Nullable stream, int* _Nullable silence)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr ? -ENODEV : runtime->get_audio_activity(stream, silence);
+}
+
+extern "C" int kernarium_runtime_loader_set_audio_background(int mode)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr ? -ENODEV : runtime->set_audio_background(mode);
+}
+
+extern "C" int kernarium_runtime_loader_set_audio_media_paused(int paused)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr ? -ENODEV : runtime->set_audio_media_paused(paused);
+}
+
+extern "C" int kernarium_runtime_loader_set_audio_cushion(uint32_t milliseconds)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr ? -ENODEV : runtime->set_audio_cushion(milliseconds);
+}
+
+extern "C" int kernarium_runtime_loader_audio_cushion_command(int command)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr ? -ENODEV : runtime->audio_cushion_command(command);
+}
+
+extern "C" int kernarium_runtime_loader_set_android_display_edges(const char* _Nullable value)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr ? -ENODEV : runtime->set_android_display_edges(value);
+}
+
 extern "C" int kernarium_runtime_loader_set_camera_rotation(uint32_t degrees)
 {
     const kernarium_runtime_api* runtime = api();
@@ -1061,13 +1333,6 @@ extern "C" int kernarium_runtime_loader_connect_vsock(
         runtime->connect_vsock(port, timeoutMilliseconds);
 }
 
-extern "C" int kernarium_runtime_loader_automation_hold_delay_ms(void)
-{
-    return api() != nullptr && automationHoldDelayMs != nullptr
-        ? automationHoldDelayMs()
-        : 0;
-}
-
 extern "C" int kernarium_runtime_loader_prepare_jit(
     int enable,
     uint32_t guestMemoryMiB,
@@ -1077,6 +1342,16 @@ extern "C" int kernarium_runtime_loader_prepare_jit(
     return runtime == nullptr
         ? KERNARIUM_RUNTIME_JIT_UNSUPPORTED
         : runtime->prepare_jit(enable, guestMemoryMiB, guestProcessorCount);
+}
+
+extern "C" int kernarium_runtime_loader_jit_matches_prepared(
+    uint32_t guestMemoryMiB,
+    uint32_t guestProcessorCount)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr
+        ? 0
+        : runtime->jit_matches_prepared(guestMemoryMiB, guestProcessorCount);
 }
 
 extern "C" int kernarium_runtime_loader_debugger_attached(void)
@@ -1109,18 +1384,18 @@ extern "C" int kernarium_runtime_loader_read_graphics_memory(
     return runtime == nullptr ? -ENODEV : runtime->read_graphics_memory(memory);
 }
 
+extern "C" int kernarium_runtime_loader_read_gpu_waiters(
+    kernarium_runtime_gpu_waiters* waiters)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr ? -ENODEV : runtime->read_gpu_waiters(waiters);
+}
+
 extern "C" int kernarium_runtime_loader_read_guest_memory(
     kernarium_runtime_guest_memory* memory)
 {
     const kernarium_runtime_api* runtime = api();
     return runtime == nullptr ? -ENODEV : runtime->read_guest_memory(memory);
-}
-
-extern "C" int kernarium_runtime_loader_automation_job_at_start(void)
-{
-    return api() != nullptr && automationJobAtStart != nullptr
-        ? automationJobAtStart()
-        : 0;
 }
 
 extern "C" int kernarium_runtime_loader_send_console_input(

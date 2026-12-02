@@ -61,12 +61,6 @@ uml_add_tooling_test(
     TIMEOUT 120)
 
 uml_add_tooling_test(
-    NAME dependency-ios-static-xcframework-verifier
-    COMMAND ${PROJECT_SOURCE_DIR}/tests/tooling/dependencies/test_verify_ios_static_xcframework.sh
-    LABELS dependency
-    TIMEOUT 60)
-
-uml_add_tooling_test(
     NAME dependency-kernel-host-tools-prefix-verifier
     COMMAND ${PROJECT_SOURCE_DIR}/tests/tooling/dependencies/test_verify_kernel_host_tools_prefix.sh
     LABELS dependency
@@ -82,7 +76,7 @@ uml_add_tooling_test(
     NAME dependency-verify-read-only
     COMMAND ${PROJECT_SOURCE_DIR}/tests/tooling/dependencies/test_verify_read_only.sh
     LABELS dependency
-    # Six refused builds each validate the dependency manifest first.
+    # Four refused builds each validate the dependency manifest first.
     TIMEOUT 900)
 
 uml_add_tooling_test(

@@ -14,6 +14,8 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import copy
+import hashlib
+import importlib.util
 import json
 import pathlib
 import subprocess
@@ -41,6 +43,7 @@ APPROVED_PARAGRAPH = (
 )
 ROW_TITLE = "Translated system libraries"
 SWIFT = REPOSITORY / "Andarium/Andarium/Shared/Acknowledgements.swift"
+MAGISK = REPOSITORY / "android/lineage-24/metadata/magisk.env"
 CATALOG = REPOSITORY / "Andarium/Localization/Localizable.xcstrings"
 
 
@@ -59,7 +62,7 @@ class AcknowledgementsTests(unittest.TestCase):
     def test_the_inputs_are_not_empty(self) -> None:
         # A checker that finds nothing to check proves nothing.
         self.assertGreaterEqual(len(self.frameworks), 5)
-        self.assertGreaterEqual(len(self.components), 13)
+        self.assertGreaterEqual(len(self.components), 10)
         self.assertIn("KRuntime_Android_6_18_4K", self.frameworks)
         self.assertIn("mesa", self.components)
         self.assertIn("libslirp", self.components)
@@ -92,9 +95,9 @@ class AcknowledgementsTests(unittest.TestCase):
         self.assertTrue(any("newlib" in line for line in found), found)
 
     def test_a_stale_entry_fails(self) -> None:
-        found = ack.check_document(self.document, self.frameworks - {"LibZstd"}, self.components - {"zstd-decompression"})
-        self.assertTrue(any("LibZstd is not embedded" in line for line in found), found)
-        self.assertTrue(any("zstd-decompression is in no iOS device prefix" in line for line in found), found)
+        found = ack.check_document(self.document, self.frameworks - {"MesaEGL"}, self.components - {"libslirp"})
+        self.assertTrue(any("MesaEGL is not embedded" in line for line in found), found)
+        self.assertTrue(any("libslirp is in no iOS device prefix" in line for line in found), found)
 
     def test_a_project_needs_its_fields_and_text(self) -> None:
         for field in ("name", "copyright", "license", "spdx"):
@@ -145,7 +148,7 @@ class TranslatedLibrariesTests(unittest.TestCase):
         self.assertEqual(self.project["parent"], "android")
         self.assertEqual(self.project["requires_framework"], ack.AOT_FRAMEWORK)
         self.assertEqual(self.project["name"], ROW_TITLE)
-        self.assertEqual(len(self.project["texts"]), 30)
+        self.assertEqual(len(self.project["texts"]), 44)
         titles = [notice["title"] for notice in self.project["texts"]]
         self.assertTrue(all(title.strip() for title in titles))
         self.assertEqual(titles, sorted(titles, key=str.lower))
@@ -184,13 +187,13 @@ class TranslatedLibrariesTests(unittest.TestCase):
                 {"id": "a1", "text": apache}, {"id": "c3", "text": "=====\nZ notice\n"}]},
         ]
         with mock.patch.object(ack.release_artifact, "verify", return_value={}):
-            notices = ack.translated_notices(self.artifact(libraries))
+            notices, _ = ack.translated_notices(self.artifact(libraries))
         self.assertEqual([n["title"] for n in notices],
                          ["Apache License", "Permission is hereby granted, free of charge.", "Z notice"])
         self.assertEqual(notices[0]["text"].split(), apache.split())
         # The same notice under one identifier with texts that differ in white space: one entry.
         with mock.patch.object(ack.release_artifact, "verify", return_value={}):
-            self.assertEqual(ack.translated_notices(self.artifact(list(reversed(libraries)))), notices)
+            self.assertEqual(ack.translated_notices(self.artifact(list(reversed(libraries))))[0], notices)
 
     def test_an_artifact_that_is_not_one_or_has_no_notice_is_refused(self) -> None:
         empty = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -200,6 +203,17 @@ class TranslatedLibrariesTests(unittest.TestCase):
         with mock.patch.object(ack.release_artifact, "verify", return_value={}):
             with self.assertRaises(ack.Problem):
                 ack.translated_notices(self.artifact([{"path": "/p", "labels": [], "notices": []}]))
+
+    def test_licences_that_do_not_list_notices_are_refused(self) -> None:
+        for licences in ({}, {"libraries": None}, {"libraries": [{"path": "/p"}]},
+                         {"libraries": [{"notices": [{"id": "a"}]}]}, {"libraries": []}):
+            with self.subTest(licences=licences), self.assertRaises(ack.Problem):
+                ack.notices_of(licences)
+
+    def test_the_entry_the_archive_check_derives_is_the_one_the_resource_carries(self) -> None:
+        # scripts/check-embedded-artifacts.py renders the entry it expects with
+        # this function; the resource is written with it.
+        self.assertEqual(self.project, ack.translated_project(self.project["texts"]))
 
     def test_without_an_accepted_artifact_one_must_be_named(self) -> None:
         root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -219,6 +233,74 @@ class TranslatedLibrariesTests(unittest.TestCase):
             for language, localization in entry["localizations"].items():
                 self.assertEqual(localization["stringUnit"]["state"], "translated", language)
                 self.assertTrue(localization["stringUnit"]["value"].strip(), language)
+
+
+class GeneratedFromTests(unittest.TestCase):
+    """The resource records the licence list it was generated from, which the
+    archive check compares with the accepted AOT artifact's."""
+
+    def setUp(self) -> None:
+        self.document = json.loads(ack.RESOURCE.read_text(encoding="utf-8"))
+
+    def test_the_resource_records_the_digest_of_the_notices_it_was_generated_from(self) -> None:
+        digest = self.document[ack.GENERATED_FROM][ack.AOT_LICENCES_KEY]
+        self.assertRegex(digest, r"^[0-9a-f]{64}$")
+
+    def test_a_resource_without_a_well_formed_digest_fails(self) -> None:
+        frameworks, components = ack.embedded_frameworks(), ack.device_components()
+        for label, change in (
+            ("absent", lambda d: d.pop(ack.GENERATED_FROM)),
+            ("not an object", lambda d: d.__setitem__(ack.GENERATED_FROM, "x")),
+            ("no digest", lambda d: d[ack.GENERATED_FROM].clear()),
+            ("short", lambda d: d[ack.GENERATED_FROM].update({ack.AOT_LICENCES_KEY: "ab" * 31})),
+            ("upper case", lambda d: d[ack.GENERATED_FROM].update({ack.AOT_LICENCES_KEY: "AB" * 32})),
+            ("not text", lambda d: d[ack.GENERATED_FROM].update({ack.AOT_LICENCES_KEY: 7})),
+        ):
+            with self.subTest(label):
+                document = copy.deepcopy(self.document)
+                change(document)
+                found = ack.check_document(document, frameworks, components)
+                self.assertTrue(any(ack.AOT_LICENCES_KEY in line for line in found), found)
+
+    def test_the_digest_is_that_of_the_licences_the_notices_were_read_from(self) -> None:
+        directory = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        libraries = [{"path": "/system/lib64/a.so", "labels": [], "notices": [{"id": "a", "text": "Notice A\n"}]}]
+        (directory / "licences.json").write_text(
+            json.dumps({"release_id": "x", "libraries": libraries}), encoding="utf-8")
+        with mock.patch.object(ack.release_artifact, "verify", return_value={}):
+            _, digest = ack.translated_notices(directory)
+        self.assertEqual(digest, hashlib.sha256((directory / "licences.json").read_bytes()).hexdigest())
+
+    def test_the_generator_writes_the_digest_it_was_given(self) -> None:
+        class Texts:
+            """Any license file, with the placeholder the MIT template fills."""
+
+            def read(self, source, relative, **options):
+                return "Permission is granted.\n\nCopyright (c) <year> <copyright holders>\n"
+
+            def agreeing(self, copies):
+                return self.read(*copies[0])
+
+        document = ack.build(Texts(), [{"title": "Notice", "text": "Notice"}], "cd" * 32)  # type: ignore[arg-type]
+        self.assertEqual(document[ack.GENERATED_FROM], {ack.AOT_LICENCES_KEY: "cd" * 32})
+        self.assertEqual(json.loads(ack.render(document))[ack.GENERATED_FROM], document[ack.GENERATED_FROM])
+
+    def test_the_archive_check_reads_the_keys_the_generator_writes(self) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "check_embedded_artifacts", REPOSITORY / "scripts/check-embedded-artifacts.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual(module.ACKNOWLEDGEMENTS_FROM, ack.GENERATED_FROM)
+        self.assertEqual(module.ACKNOWLEDGEMENTS_LICENCES, ack.AOT_LICENCES_KEY)
+        self.assertEqual(REPOSITORY / module.ACKNOWLEDGEMENTS, ack.RESOURCE)
+        self.assertEqual(module.BUNDLED_ACKNOWLEDGEMENTS, ack.RESOURCE.name)
+        self.assertEqual(REPOSITORY / module.ACKNOWLEDGEMENTS_GENERATOR, SCRIPT)
+
+    def test_the_magisk_version_the_pages_state_is_the_releases(self) -> None:
+        # The one thing of the Android release besides the AOT notices that the
+        # generator states: the tag that the source of Magisk is named at.
+        text = MAGISK.read_text(encoding="utf-8")
+        self.assertIn(f"LINEAGE24_MAGISK_VERSION='{ack.MAGISK_VERSION}'", text)
 
 
 class RootProjectsTests(unittest.TestCase):

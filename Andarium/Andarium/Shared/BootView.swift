@@ -16,9 +16,10 @@ import SwiftUI
 /// for it (`NoGoogleNotice.showsOnBoot`).
 ///
 /// A start that has run for three minutes (`SlowStart`; eight for a first
-/// start and the first after an update) without reaching Android puts a notice
+/// start and for the first after an update, unless that one boots Magisk)
+/// without reaching Android puts a notice
 /// above the steps: what the screen is waiting for, the step and the time, Stop
-/// (which asks first).
+/// (which asks first) and, where Send feedback is compiled in, Send feedback.
 /// The boot goes on behind it, and it goes away when the boot completes. There
 /// is no way to dismiss it. It sits above the steps and pushes them down;
 /// where the screen is short, the screen scrolls.
@@ -64,8 +65,8 @@ struct BootView: View {
         .onCardHalf(.boot)
         .background { backdrop }
         // The screen is dark over the guest's display, whatever the system's
-        // appearance is. UIKit presents the Stop alert in the window's
-        // appearance, which a SwiftUI preference leaves
+        // appearance is. UIKit presents the Stop alert and the feedback sheet
+        // in the window's appearance, which a SwiftUI preference leaves
         // alone: the window is asked for dark while this screen is in it.
         // Recovery's own screen follows the system, and so does what follows
         // the boot.
@@ -144,7 +145,7 @@ struct BootView: View {
             steps[0] = Step(title: steps[0].title, detail: detail, seconds: 0)
         }
         if model.preparingJit {
-            steps[0] = Step(title: steps[0].title, detail: JitStatus.preparing, seconds: 0)
+            steps[0] = Step(title: steps[0].title, detail: JitStatusLook.preparing.title, seconds: 0)
         }
         // A start with root that puts the Magisk app in the guest has one more
         // step, after Startup; no other start does (`RootAppStep`).
@@ -249,21 +250,6 @@ struct BootView: View {
                 .modifier(BootPanel(dimmed: dimmed, radius: 22))
             }
 
-            if let sentence = model.jitLastStart?.fallbackSentence {
-                Label {
-                    Text(sentence)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: "bolt.slash.fill")
-                        .foregroundStyle(Color.accentColor)
-                }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .modifier(BootPanel(dimmed: dimmed, radius: 22))
-            }
-
             // Last, below every sentence the boot says of itself.
             if NoGoogleNotice.showsOnBoot(kind, firstBootPending: model.bootStartedUnfinished) {
                 NoGoogleBootNote()
@@ -312,7 +298,7 @@ struct BootView: View {
                     .foregroundStyle(Color.accentColor)
             }
             .accessibilityAddTraits(.isHeader)
-            Text("The virtual machine is still starting. You can keep waiting, or stop it. To start it again after stopping, close Andarium in the App Switcher and open it again.")
+            Text("You can keep waiting, or stop it. To start again after a stop, close and reopen Andarium.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -337,15 +323,24 @@ struct BootView: View {
         .accessibilityIdentifier("boot-slow-notice")
     }
 
-    /// Stop is the application's ordinary size: 44 points at the
+    /// The notice has Send feedback beside Stop.
+    private var offersFeedback: Bool {
+        #if FEEDBACK_MAIL
+        model.feedbackAddress != nil
+        #else
+        false
+        #endif
+    }
+
+    /// Both buttons are the application's ordinary size: 44 points at the
     /// default text size, as the end screen's Copy report is, and no less at
     /// any size (the minimum touch target). The bordered style pads its label
     /// by 7 points above and below, so a label this tall makes 44.
     private static let slowButtonLabelHeight: CGFloat = 30
 
-    /// In a row (`EqualWidthRow`) only where the label fits at its own width;
-    /// stacked, a label wraps. Stop's label is as wide as its longer state, so
-    /// that choosing it moves nothing.
+    /// Side by side, at one width (`EqualWidthRow`), only where both labels fit
+    /// at their own; stacked, a label wraps. Stop's label is as wide as its
+    /// longer state, so that choosing it moves nothing.
     @ViewBuilder
     private func slowButtons(lineLimit: Int?, axis: Axis) -> some View {
         let layout = axis == .horizontal
@@ -358,7 +353,9 @@ struct BootView: View {
                     stopLabel(stopping: true, lineLimit: lineLimit, axis: axis).hidden()
                     stopLabel(stopping: model.slowStart.stopping, lineLimit: lineLimit, axis: axis)
                 }
-                .frame(minHeight: Self.slowButtonLabelHeight)
+                // Beside Send feedback, one width with it; alone, as wide as
+                // its label and no more.
+                .frame(maxWidth: offersFeedback ? .infinity : nil, minHeight: Self.slowButtonLabelHeight)
             }
             .buttonStyle(.bordered)
             .tint(.red)
@@ -380,6 +377,23 @@ struct BootView: View {
             // dark alert's glass, this one 4.1:1 to 4.7:1. After the alert,
             // so the alert is inside it; Stop's own red is inside it too.
             .tint(alertIsDark ? Self.darkAlertTint : Color.accentColor)
+            #if FEEDBACK_MAIL
+            if model.feedbackAddress != nil {
+                Button {
+                    model.feedbackFromBoot = true
+                } label: {
+                    Text("Send feedback", tableName: "Feedback")
+                        .font(.body.weight(.semibold))
+                        .lineLimit(lineLimit)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: axis == .horizontal, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: Self.slowButtonLabelHeight)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .accessibilityIdentifier("boot-send-feedback")
+            }
+            #endif
         }
     }
 

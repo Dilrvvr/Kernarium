@@ -233,8 +233,8 @@ worklog.
 - Documentation that a patch adds to another project follows the same rules.
 - Keep project documentation under `docs/` or beside the subsystem it owns.
   The repository root is reserved for `AGENTS.md`, the one-line `CLAUDE.md`
-  compatibility link, `LICENSE` and `LICENSES/`, and an optional human-facing
-  `README.md`.
+  compatibility link, `LICENSE` and `LICENSES/`, `.github/` (where GitHub
+  requires the issue forms) and an optional human-facing `README.md`.
 
 Update documentation in the same change whenever its current contract changes.
 `CLAUDE.md` must remain exactly one line containing `@AGENTS.md`.
@@ -263,6 +263,8 @@ below apply to each of them.
     repository: wrappers, leases and scratch directories.
 - Never link a coding session. A `Claude-Session:` trailer never enters a
   commit message or a patch, and `scripts/patch_series.py` drops it on export.
+- A coding assistant's `Co-Authored-By:` trailer with the vendor's no-reply
+  address is allowed in a commit message.
 - Never record benchmark result links or result IDs. Record the scores and
   the run's conditions instead.
 - For third-party software the repository does not distribute, such as

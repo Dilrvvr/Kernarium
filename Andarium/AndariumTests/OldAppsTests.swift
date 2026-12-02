@@ -152,13 +152,13 @@ struct OldAppsModelTests {
         #expect(OldAppsWords.title(for: prompt) == "Turn on for \u{201C}Pixel Knights\u{201D}?")
         let message = OldAppsWords.message(for: prompt)
         #expect(message.hasSuffix("\u{201C}Pixel Knights\u{201D} is open and will close now."))
-        #expect(message.contains("You can turn it off again here."))
+        #expect(message.contains("You can turn it off here."))
         // An app that is not open is told nothing of the kind.
         scripted.open = []
         state.prompt = nil
         await model.requestOldApp(pixel.package, on: true)
         let quiet = OldAppsWords.message(for: try #require(state.prompt))
-        #expect(!quiet.contains("will close now") && quiet.hasSuffix("You can turn it off again here."))
+        #expect(!quiet.contains("will close now") && quiet.hasSuffix("You can turn it off here."))
     }
 
     @Test func turningOffAsksOnlyForAnAppThatIsOpen() async throws {
@@ -454,7 +454,7 @@ struct OldAppsModelTests {
         let card = try await installAnyway(model)
         #expect(card?.title == "App installed")
         #expect(card?.detail == "\(installed) \(OldAppsWords.installHint)")
-        #expect(card?.detail.hasSuffix("open Settings from the side keys and choose Old app compatibility.") == true)
+        #expect(card?.detail.hasSuffix("try Old app compatibility in Settings.") == true)
         #expect(card?.result?.failed == false)
         #expect(seen.value == 1 && scripted.listings == 2)
         // The two listings around the install wait only a few seconds: the install's result waits for them.
@@ -562,7 +562,7 @@ struct OldAppsWordsTests {
             "Old app compatibility wasn\u{2019}t changed",
             "The virtual machine didn\u{2019}t accept the change. Try again.",
             "It will open without Old app compatibility next time.",
-            "It was built for an Android version before 4.0. If it crashes, open Settings from the side keys and choose Old app compatibility.",
+            "If it crashes, try Old app compatibility in Settings.",
         ]
         for key in keys {
             let english = text(key, in: "en")
@@ -583,9 +583,9 @@ struct OldAppsWordsTests {
         for language in ["en"] + Self.languages {
             let words = [
                 text("Old app compatibility", in: language),
-                text("Some apps this old crash because they rely on how Android used to work. Old app compatibility makes Android run an app more like older versions did.", in: language),
-                text("Turn it on only for an app that crashes: it can make an app that works today behave differently. Turning it on or off closes the app if it\u{2019}s open. Only apps it can apply to are listed.", in: language),
-                text("Android will run this app more like older versions did. This may help an app that crashes, but it can also make the app behave differently. You can turn it off again here.", in: language),
+                text("For old apps that crash: Android runs the app more like older versions did.", in: language),
+                text("Turn it on only for an app that crashes, since it can change how an app behaves. Changing it closes the app if it\u{2019}s open.", in: language),
+                text("It may help an app that crashes, but can change how it behaves. You can turn it off here.", in: language),
             ].joined(separator: " ")
             for forbidden in ["Google", "Apple", "VM ", "guest", "Guest"] {
                 #expect(!words.contains(forbidden), "\(language) says \(forbidden)")

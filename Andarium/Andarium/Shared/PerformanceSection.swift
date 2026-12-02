@@ -81,13 +81,13 @@ struct PerformanceSection: View {
                 if !model.heatLimitOn { warning }
             }
         } else if model.heatLimitOn {
-            Text("While this device is hot, games run at a lower frame rate so it can cool down.")
+            Text("Games run at a lower frame rate while this device is hot.")
         } else {
             warning
         }
     }
 
     private var warning: some View {
-        Text("This device gets hotter and the battery drains faster. iOS may dim the screen, slow everything down or close Andarium.")
+        Text("This device gets hotter, the battery drains faster, and iOS may close Andarium.")
     }
 }

@@ -11,7 +11,9 @@
 #include <barrier>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <pthread.h>
 #include <span>
 #include <thread>
 #include <vector>
@@ -19,6 +21,7 @@
 using namespace uml::emulator::tests;
 namespace arm64 = uml::cpu::arm64;
 using ::uml::cpu::EngineEvent;
+using ::uml::cpu::JitBackend;
 
 /*
  * The hot lock sequences of the Android runtime on four executor threads,
@@ -30,12 +33,50 @@ using ::uml::cpu::EngineEvent;
  * host store-exclusives fail and retry; and another vCPU holds a software
  * reservation, so every block runs in its tracked variant. A lock row
  * increments a counter under its lock with plain stores (a lost update is a
- * failed mutual exclusion); a counter row's final value is exact.
+ * failed mutual exclusion); a counter row's final value is exact. Every row
+ * runs under the legacy backend and under the v2 backend, whose fused run is
+ * the unit up to and including the store-exclusive, the retry being the next
+ * unit. The v2 workers' executors count the entries into fused runs, so that
+ * a native worker is required to have entered some on the shared word
+ * after its private warm-up (the difference of the counts), and under a
+ * held reservation to have entered none and run its units as tracked
+ * variants.
  */
 
 namespace {
 
 using namespace a64;
+
+/* The backend of the executors the workers run, and whether a v2 executor
+ * links its units: an unlinked v2 executor enters every unit by a dispatch,
+ * so its count of the entries into fused runs is of their executions, and a
+ * linked one is the same rows under the links the dispatcher makes. */
+JitBackend backend_under_test = JitBackend::legacy;
+bool links_under_test = false;
+
+/* The workers' executors count what v2 does with the fused runs. */
+[[nodiscard]] arm64::JitExecutor make_executor() {
+  return arm64::JitExecutor{
+      arm64::JitExecutorOptions{.jit_backend = backend_under_test},
+      arm64::JitExecutorDiagnosticsOptions{.v2_links = links_under_test}};
+}
+
+/* The widest block that retires a whole sequence of `length` words with its
+ * retry: the legacy block takes the retry too, a v2 unit ends at the
+ * store-exclusive. */
+[[nodiscard]] std::size_t whole_sequence(std::size_t length) {
+  return backend_under_test == JitBackend::v2 ? length - 1U : length;
+}
+
+/* Whether the widest block a native worker retired is the whole sequence: a
+ * legacy block may chain a second pass, a linked v2 chain may run on past it,
+ * and an unlinked v2 unit is the run and no more, which is also how a v2
+ * executor that ran the legacy path would be told. */
+[[nodiscard]] bool native_widest(std::size_t widest, std::size_t length) {
+  return backend_under_test == JitBackend::v2 && !links_under_test
+             ? widest == whole_sequence(length)
+             : widest >= whole_sequence(length);
+}
 
 constexpr auto page = static_cast<std::uint64_t>(DARWIN_UML_GUEST_PAGE_SIZE);
 constexpr std::uint64_t base = 0x1a0'0000U;
@@ -79,7 +120,35 @@ struct Stats final {
   std::uint64_t retried{};
   std::uint64_t failed_attempts{};
   std::uint64_t operations{};
+  /* What a v2 executor counted: the entries into a fused run, and the
+   * units it gave to the legacy backend as a tracked variant or a single
+   * instruction because a reservation was held. */
+  std::uint64_t fused_entries{};
+  std::uint64_t tracked_variants{};
 };
+
+/* What a v2 executor has counted so far. */
+struct V2Counts final {
+  std::uint64_t fused_entries{};
+  std::uint64_t tracked_variants{};
+};
+
+[[nodiscard]] V2Counts snapshot_v2(const arm64::JitExecutor &executor) {
+  const auto diagnostics = executor.cache_validation_diagnostics();
+  return {diagnostics.v2_exclusive_run_entries,
+          diagnostics.v2_handoffs_tracked +
+              diagnostics.v2_handoffs_tracked_single};
+}
+
+/* What the executor counted since `warm`, the snapshot taken after its
+ * private warm-up: the warm-up runs the same words on a word of the worker's
+ * own, so the counts of the whole run say nothing of the shared work. */
+void count_v2(const arm64::JitExecutor &executor, const V2Counts &warm,
+              Stats &stats) {
+  const auto now = snapshot_v2(executor);
+  stats.fused_entries = now.fused_entries - warm.fused_entries;
+  stats.tracked_variants = now.tracked_variants - warm.tracked_variants;
+}
 
 /* The guest of one row: code at the start of the first page, data on the
  * next, a holder's granule on the fourth. */
@@ -233,7 +302,7 @@ const LockFamily l_lock{
 void lock_worker(World &world, const LockFamily &family, std::size_t index,
                  std::barrier<> &start, OwnerLog &log, Stats &stats) {
   const bool forced = world.config().semantic_worker && index == 0;
-  arm64::JitExecutor executor;
+  auto executor = make_executor();
   uml::memory::StaticGuestMemory memory;
   arm64::CpuState cpu{};
   const auto generation = world.generation();
@@ -250,6 +319,7 @@ void lock_worker(World &world, const LockFamily &family, std::size_t index,
     (void)run_to_call(executor, memory, cpu, generation, 1U);
   }
   require((backing.get32(own - base) & family.mask) == 0U);
+  const auto warm = snapshot_v2(executor);
   for (unsigned round = 0; round < rounds; ++round) {
     start.arrive_and_wait();
     for (unsigned step = 0; step < batch; ++step) {
@@ -285,6 +355,7 @@ void lock_worker(World &world, const LockFamily &family, std::size_t index,
       ++stats.operations;
     }
   }
+  count_v2(executor, warm, stats);
   executor.end_execution();
 }
 
@@ -303,7 +374,7 @@ void counter_worker(World &world, const CounterFamily &family,
                     std::size_t index, std::barrier<> &start, OwnerLog &log,
                     Stats &stats) {
   const bool forced = world.config().semantic_worker && index == 0;
-  arm64::JitExecutor executor;
+  auto executor = make_executor();
   uml::memory::StaticGuestMemory memory;
   arm64::CpuState cpu{};
   const auto generation = world.generation();
@@ -317,6 +388,7 @@ void counter_worker(World &world, const CounterFamily &family,
   cpu.registers[0] = family.initial + 1U;
   (void)run_to_call(executor, memory, cpu, generation, 1U);
   require((cpu.nzcv & zero_flag) != 0U);
+  const auto warm = snapshot_v2(executor);
   std::uint64_t expected = family.initial;
   for (unsigned round = 0; round < rounds; ++round) {
     start.arrive_and_wait();
@@ -347,6 +419,7 @@ void counter_worker(World &world, const CounterFamily &family,
       }
     }
   }
+  count_v2(executor, warm, stats);
   executor.end_execution();
 }
 
@@ -354,6 +427,32 @@ void counter_worker(World &world, const CounterFamily &family,
   static unsigned long generation = 11'000U;
   return generation++;
 }
+
+/* A worker's thread, with the main thread's stack: a diagnostics executor
+ * compiles on the stack of the thread that runs it, which a default
+ * secondary thread's does not hold. */
+class WorkerThread final {
+public:
+  explicit WorkerThread(std::function<void()> body)
+      : body_{std::move(body)} {
+    pthread_attr_t attributes;
+    require(pthread_attr_init(&attributes) == 0);
+    require(pthread_attr_setstacksize(&attributes, 8U * 1024U * 1024U) == 0);
+    require(pthread_create(&thread_, &attributes, &entry, this) == 0);
+    pthread_attr_destroy(&attributes);
+  }
+  WorkerThread(const WorkerThread &) = delete;
+  WorkerThread &operator=(const WorkerThread &) = delete;
+  void join() { require(pthread_join(thread_, nullptr) == 0); }
+
+private:
+  static void *entry(void *self) {
+    static_cast<WorkerThread *>(self)->body_();
+    return nullptr;
+  }
+  std::function<void()> body_;
+  pthread_t thread_{};
+};
 
 /* The workers, the writer and the holder of one configuration. */
 template <typename Worker>
@@ -374,15 +473,33 @@ void run_workers(World &world, const Config &config,
         world.backing().put64(lock_offset + 0x38U, value);
       }
     }};
-  std::vector<std::thread> threads;
+  std::vector<std::unique_ptr<WorkerThread>> threads;
   for (std::size_t index = 0; index < workers; ++index)
-    threads.emplace_back([&, index] { worker(index, start, stats[index]); });
+    threads.push_back(std::make_unique<WorkerThread>(
+        [&, index] { worker(index, start, stats[index]); }));
   for (auto &thread : threads)
-    thread.join();
+    thread->join();
   stop.store(true);
   if (writer.joinable())
     writer.join();
   world.release_holder();
+}
+
+/* Which way a native worker's units went under v2. The widest block
+ * says nothing: a fused run and its tracked variant retire the same
+ * instructions. While another vCPU holds a reservation every unit with a
+ * store runs as the legacy tracked variant and none enters a fused run;
+ * otherwise a native worker entered fused runs (a forced-semantic copy
+ * has none, and may meet a reservation of its own now and then). */
+void require_v2_path(const Config &config, bool forced, const Stats &stats) {
+  if (backend_under_test != JitBackend::v2 || forced)
+    return;
+  if (config.holder) {
+    require(stats.fused_entries == 0U);
+    require(stats.tracked_variants > 0U);
+  } else {
+    require(stats.fused_entries > 0U);
+  }
 }
 
 void check_paths(const Config &config, const std::array<Stats, workers> &stats,
@@ -397,11 +514,12 @@ void check_paths(const Config &config, const std::array<Stats, workers> &stats,
       if (release != nullptr)
         require(stats[index].release_widest < release->length);
     } else {
-      require(stats[index].acquire_widest >= acquire.length);
+      require(native_widest(stats[index].acquire_widest, acquire.length));
       if (release != nullptr)
-        require(stats[index].release_widest >= release->length);
+        require(native_widest(stats[index].release_widest, release->length));
     }
     require(stats[index].operations == iterations);
+    require_v2_path(config, forced, stats[index]);
     retried += stats[index].retried;
   }
   /* The writer's stores must have failed at least one host store-exclusive
@@ -462,6 +580,174 @@ void counter_row(const CounterFamily &family, const Config &config) {
   check_paths(config, stats, *family.shape, nullptr, log);
 }
 
+/*
+ * A pair counter: LDXP, an increment of each register, STXP, as a 128-bit
+ * statistic is kept. The two words move together or not at all, so the
+ * total of each, and the difference between them, are exact however the
+ * workers interleave. The pair sits on the line the writer stores to.
+ */
+constexpr std::uint64_t pair_offset = lock_offset + 0x20U;
+constexpr std::uint64_t pair_initial = 0xffff'ffff'ffff'fff0ULL;
+
+[[nodiscard]] std::vector<std::uint32_t> pair_program(bool forced) {
+  std::vector<std::uint32_t> words{
+      load_pair_exclusive(true, false, 2, 3, 0),
+      add_sub_immediate(true, false, false, 2, 2, 1),
+      add_sub_immediate(true, false, false, 3, 3, 2),
+      store_pair_exclusive(true, false, 4, 2, 3, 0),
+      compare_branch(false, true, 4, -4)};
+  if (forced) {
+    words.insert(words.begin() + 1, csel_x6);
+    words.back() -= 1U << 5U;
+  }
+  words.push_back(system_call);
+  words.resize(16, system_call);
+  return words;
+}
+
+void pair_worker(World &world, std::size_t index, std::barrier<> &start,
+                 Stats &stats) {
+  const bool forced = world.config().semantic_worker && index == 0;
+  auto executor = make_executor();
+  uml::memory::StaticGuestMemory memory;
+  arm64::CpuState cpu{};
+  const auto generation = world.generation();
+  require(executor.begin_execution(generation, base));
+  const auto own = data + 0x100U + 0x40U * index;
+  cpu.pc = base + (forced ? 0x100U : 0U);
+  cpu.registers[0] = own;
+  (void)run_to_call(executor, memory, cpu, generation, 1U);
+  const auto warm = snapshot_v2(executor);
+  for (unsigned round = 0; round < rounds; ++round) {
+    start.arrive_and_wait();
+    for (unsigned step = 0; step < batch; ++step) {
+      cpu.pc = base + (forced ? 0x100U : 0U);
+      cpu.registers[0] = base + pair_offset;
+      const auto run = run_to_call(executor, memory, cpu, generation, 5U);
+      stats.acquire_widest = std::max(stats.acquire_widest, run.widest);
+      stats.retried += !forced && run.passed_again ? 1U : 0U;
+      ++stats.operations;
+    }
+  }
+  count_v2(executor, warm, stats);
+  executor.end_execution();
+}
+
+void pair_row(const Config &config) {
+  const auto generation = next_generation();
+  World world{generation, config};
+  for (const bool forced : {false, true})
+    world.code(forced ? 0x100U : 0U, pair_program(forced));
+  world.backing().put64(pair_offset, pair_initial);
+  world.backing().put64(pair_offset + 8U, 7U);
+  for (std::size_t index = 0; index < workers; ++index) {
+    world.backing().put64(lock_offset + 0x100U + 0x40U * index, 0);
+    world.backing().put64(lock_offset + 0x108U + 0x40U * index, 0);
+  }
+  std::array<Stats, workers> stats{};
+  run_workers(world, config, stats,
+              [&](std::size_t index, std::barrier<> &start, Stats &own) {
+                pair_worker(world, index, start, own);
+              });
+  const std::uint64_t total = workers * iterations;
+  require(world.backing().get64(pair_offset) == pair_initial + total);
+  require(world.backing().get64(pair_offset + 8U) == 7U + 2U * total);
+  std::uint64_t retried = 0;
+  for (std::size_t index = 0; index < workers; ++index) {
+    const bool forced = config.semantic_worker && index == 0;
+    require(forced ? stats[index].acquire_widest < 5U
+                   : native_widest(stats[index].acquire_widest, 5U));
+    require(stats[index].operations == iterations);
+    require_v2_path(config, forced, stats[index]);
+    retried += stats[index].retried;
+  }
+  if (config.writer)
+    require(retried > 0U);
+}
+
+/*
+ * A same-value store to the other half of a pair's 16-byte granule ends the
+ * reservation of a native pair as any store to it does, though no bit of the
+ * pair changes. One worker increments the lower half and keeps the upper one:
+ * the program never changes the word a struck run would be told apart by. The
+ * striker stores that upper value again and again, so every host
+ * store-exclusive that fails is one it beat, and a quiet run is the control
+ * that nothing else fails them. The pair stays exact however often the
+ * store-exclusive failed.
+ */
+constexpr std::uint64_t upper_value = 0x1122'3344'5566'7788ULL;
+
+[[nodiscard]] std::vector<std::uint32_t> upper_half_program() {
+  std::vector<std::uint32_t> words{
+      load_pair_exclusive(true, false, 2, 3, 0),
+      add_sub_immediate(true, false, false, 2, 2, 1),
+      store_pair_exclusive(true, false, 4, 2, 3, 0),
+      compare_branch(false, true, 4, -3)};
+  words.push_back(system_call);
+  words.resize(16, system_call);
+  return words;
+}
+
+/* `operations` increments on one native worker, with a striker or without:
+ * the number of them whose pass ran again because the store failed. */
+[[nodiscard]] std::uint64_t upper_half_run(bool striker, unsigned operations) {
+  const auto generation = next_generation();
+  World world{generation, Config{false, false, false}};
+  world.code(0, upper_half_program());
+  world.backing().put64(pair_offset, 0);
+  world.backing().put64(pair_offset + 8U, upper_value);
+  world.backing().put64(data - base + 0x100U, 0);
+  world.backing().put64(data - base + 0x108U, upper_value);
+  std::atomic<bool> stop{false};
+  std::thread strikes;
+  auto executor = make_executor();
+  uml::memory::StaticGuestMemory memory;
+  arm64::CpuState cpu{};
+  require(executor.begin_execution(generation, base));
+  /* Translate, link and write the page on a pair of its own. */
+  cpu.pc = base;
+  cpu.registers[0] = data + 0x100U;
+  (void)run_to_call(executor, memory, cpu, generation, 1U);
+  const auto warm = snapshot_v2(executor);
+  if (striker)
+    strikes = std::thread{[&] {
+      while (!stop.load(std::memory_order_relaxed))
+        world.backing().put64(pair_offset + 8U, upper_value);
+    }};
+  std::uint64_t again = 0;
+  for (unsigned operation = 0; operation < operations; ++operation) {
+    cpu.pc = base;
+    cpu.registers[0] = base + pair_offset;
+    const auto run = run_to_call(executor, memory, cpu, generation, 4U);
+    require(native_widest(run.widest, 4U));
+    again += run.passed_again ? 1U : 0U;
+  }
+  stop.store(true);
+  if (strikes.joinable())
+    strikes.join();
+  Stats counted;
+  count_v2(executor, warm, counted);
+  require(backend_under_test != JitBackend::v2 || counted.fused_entries > 0U);
+  executor.end_execution();
+  require(world.backing().get64(pair_offset) == operations);
+  require(world.backing().get64(pair_offset + 8U) == upper_value);
+  return again;
+}
+
+void upper_half_row() {
+  constexpr unsigned operations = 20'000;
+  const auto quiet = upper_half_run(false, operations);
+  std::uint64_t struck = 0;
+  /* The striker beats the pair's store in a few passes at the least; a run it
+   * did not disturb is invalid, and is run again, to a bound. */
+  for (unsigned attempt = 0; attempt < 50U && struck == 0U; ++attempt)
+    struck = upper_half_run(true, operations);
+  require(struck > 0U);
+  /* A quiet run may lose a store-exclusive now and then to an interrupt, as
+   * any may; the struck one loses many more. */
+  require(quiet * 8U < struck);
+}
+
 constexpr std::array<Config, 5> configurations{{
     {false, false, false}, // all native
     {true, false, false},  // one worker forced semantic
@@ -475,11 +761,19 @@ constexpr std::array<Config, 5> configurations{{
 int main() {
   const uml::testing::RuntimeTestRoute runtime_route;
   require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 10));
-  for (const auto &config : configurations) {
-    lock_row(j_lock, config);
-    lock_row(l_lock, config);
-    counter_row(c1_word, config);
-    counter_row(c1_double, config);
+  /* The legacy backend, v2 with every unit entered by a dispatch, and v2
+   * with the links the dispatcher makes. */
+  for (const auto variant : {0, 1, 2}) {
+    backend_under_test = variant == 0 ? JitBackend::legacy : JitBackend::v2;
+    links_under_test = variant == 2;
+    for (const auto &config : configurations) {
+      lock_row(j_lock, config);
+      lock_row(l_lock, config);
+      counter_row(c1_word, config);
+      counter_row(c1_double, config);
+      pair_row(config);
+    }
+    upper_half_row();
   }
   return 0;
 }

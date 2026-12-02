@@ -163,10 +163,10 @@ index ec257e243bb6952916866aed58acbc95615386e4..17fa07010f1e2ce21974d0d7cdb07f28
         * inputs since we read vertex attributes from UBOs. */
        if (!emulated_vs &&
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 099a3a803a0f2fcbbc6923587954a60dcbc16236..82f92a89697e3f4238726d2cd378897c98848f4a 100644
+index 696b8d971dc6d2fab57f9a41d35f5811d0a7465a..f7caab3f36b170636bc720d03ff5a9156bbc5211 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -1169,6 +1169,26 @@ if with_tests
+@@ -1178,6 +1178,26 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  

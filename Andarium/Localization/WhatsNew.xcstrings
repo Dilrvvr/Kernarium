@@ -47,6 +47,29 @@
         }
       }
     },
+    "A terminal app on this device can now connect to ADB over network" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスのターミナルアプリから“ネットワーク経由のADB”に接続できるようになりました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备上的终端应用现在可以通过网络连接ADB"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此裝置上的終端機應用程式現在可以透過網路連線到ADB"
+          }
+        }
+      }
+    },
     "AOT" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -139,6 +162,29 @@
         }
       }
     },
+    "Android now fills the whole screen by default. Choose how much under Screen area on Home." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidが初期状態で全画面に表示されるようになりました。“ホーム”の“画面の範囲”で選べます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android现在默认全屏显示。可在“主页”的“屏幕区域”中选择。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android現在預設全螢幕顯示。可在「首頁」的「螢幕範圍」中選擇。"
+          }
+        }
+      }
+    },
     "Android now lowers the frame rate only when this device is very hot. To keep it even then, set When hot to Full frame rate under Performance." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -162,25 +208,48 @@
         }
       }
     },
-    "Android’s system libraries now run from code translated ahead of time, so Android runs faster. It is on by default, in Performance on Home." : {
+    "Android starts faster" : {
       "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidのシステムライブラリが事前に変換されたコードで動作するようになり、Androidが速くなりました。初期状態でオンになっていて、“ホーム”の“パフォーマンス”にあります。"
+            "value" : "Androidの起動を高速化しました"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android的系统库现在使用预先转译的代码运行，因此Android运行更快。默认开启，位于“主页”的“性能”中。"
+            "value" : "加快了Android的启动速度"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android的系統程式庫現在使用預先轉譯的程式碼執行，因此Android執行更快。預設為開啟，位於「首頁」的「效能」中。"
+            "value" : "加快Android的啟動速度"
+          }
+        }
+      }
+    },
+    "Android’s system libraries now run from code translated ahead of time, so Android runs faster." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのシステムライブラリが事前に変換されたコードで動作するようになり、Androidが速くなりました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android的系统库现在使用预先转译的代码运行，因此Android运行更快。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android的系統程式庫現在使用預先轉譯的程式碼執行，因此Android執行更快。"
           }
         }
       }
@@ -254,6 +323,29 @@
         }
       }
     },
+    "Email the developer from the Info menu on Home, or from Settings while the virtual machine runs, with screenshots and a bug report if you like." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“ホーム”の“情報”メニュー、または仮想マシンの実行中に“設定”から、デベロッパにメールを送信できます。スクリーンショットやバグレポートも添付できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在“主页”的“信息”菜单中或虚拟机运行时的“设置”中向开发者发送电子邮件，还可以附上截屏和错误报告。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在「首頁」的「資訊」選單中或虛擬機器執行時的「設定」中傳送電子郵件給開發者，還可以附上截圖和錯誤報告。"
+          }
+        }
+      }
+    },
     "File browser" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -319,6 +411,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "修正安裝超大APK時Andarium未預期結束的問題"
+          }
+        }
+      }
+    },
+    "Fixed Android failing to start on some devices with iOS 26" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS 26の一部のデバイスでAndroidが起動しない問題を修正しました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修复了在部分装有iOS 26的设备上Android无法启动的问题"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修正在部分使用iOS 26的裝置上Android無法啟動的問題"
+          }
+        }
+      }
+    },
+    "Fixed Android losing the location while this device stays still" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスが静止しているとAndroidの位置情報が途切れる問題を修正しました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修复了此设备静止不动时Android丢失定位的问题"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修正此裝置靜止不動時Android失去定位的問題"
           }
         }
       }
@@ -553,6 +691,29 @@
         }
       }
     },
+    "Fixed some 32-bit apps closing as soon as they open" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一部の32ビットアプリが起動直後に終了する問題を修正しました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修复了某些32位应用一打开就关闭的问题"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修正部分32位元應用程式一打開就關閉的問題"
+          }
+        }
+      }
+    },
     "Fixed the camera preview freezing after you take a photo" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -783,6 +944,29 @@
         }
       }
     },
+    "Home now warns when Andarium was installed without the Increased Memory Limit capability" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Increased Memory Limit機能なしでAndariumがインストールされた場合、“ホーム”に警告が表示されるようになりました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果安装Andarium时缺少Increased Memory Limit功能，“主页”现在会提示你"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果安裝Andarium時缺少Increased Memory Limit功能，「首頁」現在會提示你"
+          }
+        }
+      }
+    },
     "If an app built for an Android version before 4.0 crashes, turn on Old app compatibility for it. Android then runs that app more like older versions did." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -825,6 +1009,75 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "安裝較舊的Android應用程式"
+          }
+        }
+      }
+    },
+    "JIT" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT"
+          }
+        }
+      }
+    },
+    "JIT now turns on by itself when StikDebug attaches: on iPhone and iPad, tap Turn on JIT in Performance on Home. JIT improves CPU performance by more than 100% while reducing host load by about 5%. 32-bit apps run much slower with JIT, so leave JIT off if you use them." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebugが接続すると、JITが自動的にオンになるようになりました。iPhoneとiPadでは、“ホーム”の“パフォーマンス”で“JITをオンにする”をタップしてください。JITはCPU性能を100%以上向上させ、ホストの負荷を約5%減らします。32ビットアプリはJITを使うと大幅に遅くなるため、使用する場合はJITをオフのままにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug连接后，JIT现在会自动打开。在iPhone和iPad上，请在“主页”的“性能”中轻点“打开JIT”。JIT可将CPU性能提升100%以上，同时将主机负载降低约5%。32位应用在使用JIT时会慢得多，如需使用这类应用，请不要打开JIT。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug連接後，JIT現在會自動開啟。在iPhone和iPad上，請在「首頁」的「效能」中點一下「開啟JIT」。JIT可將CPU效能提升100%以上，同時將主機負載降低約5%。32位元應用程式在使用JIT時會慢得多，如需使用這類應用程式，請不要開啟JIT。"
+          }
+        }
+      }
+    },
+    "Keep media playing" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "メディアの再生を続ける"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "继续播放媒体"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "持續播放媒體"
           }
         }
       }
@@ -917,6 +1170,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "更多記憶體"
+          }
+        }
+      }
+    },
+    "Music and podcasts now keep playing after you leave Andarium, with controls on the Lock Screen and in the Dynamic Island. It is the default choice under Background on Home." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andariumから離れたあとも音楽とポッドキャストの再生が続き、ロック画面とDynamic Islandで操作できるようになりました。初期状態では、“ホーム”の“バックグラウンド”でこの設定が選ばれています。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开Andarium后，音乐和播客现在会继续播放，并可在锁定屏幕和灵动岛操作。这是“主页”的“后台”中的默认选项。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離開Andarium後，音樂和Podcast現在會繼續播放，並可在鎖定畫面和動態島操作。這是「首頁」的「背景」中的預設選項。"
           }
         }
       }
@@ -1059,6 +1335,29 @@
         }
       }
     },
+    "On iPhone and iPad, Android can now keep running in a small window while you use other apps. Choose Picture in Picture under Background on Home." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhoneとiPadでは、ほかのアプリを使っている間もAndroidが小さなウインドウで動作し続けられるようになりました。“ホーム”の“バックグラウンド”で“ピクチャ・イン・ピクチャ”を選んでください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在iPhone和iPad上，使用其他应用时，Android现在可以在小窗口中继续运行。请在“主页”的“后台”中选择“画中画”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在iPhone和iPad上，使用其他應用程式時，Android現在可以在小視窗中繼續執行。請在「首頁」的「背景」中選擇「子母畫面」。"
+          }
+        }
+      }
+    },
     "On iPhone, the virtual machine’s vibration now plays on the Taptic Engine. You can turn it off in Capabilities on Home." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1078,6 +1377,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在iPhone上，虛擬機器的震動現在會透過Taptic Engine播放。可在「首頁」的「裝置功能」中將其關閉。"
+          }
+        }
+      }
+    },
+    "Picture in Picture" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ピクチャ・イン・ピクチャ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画中画"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "子母畫面"
           }
         }
       }
@@ -1197,6 +1519,52 @@
         }
       }
     },
+    "Screen area" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画面の範囲"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "屏幕区域"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "螢幕範圍"
+          }
+        }
+      }
+    },
+    "Send feedback" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "フィードバックを送信"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送反馈"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "傳送回饋"
+          }
+        }
+      }
+    },
     "Share this device’s location with the virtual machine. It is off until you turn it on in Capabilities on Home." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1285,6 +1653,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "簡訊"
+          }
+        }
+      }
+    },
+    "The side keys now fade when idle, and Settings sets how much" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未使用時はサイドキーが薄くなり、“設定”で度合いを調整できるようになりました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "侧边按键闲置时现在会变淡，可在“设置”中调整程度"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "側邊按鍵閒置時現在會變淡，可在「設定」中調整程度"
           }
         }
       }
@@ -1427,6 +1818,29 @@
         }
       }
     },
+    "When Android asks for the location while Location is off, a notice offers to turn it on" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“位置情報”がオフのときにAndroidが位置情報を求めると、オンにするか確認する通知が表示されるようになりました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“位置”关闭时，如果Android请求获取位置，现在会显示提示，让你选择是否开启"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「位置」關閉時，如果Android要求取得位置，現在會顯示提示，讓你選擇是否開啟"
+          }
+        }
+      }
+    },
     "When a newer version of Andarium is out, Home tells you and shows how to update. It checks once a day, and you can turn it off in Info." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1446,6 +1860,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium有較新的版本時，會在「首頁」中提示你並說明如何更新。每天檢查一次，可在「資訊」中關閉。"
+          }
+        }
+      }
+    },
+    "With root on, Home can start Android in safe mode and reinstall the Magisk app" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootがオンのとき、“ホーム”からセーフモードでAndroidを起動したり、Magiskアプリを再インストールしたりできるようになりました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启Root时，现在可以在“主页”以安全模式启动Android，或重新安装Magisk应用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟Root時，現在可以在「首頁」以安全模式啟動Android，或重新安裝Magisk應用程式"
           }
         }
       }

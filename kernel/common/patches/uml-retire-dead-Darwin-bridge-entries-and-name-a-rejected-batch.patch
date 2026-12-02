@@ -35,12 +35,12 @@ so the literal checks of both in process.c and in the bridge header go.
  arch/um/include/shared/os.h                 |  1 -
  arch/um/kernel/skas/uaccess.c               |  2 -
  arch/um/kernel/tlb.c                        |  6 +-
- arch/um/os-Darwin/skas/process.c            | 71 +--------------------
+ arch/um/os-Darwin/skas/process.c            | 72 +--------------------
  arch/um/os-Darwin/uml_darwin_abi.h          |  3 -
  arch/um/os-Darwin/uml_darwin_abi_identity.h |  4 +-
  arch/um/os-Darwin/uml_darwin_memory.h       | 10 +--
  arch/um/os-Darwin/uml_darwin_network.h      |  5 ++
- 10 files changed, 28 insertions(+), 84 deletions(-)
+ 10 files changed, 28 insertions(+), 85 deletions(-)
 
 diff --git a/arch/um/drivers/darwin_net_kern.c b/arch/um/drivers/darwin_net_kern.c
 index 32b45034da9b82267bd9ffb4a0fd2a960744fd45..62b5c169bddbb46e83c9e16f5f648a6a3446fca8 100644
@@ -122,7 +122,7 @@ index 82ee607e57a315ddf5ad94f75be8acd0c9eaf39d..c1c5e43b6ad05f4aba9a8136a0184843
  			if (full)
  				ret = 0;
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index a08cb179663fe2011be0990430f526e98886d380..96cde66a5811c2b7e86a868e9b0c2b63e8bb7a63 100644
+index e76a57d9be49d6841476b60eeaecd203b00a2482..e99b0c245d35c1376275079d08d709f4bf1eae5d 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -7,7 +7,6 @@
@@ -189,7 +189,7 @@ index a08cb179663fe2011be0990430f526e98886d380..96cde66a5811c2b7e86a868e9b0c2b63
  void halt_skas(void)
  {
  	shutdown_kernel(0);
-@@ -367,7 +331,6 @@ void userspace(struct uml_pt_regs *registers)
+@@ -399,7 +363,6 @@ void userspace(struct uml_pt_regs *registers)
  		unsigned int guest_ipi_snapshot;
  		int event;
  		int stepping;
@@ -197,7 +197,7 @@ index a08cb179663fe2011be0990430f526e98886d380..96cde66a5811c2b7e86a868e9b0c2b63
  
  		/*
  		 * This loop is Darwin's user-mode return path.  Cooperative timer or
-@@ -455,9 +418,6 @@ void userspace(struct uml_pt_regs *registers)
+@@ -483,9 +446,6 @@ void userspace(struct uml_pt_regs *registers)
  		switch (event) {
  		case DARWIN_UML_EVENT_SYSCALL:
  			registers->orig_x0 = UPT_X(registers, 0);
@@ -207,7 +207,7 @@ index a08cb179663fe2011be0990430f526e98886d380..96cde66a5811c2b7e86a868e9b0c2b63
  			handle_syscall(registers);
  			/* copy_mm() records the parent's COW protection changes in
  			 * UML's normal TLB synchronization state.  The next userspace
-@@ -488,29 +448,6 @@ void userspace(struct uml_pt_regs *registers)
+@@ -516,30 +476,6 @@ void userspace(struct uml_pt_regs *registers)
  					FAULT_WRITE(registers->faultinfo));
  				if (retry < 0)
  					fatal_userspace(registers, "fault retry", retry);
@@ -222,7 +222,8 @@ index a08cb179663fe2011be0990430f526e98886d380..96cde66a5811c2b7e86a868e9b0c2b63
 -					if (current_mm_prefault_host_slot(fault, 1) < 0)
 -						fatal_userspace(registers,
 -							"mixed-slot COW prefault", -1);
--					retry = darwin_uml_vm_retry_fault(fault, 0, 1);
+-					retry = retry_guest_fault(registers, mm_id,
+-								  fault, 0, 1);
 -					if (retry < 0)
 -						fatal_userspace(registers,
 -							"mixed-slot write retry", retry);
@@ -237,7 +238,7 @@ index a08cb179663fe2011be0990430f526e98886d380..96cde66a5811c2b7e86a868e9b0c2b63
  				if (retry > 0)
  					break;
  			}
-@@ -525,19 +462,13 @@ void userspace(struct uml_pt_regs *registers)
+@@ -554,8 +490,7 @@ void userspace(struct uml_pt_regs *registers)
  				/* A store which Linux just resolved should not take a
  				 * second protection fault merely to mark its clean Darwin
  				 * shadow dirty.  Grant the now-writable slot before retrying
@@ -246,7 +247,8 @@ index a08cb179663fe2011be0990430f526e98886d380..96cde66a5811c2b7e86a868e9b0c2b63
 +				 * the instruction.
  				 */
  				if (write) {
- 					retry = darwin_uml_vm_retry_fault(fault, 0, 1);
+ 					retry = retry_guest_fault(registers, mm_id,
+@@ -563,11 +498,6 @@ void userspace(struct uml_pt_regs *registers)
  					if (retry < 0)
  						fatal_userspace(registers,
  							"resolved write retry", retry);

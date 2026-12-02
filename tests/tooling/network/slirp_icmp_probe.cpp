@@ -180,7 +180,9 @@ int open_descriptors()
 }
 
 /* The first address of an interface that is up and not loopback, outside
- * the virtual network. A ping to it is answered by the host stack alone. */
+ * the virtual network and outside IPv4 link-local (169.254/16, which the
+ * host's stack answers with TTL 255 whatever it was sent). A ping to it is
+ * answered by the host stack alone. */
 std::optional<Address> host_address()
 {
 	ifaddrs *list = nullptr;
@@ -200,7 +202,8 @@ std::optional<Address> host_address()
 		const auto *bytes =
 			reinterpret_cast<const std::uint8_t *>(&inet->sin_addr);
 		Address address{bytes[0], bytes[1], bytes[2], bytes[3]};
-		if (address[0] == 10 && address[1] == 0 && address[2] == 2)
+		if ((address[0] == 10 && address[1] == 0 && address[2] == 2) ||
+		    (address[0] == 169 && address[1] == 254))
 			continue;
 		found = address;
 	}

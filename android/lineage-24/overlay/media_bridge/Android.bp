@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Copyright 2026 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+// The media reader that Andarium runs as the adb shell user to show Android's
+// playing media on the iOS Lock Screen: `kernarium_media serve 1` writes the
+// active media session (its text, its picture, its position and the actions it
+// offers) as frames on standard output and carries out the host's commands from
+// standard input, for as long as that adb stream lasts. Like kernarium_oldapp
+// and kernarium_apps it is a Java tool started through app_process, so it is
+// installed on system_ext with its wrapper script. It has no service, no
+// component, no file, no socket, no property and no policy of its own: it holds
+// the shell user's MEDIA_CONTENT_CONTROL and nothing else. It is deliberately
+// not part of the display edges helper (overlay/edges), which holds a
+// privileged permission and a domain of its own.
+java_binary {
+    name: "kernarium_media",
+    wrapper: "kernarium_media",
+    srcs: ["src/**/*.java"],
+    platform_apis: true,
+    system_ext_specific: true,
+}

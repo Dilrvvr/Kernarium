@@ -16,12 +16,17 @@
 #
 # --automation packages the automation Linux runtimes, which boot host
 # payloads (Kernarium/README.md), in place of the release ones. The Linux
-# runtime is checked: the release runtime must not read a payload or contain
-# the setting that starts the background job with the guest, and the
+# runtime is checked: the release runtime must not read a payload, and the
 # automation runtime must. --android-automation likewise packages the
-# automation Android runtime, whose launch may turn ADB authorization off
-# and start the background job with the guest, and checks that the release
-# Android runtime carries neither setting.
+# automation Android runtime, whose launch may turn ADB authorization off,
+# and checks that the release Android runtime does not carry that setting.
+# Every packaged runtime is checked for
+# the Simulator's silent audio output setting: its Simulator slices carry it and
+# no device slice does.
+#
+# --jit-measurement packages a phone measurement build (UML_JIT_MEASUREMENT=ON
+# at configure): the JIT executor then carries its counters and their reporter,
+# which every other package is checked not to hold.
 #
 # --runtimes android packages the Android runtime alone, for Andarium, whose
 # builds need not build the Linux runtime (--automation, which packages it,
@@ -47,7 +52,9 @@
 # it is the runtime tree's own configuration (UML_AOT_MODE, UML_AOT_ARTIFACT);
 # the Linux runtime never does. An archive of Andarium's Release configuration
 # embeds it only while the accepted AOT descriptor allows it
-# (scripts/check-embedded-artifacts.py --aot).
+# (scripts/check-embedded-artifacts.py --aot). Each of its slices is signed ad
+# hoc after the strip, so a build that embeds without code signing carries a
+# binary whose signature is intact.
 #
 # KernariumTests also links HostBattery.xcframework: the Apple battery
 # provider's archive, as the Android runtime links it, with its header. The
@@ -68,9 +75,10 @@ fail()
 
 AUTOMATION=0
 ANDROID_AUTOMATION=0
+JIT_MEASUREMENT=0
 RUNTIMES=all
 SDKS=
-USAGE="usage: package-ios-frameworks.sh [--sdk device|simulator]... [--automation] [--android-automation] [--runtimes all|android]"
+USAGE="usage: package-ios-frameworks.sh [--sdk device|simulator]... [--automation] [--android-automation] [--jit-measurement] [--runtimes all|android]"
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--sdk)
@@ -87,6 +95,7 @@ while [ "$#" -gt 0 ]; do
 		;;
 	--automation) AUTOMATION=1 ;;
 	--android-automation) ANDROID_AUTOMATION=1 ;;
+	--jit-measurement) JIT_MEASUREMENT=1 ;;
 	--runtimes)
 		[ "$#" -ge 2 ] || fail "$USAGE"
 		RUNTIMES=$2
@@ -135,6 +144,7 @@ find_tool NM nm
 find_tool STRIP strip
 find_tool PYTHON python3
 find_tool DSYMUTIL dsymutil
+find_tool CODESIGN codesign
 
 RUNTIME_4K="KRuntime_6_18_4K"
 
@@ -166,8 +176,6 @@ SIMULATOR_RUNTIME_4K="$ROOT_DIR/.build/$SIMULATOR_RUNTIME_TREE/Kernarium/Runtime
 SIMULATOR_RUNTIME_ANDROID="$ROOT_DIR/.build/$SIMULATOR_ANDROID_TREE/Kernarium/Runtime/$RUNTIME_ANDROID_4K.framework"
 SIMULATOR_GPU_PREFIX=${KERNARIUM_SIMULATOR_GPU_PREFIX:-"$ROOT_DIR/.build/dependencies/apple-gpu-vulkan-experiment/ios-simulator-arm64"}
 SIMULATOR_GPU="$SIMULATOR_GPU_PREFIX/Frameworks"
-STORAGE="$ROOT_DIR/.build/dependencies/ios-storage/GPTFDisk.xcframework"
-ZSTD="$ROOT_DIR/.build/dependencies/ios-zstd/LibZstd.xcframework"
 HOST_BATTERY="$ROOT_DIR/.build/$ANDROID_TREE/darwin/platform/libuml_host_battery.a"
 HOST_BATTERY_HEADER="$ROOT_DIR/darwin/platform/host_battery.hpp"
 ANDROID_RUNTIME_TREE="$ROOT_DIR/.build/$ANDROID_TREE"
@@ -194,18 +202,11 @@ if has_sdk device; then
 	"$ROOT_DIR/dependencies/build-apple-gpu.sh" --platform ios \
 		--prefix "$DEVICE_GPU_PREFIX" --verify-only
 fi
-"$ROOT_DIR/dependencies/build-ios-storage.sh"
-"$ROOT_DIR/dependencies/build-ios-zstd.sh"
 if has_sdk simulator; then
 	"$ROOT_DIR/dependencies/build-apple-gpu.sh" --platform ios-simulator \
 		--prefix "$SIMULATOR_GPU_PREFIX" --verify-only
 fi
 
-for framework in \
-	"$STORAGE" \
-	"$ZSTD"; do
-	[ -d "$framework" ] || fail "missing framework slice: $framework"
-done
 if has_sdk device; then
 	[ -d "$DEVICE_RUNTIME_ANDROID" ] ||
 		fail "missing framework slice: $DEVICE_RUNTIME_ANDROID"
@@ -417,15 +418,19 @@ for framework in $RUNTIME_FRAMEWORKS; do
 done
 for framework in $AOT_FRAMEWORKS; do
 	install_privacy_manifest "$framework" "$framework"
+	# Its build signs the bundle (darwin/cpu/arm64/aot), and strip renews only
+	# a linker's signature: sign each stripped slice again, with the manifest
+	# in the seal, or a build without code signing embeds a binary whose pages
+	# dyld refuses. Xcode signs it again for a device build or an archive.
+	for slice_framework in "$STAGE/$framework.xcframework"/*/"$framework.framework"; do
+		"$CODESIGN" --force --sign - "$slice_framework" ||
+			fail "could not sign the stripped $slice_framework"
+	done
 done
 for framework in $GPU_FRAMEWORKS; do
 	[ ! -d "$STAGE/$framework.xcframework" ] ||
 		install_privacy_manifest "$framework" "$framework"
 done
-"$CMAKE" -E copy_directory "$STORAGE" \
-	"$STAGE/GPTFDisk.xcframework"
-"$CMAKE" -E copy_directory "$ZSTD" \
-	"$STAGE/LibZstd.xcframework"
 # The two archives serve KernariumTests: each slice is the archive of the
 # runtime tree of its SDK, and an SDK that is not packaged leaves its slice out.
 # create_archive_xcframework NAME HEADER... -- DEVICE-ARCHIVE SIMULATOR-ARCHIVE
@@ -550,22 +555,6 @@ for slice_platform in $PACKAGED_SLICES; do
 			[ "$AUTOMATION" -eq 0 ] ||
 				fail "$RUNTIME_4K is a release runtime; build the $preset-automation preset"
 		fi
-		# The settings that start the background job with the guest and delay
-		# the GPU hold are in the automation runtimes alone.
-		if LC_ALL=C grep -a -q KERNARIUM_BACKGROUND_JOB_AT_START "$binary"; then
-			[ "$AUTOMATION" -eq 1 ] ||
-				fail "$RUNTIME_4K carries the background job setting; only an automation runtime may"
-		else
-			[ "$AUTOMATION" -eq 0 ] ||
-				fail "$RUNTIME_4K is an automation runtime without the background job setting; rebuild it"
-		fi
-		if LC_ALL=C grep -a -q KERNARIUM_BACKGROUND_HOLD_DELAY_MS "$binary"; then
-			[ "$AUTOMATION" -eq 1 ] ||
-				fail "$RUNTIME_4K carries the GPU hold delay setting; only an automation runtime may"
-		else
-			[ "$AUTOMATION" -eq 0 ] ||
-				fail "$RUNTIME_4K is an automation runtime without the GPU hold delay setting; rebuild it"
-		fi
 	fi
 
 	binary="$STAGE/$RUNTIME_ANDROID_4K.xcframework/$slice/$RUNTIME_ANDROID_4K.framework/$RUNTIME_ANDROID_4K"
@@ -576,29 +565,23 @@ for slice_platform in $PACKAGED_SLICES; do
 		[ "$ANDROID_AUTOMATION" -eq 0 ] ||
 			fail "$RUNTIME_ANDROID_4K is a release runtime; build the $preset-android-automation preset"
 	fi
-	if LC_ALL=C grep -a -q KERNARIUM_BACKGROUND_JOB_AT_START "$binary"; then
-		[ "$ANDROID_AUTOMATION" -eq 1 ] ||
-			fail "$RUNTIME_ANDROID_4K carries the background job setting; only an automation runtime may"
-	else
-		[ "$ANDROID_AUTOMATION" -eq 0 ] ||
-			fail "$RUNTIME_ANDROID_4K is an automation runtime without the background job setting; rebuild it"
-	fi
-	if LC_ALL=C grep -a -q KERNARIUM_BACKGROUND_HOLD_DELAY_MS "$binary"; then
-		[ "$ANDROID_AUTOMATION" -eq 1 ] ||
-			fail "$RUNTIME_ANDROID_4K carries the GPU hold delay setting; only an automation runtime may"
-	else
-		[ "$ANDROID_AUTOMATION" -eq 0 ] ||
-			fail "$RUNTIME_ANDROID_4K is an automation runtime without the GPU hold delay setting; rebuild it"
-	fi
 done
 
-# The storage and compression cores carry no Metal dependency, so their
-# XCFrameworks keep both published slices.
-for platform in ios-arm64 ios-arm64-simulator; do
-	binary="$STAGE/GPTFDisk.xcframework/$platform/GPTFDisk.framework/GPTFDisk"
-	[ -f "$binary" ] || fail "missing packaged GPT fdisk core: $binary"
-	binary="$STAGE/LibZstd.xcframework/$platform/LibZstd.framework/LibZstd"
-	[ -f "$binary" ] || fail "missing packaged zstd decompressor: $binary"
+# The null audio output, which a test run asks for so that it makes no sound on
+# the Mac, is the Simulator runtimes' alone (Kernarium/README.md): no device
+# runtime, release or automation, carries the name of its setting in its host
+# code, and every Simulator runtime does, so that a package that lost it is
+# caught before a test run is heard. The guest's own sections are not host code,
+# and a binary that cannot be read fails the check.
+for slice_platform in $PACKAGED_SLICES; do
+	slice=${slice_platform%%:*}
+	mode=--absent
+	[ "$slice" != ios-arm64-simulator ] || mode=--present
+	for framework in $RUNTIME_FRAMEWORKS; do
+		binary="$STAGE/$framework.xcframework/$slice/$framework.framework/$framework"
+		"$PYTHON" -B "$ROOT_DIR/scripts/check-host-name.py" "$mode" KERNARIUM_AUDIO_OUTPUT "$binary" ||
+			fail "the $slice slice of $framework fails the silent audio output setting check; only a Simulator runtime may carry it, and each must"
+	done
 done
 
 # The device slices are what an upload carries: each must declare the
@@ -615,9 +598,16 @@ fi
 "$PYTHON" -B "$ROOT_DIR/scripts/check-no-fexcore.py" "$STAGE" ||
 	fail "a packaged iOS framework carries FEXCore"
 
-# The AOT runtime's diagnostics build is for tests only.
-"$PYTHON" -B "$ROOT_DIR/scripts/check-no-aot-diagnostics.py" "$STAGE" ||
-	fail "a packaged iOS framework carries the AOT diagnostics build"
+# The AOT runtime's diagnostics build is for tests only, and the JIT
+# executor's measurement build for a package that names it.
+if [ "$JIT_MEASUREMENT" -eq 1 ]; then
+	"$PYTHON" -B "$ROOT_DIR/scripts/check-no-aot-diagnostics.py" \
+		--allow-jit-measurement "$STAGE" ||
+		fail "a packaged iOS framework carries the AOT diagnostics build"
+else
+	"$PYTHON" -B "$ROOT_DIR/scripts/check-no-aot-diagnostics.py" "$STAGE" ||
+		fail "a packaged iOS framework carries the AOT diagnostics build or the JIT measurement build (--jit-measurement packages the latter)"
+fi
 
 # Publish with one atomic rename, so the XCFrameworks are never absent and a
 # concurrent run is never moved below another's tree: the first publish is an

@@ -133,6 +133,54 @@ struct SlowStartTests {
         }
     }
 
+    /// A start that boots Magisk and is an update shows the notice with an
+    /// ordinary start's patience, and keeps the plain wording of a long start:
+    /// the safe start is reached through Stop.
+    @Test func anUpdateThatBootsMagiskWaitsAsLongAsAnOrdinaryStartAndStaysLong() {
+        var start = SlowStart()
+        start.begin(at: t0, kind: .upgrade, rooted: true)
+        #expect(start.longByNature && start.rootedUpdate)
+        #expect(start.patience == SlowStart.threshold && SlowStart.threshold == 180)
+        let at179 = start.update(at: t0 + 179.9)
+        #expect(!at179)
+        let at180 = start.update(at: t0 + 180)
+        #expect(at180 && start.showing && start.longByNature, "the title is still the long start's")
+        // A restart of the unfinished start is the same start.
+        var restarted = SlowStart()
+        restarted.begin(at: t0, kind: .upgrade, rooted: true)
+        restarted.guestRestarted(at: t0 + 60, startUnfinished: true)
+        #expect(restarted.patience == SlowStart.threshold && restarted.longByNature)
+    }
+
+    @Test func onlyAnUpdateThatBootsMagiskIsShortened() {
+        // Without root an update keeps its eight minutes.
+        var plain = SlowStart()
+        plain.begin(at: t0, kind: .upgrade, rooted: false)
+        #expect(!plain.rootedUpdate && plain.patience == SlowStart.firstStartThreshold)
+        // A first start is no update, with root or without.
+        var first = SlowStart()
+        first.begin(at: t0, kind: .firstStart, rooted: true)
+        #expect(!first.rootedUpdate && first.patience == SlowStart.firstStartThreshold)
+        var pending = SlowStart()
+        pending.begin(at: t0, kind: .normal, firstBootPending: true, rooted: true)
+        #expect(!pending.rootedUpdate && pending.patience == SlowStart.firstStartThreshold)
+        // A start that is not long by its nature has the ordinary patience either way.
+        for kind in [BootKind.normal, .recovery, .restart] {
+            var start = SlowStart()
+            start.begin(at: t0, kind: kind, rooted: true)
+            #expect(!start.rootedUpdate && !start.longByNature && start.patience == SlowStart.threshold)
+        }
+        // A new start forgets it, and so does a running session's restart.
+        var again = SlowStart()
+        again.begin(at: t0, kind: .upgrade, rooted: true)
+        again.begin(at: t0 + 10, kind: .upgrade)
+        #expect(!again.rootedUpdate)
+        again.begin(at: t0, kind: .upgrade, rooted: true)
+        again.finish()
+        again.guestRestarted(at: t0 + 500, startUnfinished: false)
+        #expect(!again.rootedUpdate && !again.longByNature)
+    }
+
     /// The guest's first boot is still the first when an earlier start ended
     /// before Android booted (`InstanceFiles.firstBootPending`): an ordinary
     /// start of it is long by its nature, a Recovery start or a restart of a

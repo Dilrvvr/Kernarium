@@ -5,7 +5,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KERNARIUM_RUNTIME_API_VERSION 46U
+/* The loader takes this number and no other: 49 reads every nonzero use_jit as
+ * a request for the JIT, which 51 no longer does (KERNARIUM_RUNTIME_ENGINE_);
+ * 52 adds hold_gpu_when_idle at the end of the table; 53 adds
+ * android_display_edges to the boot request and set_android_display_edges at
+ * the end of the table; 54 adds set_background_qos at the end of the table;
+ * 55 adds set_audio_media_paused at the end of the table; 56 adds
+ * read_gpu_waiters at the end of the table; 57 adds set_audio_cushion and
+ * audio_cushion_command at the end of the table. */
+#define KERNARIUM_RUNTIME_API_VERSION 57U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -82,6 +90,12 @@ enum {
      * the display and the guest are what they have always been. The
      * statistics' display_refresh_hz says what the run was granted. */
     KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH = 1u << 3,
+    /* The application serves the guest a Bluetooth Low Energy controller
+     * (runtime API 48): it is the application's own, which the runtime neither
+     * starts nor reaches. The guest then declares Bluetooth Low Energy and runs
+     * its Bluetooth stack against that controller; without the bit it declares
+     * neither and starts no Bluetooth at all, as an image that has none does. */
+    KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH = 1u << 4,
 };
 
 /* What the camera does for an Android guest this run (runtime API 37), the
@@ -147,12 +161,16 @@ enum {
  * record; the runtime reads it only from a request whose struct_size covers
  * it.
  *
- * use_jit asks for the JIT engine in place of the gadget engine for this boot
- * (runtime API 30), on a runtime that has one and has been through
- * prepare_jit for this request's guest memory and vCPU count with a result of
- * KERNARIUM_RUNTIME_JIT_READY. A boot that asks for it when that is not so
- * runs on gadgets, with a line on stderr: an engine never fails a boot. The
- * runtime reads it only from a request whose struct_size covers it.
+ * use_jit states the engine of this boot, a KERNARIUM_RUNTIME_ENGINE_ value
+ * (runtime API 30; the gadget statement, API 51). JIT asks for the JIT engine
+ * in place of the gadget engine, on a runtime that has one and has been
+ * through prepare_jit for this request's guest memory and vCPU count with a
+ * result of KERNARIUM_RUNTIME_JIT_READY. GADGETS asks for the gadget engine.
+ * A request that states either starts from the gadget engine, whatever
+ * KERNARIUM_EXECUTION_ENGINE says, and a JIT statement when that is not so
+ * runs on gadgets: an engine never fails a boot. UNSTATED, and a request
+ * whose struct_size does not cover the field, leave the engine to
+ * KERNARIUM_EXECUTION_ENGINE and the build's default, as before.
  *
  * android_host_features says what the host has that an Android guest is to
  * find (runtime API 31): a mask of the KERNARIUM_RUNTIME_ANDROID_HOST_ bits
@@ -180,10 +198,12 @@ enum {
  * or a measurement wants. An Android guest otherwise has an identity of its
  * own: the runtime keeps a random serial number and a random eth0 address in
  * identity.json beside the data disk, made at the first start of a data disk
- * (and of an installation that has none), and gives them to the guest. A
- * request that states either value gets that one value, and the file is
- * neither read nor written. The other stays what the release and the user
- * network have without an identity: a request that states only the address
+ * (and of an installation that has none), and gives them to the guest; the
+ * file beside it, identity.json.bluetooth, keeps the Bluetooth address and salt
+ * that the application's controller reads (runtime API 48), which no request
+ * states and no guest argument carries. A request that states either value gets that one value, and the
+ * file is neither read nor written. The other stays what the release and the
+ * user network have without an identity: a request that states only the address
  * gets the release's own fallback serial number, and one that states only the
  * serial number gets the user network's default eth0 address. The serial is 6 through 20 characters of A-Z a-z
  * 0-9 other than "unknown"; the address is the text aa:bb:cc:dd:ee:ff of a
@@ -213,7 +233,31 @@ enum {
  * Kernarium is unchanged. The runtime never takes a ramdisk from any other
  * file: a request for root against a release that carries none fails the run
  * with -UML_EMULATOR_INVALID_ARGUMENT, and recovery keeps its own ramdisk. A
- * Linux guest ignores the field. */
+ * Linux guest ignores the field.
+ *
+ * android_safe_mode (runtime API 47) asks for the safe start: a nonzero value
+ * adds androidboot.kernarium.safe_mode=1 to the run's first boot when that boot
+ * is not recovery, and to no restart of the run. A release whose image carries
+ * the init file for it (its manifest's android.boot_options names "safe_mode")
+ * turns the argument into Android's own safe mode for that boot, in which
+ * Magisk turns its modules and Zygisk off; any other release ignores it. Zero,
+ * and a request whose struct_size does not cover the field, add nothing. A
+ * Linux guest ignores the field.
+ *
+ * android_display_edges (runtime API 53) tells an Android guest the shape of
+ * its screen's edges at boot, so that the guest lays itself out in its final
+ * area from its first frame: the text of androidboot.kernarium.edges, which the
+ * release's command-line file cannot set. It is the display edges request body
+ * made safe for a command line, "1/<W>x<H>/<top>/<bottom>/<rt>/<rb>/<pad>"
+ * (android_display_edges.hpp states the grammar and
+ * tests/unit/andarium/fixtures/edges-golden.txt holds the vectors); W and H are
+ * the guest display's pixels at rotation 0, exactly the size this request gives
+ * it. Null states none, and so does a request whose struct_size does not cover
+ * the field. The runtime reads it only from a request that covers it, no
+ * further than the longest value, and drops one that is not valid with a line
+ * on stderr: a screen shape never fails a boot. It is the run's first boot's
+ * value; set_android_display_edges gives the boots of a restart theirs. A
+ * recovery boot carries none, and a Linux guest ignores the field. */
 typedef struct kernarium_runtime_boot {
     uint32_t struct_size;
     uint32_t width;
@@ -242,7 +286,19 @@ typedef struct kernarium_runtime_boot {
     const char* android_ethernet_mac;
     uint32_t android_aot_disabled;
     uint32_t android_root;
+    uint32_t android_safe_mode;
+    const char* android_display_edges;
 } kernarium_runtime_boot;
+
+/* The value of kernarium_runtime_boot.use_jit. */
+enum {
+    /* The request states no engine; the environment selects it. */
+    KERNARIUM_RUNTIME_ENGINE_UNSTATED = 0,
+    /* The JIT engine, when its memory is ready; the gadgets otherwise. */
+    KERNARIUM_RUNTIME_ENGINE_JIT = 1,
+    /* The gadget engine. */
+    KERNARIUM_RUNTIME_ENGINE_GADGETS = 2,
+};
 
 /* What a launch's host GPU budget comes to, as the runtime evaluates it for
  * the boot request it receives. */
@@ -357,6 +413,19 @@ enum {
  * ends, and a run that does not use it carries it beside its own cache. */
 typedef int (*kernarium_runtime_prepare_jit_function)(
     int enable,
+    uint32_t guest_memory_mib,
+    uint32_t guest_processor_count);
+
+/* Whether prepare_jit with these arguments and a nonzero `enable` would answer
+ * KERNARIUM_RUNTIME_JIT_READY without asking a debugger (runtime API 49): the
+ * executable memory this process prepared holds what a guest of
+ * `guest_memory_mib` and `guest_processor_count` needs, and the budget is the
+ * one already published or none is. Returns 1 for yes and 0 for no, which is
+ * also the answer before any preparation, for a build that cannot make
+ * executable memory, and for a zero memory or vCPU count. It reads and changes
+ * nothing, so any thread may call it at any time, and it never blocks: an
+ * application asks it where it shows whether the next start can use the JIT. */
+typedef int (*kernarium_runtime_jit_matches_prepared_function)(
     uint32_t guest_memory_mib,
     uint32_t guest_processor_count);
 
@@ -484,6 +553,59 @@ typedef int (*kernarium_runtime_send_console_input_function)(
  * Callers serialize their holds and releases: a release that overtakes a hold
  * still waiting for the camera is undone by that hold's close. */
 typedef int (*kernarium_runtime_set_gpu_hold_function)(int held);
+/* How hold_gpu_when_idle ended (runtime API 52). */
+enum {
+    /* No guest runs: the hold is asked for, applies when a guest starts, and
+     * nothing was waited for. */
+    KERNARIUM_RUNTIME_GPU_IDLE_NO_GUEST = 0,
+    /* The guest's GPU requests were quiet for the asked time and the hold was
+     * taken then. */
+    KERNARIUM_RUNTIME_GPU_IDLE_QUIET = 1,
+    /* They never were, and the hold was taken at the limit. */
+    KERNARIUM_RUNTIME_GPU_IDLE_LIMIT = 2,
+    /* The requests were held already, by the application's bound or an
+     * earlier hold: there was nothing to wait for. */
+    KERNARIUM_RUNTIME_GPU_IDLE_ALREADY_HELD = 3,
+};
+/* What hold_gpu_when_idle says of its wait. The caller sets struct_size to
+ * sizeof(kernarium_runtime_gpu_idle_hold); a smaller one is refused. */
+typedef struct kernarium_runtime_gpu_idle_hold {
+    uint32_t struct_size;
+    /* A KERNARIUM_RUNTIME_GPU_IDLE_ value. */
+    uint32_t outcome;
+    /* From the call to the hold taken, in milliseconds (the wait for a request
+     * that still runs once the hold is taken is not in it): the camera's wait
+     * of a hold of 1, the wait for the runtime's lock and the wait for quiet
+     * together. */
+    uint32_t waited_ms;
+} kernarium_runtime_gpu_idle_hold;
+/* Takes the hold of set_gpu_hold(1) once the guest's GPU requests have been
+ * quiet for `quiet_ms`, or `limit_ms` after the call, whichever comes first,
+ * and says which in `report` (nullable). The requests run as usual until the
+ * hold lands, so what the guest is finishing finishes. Quiet means no request
+ * running, no request the guest waits on behind a renderer fence and not yet
+ * answered, and none begun or ended for `quiet_ms`; one that begins or ends
+ * meanwhile starts the quiet time again. The decision and the hold are one
+ * step, so no request runs between them. The application calls it where it
+ * would hold, with the time its edge leaves as the limit: the limit also bounds
+ * the camera wait of a hold of 1 (a camera video that runs ends first, as there)
+ * and a hold at the limit waits one second for a request that is running, as
+ * set_gpu_hold does. The limit is a deadline fixed at the call: a wait for the
+ * runtime's own lock counts to it, and a call that gets the lock late holds at
+ * once. A `limit_ms` of 0 holds at once, and a camera video that runs is told to
+ * end all the same, with no wait for the guest to stop it. Like set_gpu_hold it keeps
+ * a guest that restarts from booting, from the moment of the call, until the
+ * requests are given back with set_gpu_hold(0).
+ *
+ * Returns what set_gpu_hold returns: 1 when the hold is in effect and no
+ * request was still running after one second, 0 when one was, and -1 when no
+ * guest is running (the hold applies when it starts); -EINVAL for a `report`
+ * whose struct_size is too small. The call waits on the caller's thread, as the
+ * hold does. */
+typedef int (*kernarium_runtime_hold_gpu_when_idle_function)(
+    uint32_t quiet_ms,
+    uint32_t limit_ms,
+    kernarium_runtime_gpu_idle_hold* report);
 /* Whether the guest's display is on: 1 while it has its primary scanout, 0
  * while it has none, as an Android screen that is off has not, and -1 when no
  * guest is running or its GPU has not started. A request the guest sent behind
@@ -519,6 +641,22 @@ typedef int (*kernarium_runtime_set_frame_sink_function)(
  * the number of threads changed, or a negative value if the threads could not
  * be listed. */
 typedef int (*kernarium_runtime_set_background_throttle_function)(int enabled);
+/* Raises the guest's vCPU threads to the system's user-initiated quality of
+ * service (nonzero), or gives them back the one they had (zero). The
+ * application raises them while a sound reaches the host's output from a guest
+ * kept running behind a window the user is not looking at, since the threads
+ * keep the default quality of service, which the system runs mostly on the
+ * efficiency cores there, behind other work for longer than the sound's ring
+ * holds. The application never asks for it while it holds the threads down
+ * with set_background_throttle. The raise applies to the vCPU threads that
+ * exist when it is called and leaves the host's other threads alone; a raise
+ * already standing is renewed for the threads of now. It ends by itself
+ * before the threads can retire (when the guest reports its shutdown and when
+ * the application's stop is requested), and a raise asked for after that, until
+ * the next boot begins, raises nothing and answers zero. Returns the number of
+ * threads raised (or of raises ended, for zero), or a negative value if the
+ * threads could not be listed. */
+typedef int (*kernarium_runtime_set_background_qos_function)(int raised);
 /* Turns the guest's periodic page-cache trimming on (nonzero) or off, as
  * uml_emulator_set_page_cache_trimming does, and returns its result. A guest
  * boots with it off, as a guest in front of its user should be; the
@@ -680,6 +818,51 @@ typedef struct kernarium_runtime_graphics_memory {
 typedef int (*kernarium_runtime_read_graphics_memory_function)(
     kernarium_runtime_graphics_memory* memory);
 
+/* How many processes one reading of the guest processes that wait on a held
+ * GPU carries, and the room for a process's command name (the guest kernel's,
+ * at most 15 characters). */
+#define KERNARIUM_RUNTIME_GPU_WAITERS 16U
+#define KERNARIUM_RUNTIME_GPU_WAITER_COMMAND_BYTES 16U
+
+/* One guest process with a GPU request waiting behind the held gate. */
+typedef struct kernarium_runtime_gpu_waiter {
+    /* The guest process, as its kernel numbers it; never 0. */
+    uint32_t pid;
+    /* Its command name as the guest kernel gave it when the process made its
+     * graphics context, truncated and null-terminated. It is data the guest
+     * chose: a caller compares it and puts it in no command or format. */
+    char command[KERNARIUM_RUNTIME_GPU_WAITER_COMMAND_BYTES];
+} kernarium_runtime_gpu_waiter;
+
+/* The guest processes that wait on the GPU the application holds. The caller
+ * sets struct_size; the rest is the answer. */
+typedef struct kernarium_runtime_gpu_waiters {
+    /* Set by the caller to sizeof the structure. */
+    uint32_t struct_size;
+    /* 1 while the guest's GPU requests are held (set_gpu_hold, and the hold of
+     * hold_gpu_when_idle once it has landed), 0 otherwise. */
+    uint32_t held;
+    /* How many entries of `waiters` are filled: 0 when the gate is open. */
+    uint32_t count;
+    uint32_t reserved;
+    kernarium_runtime_gpu_waiter waiters[KERNARIUM_RUNTIME_GPU_WAITERS];
+} kernarium_runtime_gpu_waiters;
+/* Fills `waiters` with the guest processes that have a request left waiting
+ * behind the held gate (runtime API 56): the owners, as the guest kernel names
+ * the process of each graphics context (the guest kernel's process naming; a
+ * kernel without it names none), of the contexts whose requests the gate did
+ * not answer, each process once, at most KERNARIUM_RUNTIME_GPU_WAITERS of them
+ * in the order they began to wait. A request the gate kept (answered and left
+ * to run at the release) does not count, a context that the guest destroyed
+ * while the gate was held no longer does, and the set is empty from the
+ * release, and when the guest's connection ends, until the next hold. Returns
+ * 0, -ENODEV with no guest running or before its GPU starts, or -EINVAL for a
+ * null or short structure. It reads small tables; it may wait for a hold that
+ * is being taken (the call that takes it holds the runtime's GPU mutex while
+ * the guest's requests quiet), so any thread but the main one. */
+typedef int (*kernarium_runtime_read_gpu_waiters_function)(
+    kernarium_runtime_gpu_waiters* waiters);
+
 typedef struct kernarium_runtime_guest_memory {
     /* Set by the caller to sizeof the structure. */
     uint32_t struct_size;
@@ -805,13 +988,18 @@ typedef void (*kernarium_runtime_set_location_receiver_callback_function)(
     kernarium_runtime_location_receiver_callback callback,
     void* context);
 
-/* Gives the guest's receiver the host's newest fix, which the receiver
- * repeats for ten seconds (an approximate fix for twenty minutes) and then
- * reports as no fix, and reports to the guest at once. A null `fix` drops the
- * held fix: the guest sees no fix until the next one. Returns 0, -ENODEV when
- * no guest with a receiver runs, or -EINVAL for a `struct_size` that does not
- * cover the struct, a time or a position outside its range. It may be called
- * from any thread with the receiver on or off. */
+/* Gives the guest's receiver the host's newest fix, and reports it to the
+ * guest at once. The receiver holds the fix and repeats it every epoch, with
+ * the epoch's time and an accuracy that widens as the fix ages, for twenty
+ * minutes (ten seconds for a precise fix moving at a walking pace or faster),
+ * and then reports no fix. A host with nothing new reports nothing: silence
+ * means unchanged. The receiver ages a measurement from the first time it is
+ * given it, so offering the same measurement again (a cached position) never
+ * makes it younger. A null `fix` drops the held fix: the guest sees no fix
+ * until the next one. Returns 0, -ENODEV when no guest with a receiver runs,
+ * or -EINVAL for a `struct_size` that does not cover the struct, a time or a
+ * position outside its range. It may be called from any thread with the
+ * receiver on or off. */
 typedef int (*kernarium_runtime_report_location_function)(
     const kernarium_runtime_location_fix* fix);
 
@@ -1135,6 +1323,179 @@ typedef void (*kernarium_runtime_set_memory_pressure_callback_function)(
     kernarium_runtime_memory_pressure_callback callback,
     void* context);
 
+/* What the guest's sound did, as the audio activity callback reports it
+ * (runtime API 47). The guest's sound is its one playback stream; the events
+ * come in the order they happened. */
+enum {
+    /* The guest started its playback stream. */
+    KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED = 0,
+    /* The guest stopped the stream, or the guest was quiesced or restarted
+     * while it ran. */
+    KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED = 1,
+    /* The guest released the stream, or was quiesced or restarted after it
+     * had prepared one: the guest has no stream and the output owes it
+     * nothing. */
+    KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED = 2,
+    /* 60 seconds of digital silence, counted in the frames the guest gave a
+     * running stream and in the host's time in which a running stream was
+     * given none, across the guest's streams: a stream that is stopped,
+     * released and opened again does not restart the count, and the time it
+     * does not run counts for nothing. It is reported once; a running guest
+     * that is not heard (a game's muted menu), one that plays a pause and one
+     * that gives its stream nothing all end up here. */
+    KERNARIUM_RUNTIME_AUDIO_EVENT_SILENT = 3,
+    /* After SILENT, the first audible period the guest gives a running
+     * stream, on any stream, also a new one that was never reported itself. It
+     * is reported once per change from silence to sound. An audible period
+     * before any SILENT restarts the count, and so does a device reset or
+     * guest restart. */
+    KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND = 4,
+};
+
+/* `event` is a KERNARIUM_RUNTIME_AUDIO_EVENT_ value and `detail` its figure
+ * (0 unless the event says otherwise). It is called as the events happen, on
+ * the guest's sound thread, in their order, and it must return promptly and
+ * must not call the runtime. A callback set later hears only later events;
+ * get_audio_activity gives the state. The events of the guest's stream do not
+ * depend on the mode: in the paused mode too the device reports what the
+ * guest does. */
+typedef void (*kernarium_runtime_audio_activity_callback)(
+    void* context,
+    int event,
+    int detail);
+/* Sets, or with a null callback clears, the one receiver of the events
+ * (runtime API 47). It may be set before a guest runs and stays with the
+ * process: a guest that starts later reports to it. Once it returns, no call
+ * to the previous callback is running or will start, so its context may be
+ * released; the callback must not call this. */
+typedef void (*kernarium_runtime_set_audio_activity_callback_function)(
+    kernarium_runtime_audio_activity_callback callback,
+    void* context);
+
+/* Reads the guest's sound as the output last published it (runtime API 47):
+ * `*stream` is STARTED, STOPPED or RELEASED and `*silence` is SILENT or SOUND,
+ * KERNARIUM_RUNTIME_AUDIO_EVENT_ values. The pair is one state the output
+ * published, never the stream of one moment with the silence of another. It
+ * is RELEASED and SOUND until a guest's sound device publishes. Returns 0, or
+ * -EINVAL for a null pointer. It is the state at the call, which may be newer
+ * than the event a caller was told of, and it may be called from any thread,
+ * also from a callback of the application's own. */
+typedef int (*kernarium_runtime_get_audio_activity_function)(
+    int* stream,
+    int* silence);
+
+/* How the guest's sound behaves while the application is not in front
+ * (runtime API 47). */
+enum {
+    /* The sound as it is in front: a released stream gives the audio session
+     * back. The mode the process starts in. */
+    KERNARIUM_RUNTIME_AUDIO_BACKGROUND_FRONT = 0,
+    /* The guest is paused or about to be: the output plays nothing, holds no
+     * audio session and takes none, and paces the guest on its clock, so the
+     * guest sees no error and the system can suspend the application even if
+     * the guest kept sounding. The guest's streams keep their state; when the
+     * mode ends the output continues what the guest runs. */
+    KERNARIUM_RUNTIME_AUDIO_BACKGROUND_PAUSED = 1,
+    /* The guest keeps playing media: the output keeps the audio session
+     * across a release of the stream, and takes it at once if it is not held
+     * and no other app has it, until the host holds the guest asleep, the
+     * device is reset, the output fails or the mode leaves with no stream. A
+     * guest that restarts its stream after Android's output standby then
+     * needs no new activation, which the system can refuse an application in
+     * the background; the claim it holds is reused, not asked for again. The
+     * output takes the session again when the host resumes the guest. */
+    KERNARIUM_RUNTIME_AUDIO_BACKGROUND_MEDIA = 2,
+};
+/* Sets the mode (a KERNARIUM_RUNTIME_AUDIO_BACKGROUND_ value) and returns 0,
+ * or -EINVAL for another value (nothing changes). It applies on the sound
+ * thread, which it wakes, so the call itself does not wait for a stream. The
+ * setting stays with the process and a guest that starts later follows it.
+ * The output follows the latest call; from a quiesce that confirms the guest
+ * asleep to the resume it behaves as paused whatever the mode. Setting the
+ * media mode again claims an audio session the output does not hold, which is
+ * how the application readies the output for a remote command before the
+ * guest wakes. While the host holds the guest it claims nothing: the end of
+ * the hold wakes the sound thread, which claims then, and the wake of the
+ * guest does not wait for it, so a stream the guest starts at once is decided
+ * at its own request. It never asks the system for anything the output could
+ * not already do, and it does not touch the microphone: the application closes
+ * the microphone through set_microphone. */
+typedef int (*kernarium_runtime_set_audio_background_function)(int mode);
+
+/* Says whether the media session the application keeps for the guest is paused
+ * (nonzero), or plays or is gone (zero), and returns 0 (runtime API 55). It is
+ * a level like the mode, which applies on the sound thread, which it wakes; the
+ * process starts with it off. While the mode is media and the level is on, an
+ * output on iOS that has been given digital silence for 150 ms (and for as long
+ * as the stream's whole buffer and the output's latency) pauses its engine, so
+ * that the system sees the output stop, and keeps the audio session. The
+ * guest's periods keep completing at the rate the output would have kept, and
+ * the engine starts again, off the sound thread, at the first period that is
+ * not silent and when the level goes off, the mode leaves media, or the host
+ * holds the guest. Nothing else the output does depends on it, and the output
+ * on macOS never rests. The application clears it when the media session plays,
+ * ends or is gone, and when the guest is quiesced. */
+typedef int (*kernarium_runtime_set_audio_media_paused_function)(int paused);
+
+/* The longest media cushion the output accepts, in milliseconds. */
+#define KERNARIUM_RUNTIME_AUDIO_CUSHION_MAXIMUM_MS 6000U
+
+/* Sets how much sound the output may hold for the guest's media behind the
+ * screen, in milliseconds (runtime API 57), and returns 0, or -EINVAL for more
+ * than KERNARIUM_RUNTIME_AUDIO_CUSHION_MAXIMUM_MS (nothing changes). 0, the
+ * value the process starts with, leaves the output exactly as it was without
+ * the cushion. It is a level like the mode, which applies on the sound thread,
+ * which it wakes, and it stays with the process: a guest that starts later
+ * follows it.
+ *
+ * While the mode is media and the host does not hold the guest, a playback
+ * stream whose period is long (1024 frames or more: the image's deep-buffer
+ * output, not its low-latency one) counts its periods as played before the
+ * output has played them, up to this much sound ahead, and keeps the sound in
+ * buffers of its own (60 KiB for each 320 ms at 48 kHz stereo). The guest
+ * refills faster than real time until the cushion is full, so that a stall of
+ * the guest shorter than the cushion costs no sound; every completion reports
+ * the sound ahead in its latency, so the guest's position and its
+ * timestamps stay the position that is heard. The guest's last period is never
+ * counted until the next arrives (so the guest never runs out of periods and
+ * never restarts its stream), a stop of the stream plays the cushion out, and
+ * leaving the media mode for the front drains it at half of real time without
+ * a jump. In front nothing changes. */
+typedef int (*kernarium_runtime_set_audio_cushion_function)(
+    uint32_t milliseconds);
+
+enum {
+    /* The person (or the guest's session) paused the media: the output stops
+     * playing and keeps what it holds. */
+    KERNARIUM_RUNTIME_AUDIO_CUSHION_HOLD = 1,
+    /* The media plays again: the output plays on from where it stopped. */
+    KERNARIUM_RUNTIME_AUDIO_CUSHION_RESUME = 2,
+    /* A seek, a skip or a track change: the output drops the sound it holds
+     * ahead of the guest. */
+    KERNARIUM_RUNTIME_AUDIO_CUSHION_FLUSH = 3,
+};
+/* Tells the output what became of the media the cushion holds (a
+ * KERNARIUM_RUNTIME_AUDIO_CUSHION_ value; runtime API 57) and returns 0, or
+ * -EINVAL for another value. Each is a level or a count the sound thread reads
+ * on its next turn, which the call wakes. A hold stays until the resume (or
+ * until the application ends the run); it has no effect on a stream that has
+ * no cushion. */
+typedef int (*kernarium_runtime_audio_cushion_command_function)(int command);
+
+/* The value (runtime API 53) that every restart of the run carries as
+ * androidboot.kernarium.edges, in the grammar of
+ * kernarium_runtime_boot.android_display_edges; null or an empty string says
+ * none. The run's first boot carries its boot request's value whatever is
+ * called while it is set up, so the application calls this when what it would
+ * tell Android changes, and every restart the run makes (Android's own Restart,
+ * a reboot from Magisk, recovery and back) composes its argument again from the
+ * value held at that moment, a recovery boot excepted. A call made before a run
+ * starts is replaced by that run's request. Returns 0, or -EINVAL for a value that is not valid, which is
+ * dropped with a line on stderr and leaves the next boot with none: the call
+ * never fails a boot. A Linux guest ignores it. */
+typedef int (*kernarium_runtime_set_android_display_edges_function)(
+    const char* value);
+
 /* The application resolves only this versioned getter after loading exactly
  * one runtime framework. The table is immutable and remains valid until
  * process exit. The selected framework owns one host runtime and its
@@ -1187,6 +1548,19 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_plan_camera_reserve_function plan_camera_reserve;
     kernarium_runtime_set_memory_pressure_callback_function
         set_memory_pressure_callback;
+    kernarium_runtime_set_audio_activity_callback_function
+        set_audio_activity_callback;
+    kernarium_runtime_set_audio_background_function set_audio_background;
+    kernarium_runtime_get_audio_activity_function get_audio_activity;
+    kernarium_runtime_jit_matches_prepared_function jit_matches_prepared;
+    kernarium_runtime_hold_gpu_when_idle_function hold_gpu_when_idle;
+    kernarium_runtime_set_android_display_edges_function
+        set_android_display_edges;
+    kernarium_runtime_set_background_qos_function set_background_qos;
+    kernarium_runtime_set_audio_media_paused_function set_audio_media_paused;
+    kernarium_runtime_read_gpu_waiters_function read_gpu_waiters;
+    kernarium_runtime_set_audio_cushion_function set_audio_cushion;
+    kernarium_runtime_audio_cushion_command_function audio_cushion_command;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)
@@ -1197,23 +1571,6 @@ typedef struct kernarium_runtime_api {
 
 KERNARIUM_RUNTIME_EXPORT
 const kernarium_runtime_api* kernarium_runtime_get_api_v28(void);
-
-/* An automation-only extension, outside the versioned table: only a runtime
- * built for automation exports this symbol, and the application looks it up
- * without requiring it. It returns nonzero when the launch asked, through the
- * environment, for the background job to start as soon as the guest runs, and
- * zero otherwise. The setting's name is in the automation runtimes alone, so a
- * release runtime cannot be asked. */
-KERNARIUM_RUNTIME_EXPORT
-int kernarium_runtime_automation_job_at_start(void);
-
-/* Another automation-only extension, found the same way: how many
- * milliseconds after the application enters the background the launch asked
- * for the guest's GPU to be held, instead of at once, so a measurement can
- * find how long the host GPU stays usable there. Zero means no delay, and a
- * runtime built for release has no such symbol. */
-KERNARIUM_RUNTIME_EXPORT
-int kernarium_runtime_automation_hold_delay_ms(void);
 
 #ifdef __cplusplus
 }

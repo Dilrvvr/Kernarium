@@ -440,7 +440,7 @@ index a57bbe651f864cc13836ab7f5849baf3c60f6e89..b8a5ad1cec6b3fddbd26c0cba8774775
           struct poly_gs_info geometry;
           uint64_t flat_outputs;
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 6dc7d2003bb63f518a0f8a26e8bcf918108538c8..d189f090a3f999a531f039721c7e9f156fda535f 100644
+index cc1b67350ff6d7633b360673e826946e288081f4..28414170830c32d7e5669dca816e43bfa05e3612 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -368,6 +368,52 @@ if with_tests

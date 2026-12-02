@@ -18,9 +18,6 @@ import UIKit
 @Suite(.serialized)
 struct BackupRowTests {
     private static let title = "Include in backups"
-    private let host = HostDevice(
-        name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000
-    )
 
     private func eventually(_ condition: () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + .seconds(10)
@@ -42,7 +39,7 @@ struct BackupRowTests {
         let view = HomeSection(title: "Backup") {
             BackupOption(isOn: .constant(isOn))
         } footer: {
-            BackupNote(host: host)
+            BackupNote()
         }
         .frame(width: 390)
         let controller = UIHostingController(rootView: view)
@@ -76,7 +73,7 @@ struct BackupRowTests {
                 !labelled.contains { $0.accessibilityValue == nil && $0.accessibilityTraits.contains(.staticText) },
                 "\(isOn)")
             #expect(all.contains("Backup"))
-            #expect(all.contains { $0.hasPrefix("Puts the virtual machine’s apps and files in iCloud") })
+            #expect(all.contains { $0.hasPrefix("Apps and files go into iCloud") })
         }
     }
 }

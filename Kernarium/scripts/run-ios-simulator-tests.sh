@@ -145,7 +145,8 @@ mkdir -p -- "$CONTAINER/Documents"
 ln -sf "$ROOTFS" "$CONTAINER/Documents/$ROOTFS_FILENAME"
 
 # xcodebuild passes each TEST_RUNNER_-prefixed variable to the test host with
-# the prefix removed.
+# the prefix removed. The Simulator plays on the Mac, so the run asks the
+# runtime for its null audio output (the scheme states the same).
 set --
 OLD_IFS=$IFS
 IFS='
@@ -154,7 +155,8 @@ for test in $ONLY_TESTING; do
 	[ -z "$test" ] || set -- "$@" "-only-testing:$test"
 done
 IFS=$OLD_IFS
-TEST_RUNNER_KERNARIUM_ROOTFS=$ROOTFS_FILENAME xcodebuild test-without-building \
+TEST_RUNNER_KERNARIUM_ROOTFS=$ROOTFS_FILENAME \
+	TEST_RUNNER_KERNARIUM_AUDIO_OUTPUT=null xcodebuild test-without-building \
 	-project Kernarium/Kernarium.xcodeproj \
 	-scheme Kernarium \
 	-destination "id=$UDID" \

@@ -599,7 +599,7 @@ index 0effa2e9054d3a8f979b4d24f488751529f89505..9796a7cd193ad9483e489864b8313145
        kk_queue_complete_owed_signals(&dev->queue, timeline->mtl_handle);
     if (completed) {
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 23bd1417e40406460a12a52372448509233224fb..bfa9e96daccdf55c5d8fed7bf96acb09105be659 100644
+index 28f231c3163b3a5ff0dcb8c8b9cac7a81783f8db..b9b532736485211caba6be7c32a2ba80aec8b85b 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -798,6 +798,16 @@ if with_tests

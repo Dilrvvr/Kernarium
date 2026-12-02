@@ -107,4 +107,22 @@ if(UML_AOT_IMAGE AND TARGET uml_arm64_aot_framework AND
         TIMEOUT 3600
         PROCESSORS 4
         RESOURCE_GROUPS cpus:4)
+    # The same three boots on the JIT engine: the component entered from the
+    # JIT's dispatch must leave the same digests, the same libraries entered
+    # and the same stack budget.
+    uml_add_integration_test(
+        NAME aot-guest-workloads-jit
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_aot_guest.py
+            --release ${UML_AOT_IMAGE}
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+            --probe ${_uml_aot_probe}
+            --debug-program ${_uml_aot_debug}
+            --share-program ${_uml_aot_share}
+            --engine jit
+            ${_uml_aot_diagnostics_args}
+        LABELS guest;boot;android;aot
+        TIMEOUT 3600
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4)
 endif()

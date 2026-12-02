@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 24 Nov 2026 11:34:31 +0900
+Subject: [PATCH] libc: allow the 32-bit getdents call in application processes
+
+The seccomp policy of zygote-spawned processes allows only the system
+calls that SECCOMP_ALLOWLIST_APP.TXT names, and traps the rest with
+SIGSYS. Android 17 dropped getdents (ARM number 141, the call that
+predates getdents64) from the list, so a 32-bit application that
+lists a directory with it, as the crash reporter of an older game or
+browser does for /proc/self/task, is killed on its first call. Android
+15 and 16 allow it.
+
+The line returns exactly as Android 16 has it, in the group of
+b/34813887 beside open. The list is generated into one filter per
+architecture, and the line names the 32-bit ABIs and x86-64, so the
+arm64 filter and every other system call stay as they are.
+---
+ libc/SECCOMP_ALLOWLIST_APP.TXT | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/libc/SECCOMP_ALLOWLIST_APP.TXT b/libc/SECCOMP_ALLOWLIST_APP.TXT
+index bf443adb4524a8fe699218d71ff7ca64c66e831a..a46a33cb4fff90b5d2b1e2532acef78c04918023 100644
+--- a/libc/SECCOMP_ALLOWLIST_APP.TXT
++++ b/libc/SECCOMP_ALLOWLIST_APP.TXT
+@@ -12,6 +12,7 @@ stat64(const char*, struct stat64*)	lp32
+ 
+ # b/34813887
+ open(const char *path, int oflag, ... ) lp32,x86_64
++getdents(unsigned int fd, struct linux_dirent *dirp, unsigned int count) lp32,x86_64
+ 
+ # b/34719286
+ eventfd(unsigned int initval, int flags)	lp32

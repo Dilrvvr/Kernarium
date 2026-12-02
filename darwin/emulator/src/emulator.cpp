@@ -8,6 +8,7 @@
 #include "guest_console.hpp"
 #include "guest_hand_back.hpp"
 #include "guest_hibernation.hpp"
+#include "guest_hold_participant.hpp"
 #include "guest_statistics.hpp"
 #include "kernel_signal_scope.hpp"
 #include "memory_pressure_response.hpp"
@@ -214,13 +215,48 @@ void write_line(const char *before, unsigned number,
 	(void)!::write(STDERR_FILENO, line, size);
 }
 
-/* The fence's condition for the plain hold, with every thread stopped: none
- * of them owns the guest file registry, so the release and the restore of the
- * disk locks cannot wait on a stopped owner. */
-[[nodiscard]] bool registry_idle(void *) noexcept
+/* What both holds accept a moment on, with every thread stopped: none of them
+ * owns the guest file registry, so the release and the restore of the disk
+ * locks cannot wait on a stopped owner; and the process's audio has given way
+ * to the hold, so none of them is inside the system's audio session. */
+[[nodiscard]] bool guest_hold_condition() noexcept
 {
-	return ::uml::runtime::guest_file_registry_idle();
+	return ::uml::runtime::guest_file_registry_idle() &&
+		::uml::runtime::guest_hold_settled();
 }
+
+[[nodiscard]] bool guest_hold_condition(void *) noexcept
+{
+	return guest_hold_condition();
+}
+
+/* The hold the process's audio participant is under for one handle, begun
+ * when the guest's suspension is confirmed and ended where the host gives the
+ * guest back, or with the handle. It is declared before the handle's
+ * hibernation and fence, so that its end comes after theirs. */
+class ParticipantHold final {
+public:
+	ParticipantHold() = default;
+	ParticipantHold(const ParticipantHold &) = delete;
+	ParticipantHold &operator=(const ParticipantHold &) = delete;
+	~ParticipantHold() { end(); }
+
+	/* A hold that is on, here or in another handle, is not begun again. */
+	void begin() noexcept
+	{
+		if (!began_)
+			began_ = ::uml::runtime::begin_guest_hold();
+	}
+
+	void end() noexcept
+	{
+		if (std::exchange(began_, false))
+			::uml::runtime::end_guest_hold();
+	}
+
+private:
+	bool began_{};
+};
 
 [[nodiscard]] int guest_request_result(
 	::uml::device::GuestRequest request) noexcept
@@ -689,9 +725,39 @@ public:
 			::uml::runtime::AotRelease release{
 				.id = prepared.aot_release_id,
 				.manifest_sha256 = prepared.aot_manifest_sha256,
-				.system_sha256 = prepared.aot_system_sha256};
-			if (!::uml::runtime::select_aot(prepared.aot,
-				    prepared.aot_release_stated ? &release : nullptr))
+				.system_sha256 = prepared.aot_system_sha256,
+				.has_as_built = prepared.aot_as_built_stated,
+				.as_built_manifest_sha256 =
+					prepared.aot_as_built_manifest_sha256};
+			/* A JIT run's cache budget must fund the component's tables as
+			 * well as the JIT's caches (the geometry takes them out of the
+			 * budget, and the memory a device prepared for it fits): where
+			 * it cannot, the run is the JIT's alone, and a launch that
+			 * insists on the component does not start. A build without the
+			 * component has no tables to fund: select_aot gives its own
+			 * reason, and the budget is not blamed. */
+			auto aot = prepared.aot;
+			std::string_view forced_off;
+			if (::uml::runtime::aot_in_build() &&
+			    runtime_.execution_engine() ==
+				    ::uml::runtime::ExecutionEngine::jit &&
+			    !::uml::runtime::translation_cache_funds_aot(
+				    prepared.jit_cache_budget, prepared.guest_cpus,
+				    prepared.jit_executor_cache_budget)) {
+				if (aot == ::uml::runtime::AotSelection::on) {
+					std::fputs("Darwin AOT: not entered: the JIT's "
+						   "cache budget leaves no room for it; the "
+						   "launch asked for it and does not start\n",
+						stderr);
+					return -UML_EMULATOR_UNSUPPORTED;
+				}
+				aot = ::uml::runtime::AotSelection::off;
+				forced_off = "the JIT's cache budget leaves no room "
+					     "for it";
+			}
+			if (!::uml::runtime::select_aot(aot,
+				    prepared.aot_release_stated ? &release : nullptr,
+				    forced_off))
 				return -UML_EMULATOR_UNSUPPORTED;
 		}
 		/* The settings the whole process keeps, published only once the run owns
@@ -743,6 +809,7 @@ public:
 		 * kernel starts, and the run fails with a result of its own: past
 		 * this point the kernel answers a refused mapping by ending the
 		 * process. */
+		::uml::runtime::capture_process_entitlements();
 		const auto native_layout = run_native_kernel_layout(
 			prepared.guest_memory_bytes);
 		if (!native_layout.valid)
@@ -998,6 +1065,11 @@ public:
 			::uml::runtime::SettleKind::quiesce_resident :
 			::uml::runtime::SettleKind::quiesce, outcome.storage,
 			outcome.suspension);
+		/* The process's audio gives way once the guest is known to sleep:
+		 * the hold below is accepted only after it has. A suspension that
+		 * was not confirmed is no hold. */
+		if (guest_suspension_ == ::uml::device::GuestSuspension::system)
+			participant_hold_.begin();
 		const auto result = ::uml::runtime::sync_guest_files();
 		/* Last, with the guest asleep and its files on disk. */
 		if (guest_suspension_ == ::uml::device::GuestSuspension::system)
@@ -1026,6 +1098,7 @@ public:
 		 * return; where the end is replaced, nothing is woken either. */
 		if (!bring_back_guest_locked())
 			return;
+		participant_hold_.end();
 		const auto suspension = std::exchange(guest_suspension_,
 			::uml::device::GuestSuspension::none);
 		::uml::runtime::note_host_wake();
@@ -1399,6 +1472,7 @@ private:
 		if (guest_hold_ == GuestHold::fence)
 			guest_fence_->release();
 		guest_hold_ = GuestHold::none;
+		participant_hold_.end();
 		guest_hold_failure_logged_ = false;
 		guest_suspension_ = ::uml::device::GuestSuspension::none;
 		guest_file_locks_released_ = false;
@@ -1565,8 +1639,7 @@ private:
 			publish_hibernation(hibernation_.get());
 		}
 		if (!resident && hibernation_ != nullptr) {
-			switch (hibernation_->hold(
-				&::uml::runtime::guest_file_registry_idle)) {
+			switch (hibernation_->hold(&guest_hold_condition)) {
 			case ::uml::runtime::HibernationHold::held:
 				guest_hold_ = GuestHold::hibernation;
 				return true;
@@ -1584,7 +1657,7 @@ private:
 			return false;
 		}
 		if (!guest_fence_->hold(::uml::runtime::guest_hold_budget_ms,
-			    &registry_idle)) {
+			    &guest_hold_condition)) {
 			guest_hold_failure_ = guest_fence_->report().failure;
 			return false;
 		}
@@ -1731,6 +1804,9 @@ private:
 		bool held_{};
 	};
 	bool guest_file_locks_released_{};
+	/* The process's audio under the host's hold, ended after the threads and
+	 * the RAM are back (members are destroyed in reverse order). */
+	ParticipantHold participant_hold_;
 	/* What holds the quiesced guest's threads: its hibernation, or a fence
 	 * of the handle's own where the RAM is not hibernated. Guarded by the
 	 * lifecycle mutex, like the fence. */

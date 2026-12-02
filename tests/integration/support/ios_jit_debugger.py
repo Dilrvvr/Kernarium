@@ -378,6 +378,9 @@ def launch_settings(
                 "not an --env pair")
         if not haptics:
             settings[andarium.HAPTICS_SETTING] = andarium.HAPTICS_OFF
+        # This helper is the debugger that serves the request: a Debug build
+        # asks it unless the caller's own pairs say otherwise.
+        settings.setdefault(andarium.JIT_DEBUGGER_SETTING, "1")
     return settings
 
 

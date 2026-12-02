@@ -10,8 +10,8 @@ namespace uml::cpu::arm64::aarch32 {
 
 /* The key of a translation, and of CpuState::pc for the whole entry of an
  * AArch32 task, so that one gadget ProgramCache and one JIT arena, block
- * cache, link table and shared tier serve A64, A32 and T32 code with no
- * second instance of any of them.
+ * cache and link table serve A64, A32 and T32 code with no second instance of
+ * any of them.
  *
  *   A64  pc | svcr_mode    a user PC lies below 2^48; the two low bits are
  *        | tbi << 61       the SME mode, and bit 61 is set for a translation

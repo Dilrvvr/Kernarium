@@ -12,6 +12,13 @@ this README is what the host guarantees about those files. The macOS launcher
 The library also owns the launcher-set display density and the hardware timeout
 multiplier rule (3 from six vCPUs, 5 below), and it refuses a release argument
 that sets either, apart from the legacy multiplier `=5`, which it drops.
+`android_display_edges.hpp` is the pure rule of the argument that tells the guest
+the shape of its screen's edges at boot (`androidboot.kernarium.edges=`: the
+grammar, the 70-byte value, the 80 bytes a reader accepts, and the argument a
+boot carries, none for recovery), shared by the macOS launcher and the
+[Kernarium runtime](../../../Kernarium/README.md); a release's command line may
+not carry the prefix, and the golden vectors are
+`tests/unit/andarium/fixtures/edges-golden.txt`.
 
 ## The layout file
 
@@ -58,11 +65,46 @@ disk; `validateDataDisk` checks it.
 `android_identity.hpp` gives each installation of the guest its own serial
 number and its own eth0 address, in place of the release's `umlandroid17` and
 the user network's default. `resolveIdentity` keeps them in `identity.json`
-beside the data disk: it is made at random when it is absent or invalid and
-when a start created the data disk, is private to its owner, and is never
-rewritten while valid, so the values follow the disk through updates, resizes,
-snapshot restores and the guest's own factory reset and go with it when the
-instance is erased. A start holds the installation's lock (`identity.lock`, an
+beside the data disk (schema 1: `serialno` and `ethernet_mac`, the file every
+build since it was introduced reads and writes): it is made at random when it is
+absent or invalid and when a start created the data disk, is private to its
+owner, and is never rewritten while valid, so the values follow the disk through
+updates, resizes, snapshot restores and the guest's own factory reset and go
+with it when the instance is erased.
+
+The installation also has a Bluetooth identity, which the guest is never given:
+the Bluetooth controller's address (a random locally administered unicast one)
+and the 256-bit salt that the addresses of its peers derive from, both for the
+application's controller to read. They are kept in the identity file's own
+name with `.bluetooth` added (`identity.json.bluetooth` for the standard name,
+and the sibling of any other identity file, so two identity files in one
+directory never share one; schema 1 of its own: `serialno`,
+`bluetooth_address`, `bluetooth_salt`), written under the same lock in the same
+way (a private
+temporary file, flushed and renamed) and bound to the serial number of the
+identity file it was made for: a file that is absent, damaged, over 4096 bytes
+or made for another serial number is made again with new values, whatever the
+reason (an earlier build, which never reads it, replaced the identity; the
+installation had none), and the identity file is never read differently,
+rewritten or replaced for it, so an earlier build that starts the installation
+keeps its serial number and eth0 address. Its name starts with the identity
+file's, so everything that deletes an installation's identity by that prefix
+(an erase, a new data disk, the tools' reset) deletes it with what a cut-short
+write of it left. A start that cannot write it, or whose identity is not kept,
+has values for that start only, and the identity is the file's all the same. So
+has a start whose name holds a file that is not a regular file within 4096
+bytes (a directory, a link, a pipe, a large file a person selected) or is a
+valid identity file (another installation's): such a file is neither replaced
+nor removed. `prepareInstallation`, which the macOS launcher and the Kernarium
+runtime both call before the lock and the disk, refuses a start whose identity
+file or Bluetooth file is the data disk, another disk or boot image of the
+start, or one another or the installation's lock file, wherever the names lead
+(their directories resolved through links and `..`, so a file that is not there
+yet has one name) or by file, and a start whose identity file's own name ends in
+`.bluetooth`. A run that states values has no Bluetooth identity and touches no
+file.
+
+A start holds the installation's lock (`identity.lock`, an
 exclusive flock beside the file that is never removed) from preparing the data
 disk to resolving the identity, as the tools' reset, restore and create do (a
 create or restore decided before the lock is checked again under it and refused
@@ -74,10 +116,15 @@ address. A launcher that states a value uses it and touches no file.
 `readKernelCommandLine` drops the release's `androidboot.serialno=` argument
 when the launcher sets its own, a quoted word included, so exactly one serial
 number reaches Android; it refuses a release command line whose `"` group spans
-words or never closes, because the launcher's arguments follow the release's. The host's own messages never contain the values (the
-session record masks the serial number, the adb key and the time zone the kernel
-echoes); what the guest itself reports,
-such as an Android bug report, carries them as on any Android device.
+words or never closes, because the launcher's arguments follow the release's, and
+one that holds a NUL byte, which ends a word for the kernel and is none for the
+checks on it. The host's own messages never contain the values (the
+session record masks the serial number, the adb key, the time zone the kernel
+echoes and any hardware address, and the application's start log also takes out
+the Bluetooth address and salt it reads from their file, which it opens without
+waiting and reads only as a regular file); what the guest itself
+reports, such as an Android bug report, carries the serial number and the eth0
+address as on any Android device, and no value of the Bluetooth identity.
 
 ## Exactly two disks
 

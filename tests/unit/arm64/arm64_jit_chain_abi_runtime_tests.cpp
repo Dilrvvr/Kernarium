@@ -81,7 +81,7 @@ void host_callee_saved_registers_are_restored() {
   JitBacking backing{1};
   backing.put32(0, system_call);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -112,7 +112,7 @@ void direct_chain_length(std::size_t links, unsigned long generation,
   const auto terminal = base + links * 16U;
   backing.put32(links * 16U, system_call);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = terminal;
@@ -156,7 +156,7 @@ void fetch_window_blocks_chain() {
     backing.put32(index * 4U, 0x9100'0400U); // add x0, x0, #1
   backing.put32(words * 4U, system_call);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base + 2U * window * 4U;
@@ -186,7 +186,7 @@ void exact_fairness_commit_boundary() {
   JitBacking backing{1};
   backing.put32(0, branch(base, base));
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -219,7 +219,7 @@ void non_dividing_fairness_quantum_restores_the_source() {
   backing.put32(4, 0x9100'0529U); // add x9, x9, #1
   backing.put32(8, branch(base + 8, base));
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -267,7 +267,7 @@ void direct_and_pic_links_carry_x8_x9() {
                 0x8b09'0108U); // add x8, x8, x9
   backing.put32(pic_target - base + 4, system_call);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = direct_target;
@@ -322,7 +322,7 @@ void carried_indirect_operands_survive_miss_and_success() {
                 0x9100'1508U); // add x8, x8, #5
   backing.put32(blr_target - base + 4, system_call);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -402,7 +402,7 @@ void linked_helper_observes_canonical_x8_x9() {
   backing.put64(page - 8, first);
   backing.put64(page, second);
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = target;
@@ -450,7 +450,7 @@ void linked_helper_writes_x8_x9_before_a_linked_consumer() {
   backing.put64(page - 8, first);
   backing.put64(page, second);
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   /* Warm the consumer and the target tail so the helper result's next edge
@@ -511,7 +511,7 @@ void continuing_tlb_helper_reloads_x8_x9() {
   backing.put32(16, system_call);
   backing.put32(page, 0x0000'00abU);
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -546,7 +546,7 @@ void conditional_and_pic_exits_chain() {
   backing.put32(pic_target - base, 0x9100'0442U); // add x2, x2, #1
   backing.put32(pic_target - base + 4, system_call);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -615,7 +615,7 @@ void linked_fault_keeps_precise_count_and_pc() {
   backing.put32(target - base, 0xf940'0101U); // ldr x1, [x8]
   backing.put32(target - base + 4, system_call);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = target;
@@ -656,7 +656,7 @@ void linked_illegal_and_breakpoint_publish_carried_state() {
                 branch(breakpoint_source + 8, breakpoint_target));
   backing.put32(breakpoint_target - base, breakpoint);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = illegal_target;
@@ -740,7 +740,7 @@ void publication_mode_and_unsafe_targets_remain_isolated() {
   backing.put32(fp_published_source - base + 12,
                 branch(fp_published_source + 12, fp_target));
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.registers[0] = base + page;

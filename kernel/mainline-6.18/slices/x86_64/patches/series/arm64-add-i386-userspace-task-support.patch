@@ -2589,10 +2589,10 @@ index 1309cdaa33ac42c16fc89916d61d7cb64690347e..dbd286c05aaebd6ca678e31dcb4ceb03
  	/*
  	 * If no time passes, then sched_yield may not actually yield, causing
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index f113b96526b990d5bd5f525660b9f02887888847..f91352f44970b439b330d3b538274b3445a41392 100644
+index 75091df1b171906e6b18a402da77ed221fcde2b0..5015e543a262b422357fd9b14c0edc14b0ce1c9f 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
-@@ -444,6 +444,10 @@ void userspace(struct uml_pt_regs *registers)
+@@ -471,6 +471,10 @@ void userspace(struct uml_pt_regs *registers)
  		 * scheduler changes mm; map/protect/unmap rebuild affected slots.
  		 */
  		registers->is_user = 1;

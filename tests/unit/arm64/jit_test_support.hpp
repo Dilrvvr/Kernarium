@@ -4,6 +4,7 @@
 #include "uml_darwin_guest.h"
 #include "uml_darwin_cpu.h"
 #include "uml_darwin_static_mmu.h"
+#include "cpu/engine.hpp"
 #include "runtime/execution_engine.hpp"
 #include "guest_register_tail.hpp"
 #include "scratch_backing.hpp"
@@ -25,6 +26,15 @@ namespace uml::emulator::tests {
 }
 
 using uml::testing::require;
+
+/* The configuration of an executor that runs the legacy backend. The default
+ * is the second backend, so a row whose subject is the legacy backend's own
+ * block shape (a block through its system call, its chains and links, its
+ * fused memory runs) names the legacy one. */
+[[nodiscard]] inline ::uml::cpu::EngineConfiguration legacy_jit_backend()
+{
+	return {.jit_backend = ::uml::cpu::JitBackend::legacy};
+}
 
 /* Guest pages of scratch backing for the JIT tests. */
 class JitBacking final : public ::uml::testing::ScratchBacking {

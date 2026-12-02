@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+// Tells Android the shape of the host's screen: the host writes a request into
+// a global setting, and this application registers a fabricated overlay of the
+// framework (the display cutout and the rounded corners) and answers in one
+// property. It is a privileged platform-signed application with an identity of
+// its own, in a domain of its own (sepolicy/system_ext/private/kernarium_edges.te),
+// with no exported component. The logic that decides is in the files that name
+// no platform class (EdgesRequest, EdgesShape, EdgesBoot, EdgesVerifier,
+// EdgesState, EdgesEngine), which the tooling tests compile and run on a plain
+// JVM.
+android_app {
+    name: "KernariumEdges",
+    manifest: "AndroidManifest.xml",
+    srcs: ["src/**/*.java"],
+    exclude_srcs: [
+        "src/android/kernarium/edges/EdgesRequest.java",
+        "src/android/kernarium/edges/EdgesShape.java",
+        "src/android/kernarium/edges/EdgesBoot.java",
+    ],
+    static_libs: ["kernarium-edges-shape"],
+    platform_apis: true,
+    certificate: "platform",
+    privileged: true,
+    system_ext_specific: true,
+    optimize: { enabled: false },
+    required: ["privapp-permissions-android.kernarium.edges", "power-save-android.kernarium.edges"],
+}
+
+// What the host's request and the host's boot value are read with: the grammar,
+// the shapes that the display's size and density allow, and the boot form
+// (EdgesBoot, the library's one public class). The application above and the
+// overlay manager of the framework (services.core, route p0007) link it, so
+// that the overlay manager's step at boot and the helper's later one make the
+// same five values from the same text. It names no platform class.
+java_library {
+    name: "kernarium-edges-shape",
+    srcs: [
+        "src/android/kernarium/edges/EdgesRequest.java",
+        "src/android/kernarium/edges/EdgesShape.java",
+        "src/android/kernarium/edges/EdgesBoot.java",
+    ],
+    platform_apis: true,
+}
+
+// The privileged-permission allowlist of the application above. The file keeps
+// its .xml name, which the system configuration reads.
+prebuilt_etc {
+    name: "privapp-permissions-android.kernarium.edges",
+    src: "privapp-permissions-android.kernarium.edges.xml",
+    filename_from_src: true,
+    sub_dir: "permissions",
+    system_ext_specific: true,
+}
+
+// The application's exemption from battery saver, which SystemConfig reads from
+// system_ext/etc/sysconfig. Battery saver defers a background application's
+// jobs, and the job that takes a request would answer none until it ended.
+prebuilt_etc {
+    name: "power-save-android.kernarium.edges",
+    src: "power-save-android.kernarium.edges.xml",
+    filename_from_src: true,
+    sub_dir: "sysconfig",
+    system_ext_specific: true,
+}

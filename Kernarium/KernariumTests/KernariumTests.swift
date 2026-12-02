@@ -8,28 +8,6 @@ import UIKit
 @testable import Kernarium
 
 struct KernariumTests {
-    private static let zstdFixture = Data([
-        0x28, 0xb5, 0x2f, 0xfd, 0x04, 0x68, 0xf4, 0x00,
-        0x00, 0xb0, 0x4b, 0x45, 0x52, 0x4e, 0x41, 0x52,
-        0x49, 0x55, 0x4d, 0x2d, 0x5a, 0x53, 0x54, 0x44,
-        0x2d, 0x42, 0x45, 0x47, 0x49, 0x4e, 0x0a, 0x00,
-        0x01, 0x00, 0xce, 0xff, 0x73, 0xd0, 0x04, 0x02,
-        0x00, 0x10, 0x00, 0x02, 0x00, 0x10, 0x00, 0x02,
-        0x00, 0x10, 0x00, 0x02, 0x00, 0x10, 0x00, 0x02,
-        0x00, 0x10, 0x00, 0x02, 0x00, 0x10, 0x00, 0x02,
-        0x00, 0x10, 0x00, 0x02, 0x00, 0x10, 0x00, 0x02,
-        0x00, 0x10, 0x00, 0x02, 0x00, 0x10, 0x00, 0x02,
-        0x00, 0x10, 0x00, 0x02, 0x00, 0x10, 0x00, 0x02,
-        0x00, 0x10, 0x00, 0x02, 0x00, 0x10, 0x00, 0x02,
-        0x00, 0x10, 0x00, 0x75, 0x00, 0x00, 0x20, 0x45,
-        0x4e, 0x44, 0x0a, 0x02, 0x00, 0x18, 0x00, 0x80,
-        0x74, 0xf0, 0x01, 0x20, 0xe7, 0x79, 0xb9, 0xf0,
-    ])
-    private static let zstdPrefix = Data("KERNARIUM-ZSTD-BEGIN\n".utf8)
-    private static let zstdSuffix = Data("KERNARIUM-ZSTD-END\n".utf8)
-    private static let zstdOutputSize = 2 * 1024 * 1024 +
-        zstdPrefix.count + zstdSuffix.count
-
     @Test
     func thermalStateReportHasStableMachineReadableFields() {
         #expect(ThermalStateReport.name(for: .nominal) == "nominal")
@@ -1478,9 +1456,10 @@ struct KernariumTests {
         #expect(configuration.guestMemoryMiB == 1024)
 
         // The maximum is a size of the stepper's range, whatever the bound
-        // says.
+        // says, but for a bound of zero: no size fits, and zero stays zero
+        // rather than the stepper's least.
         for (said, expected) in [
-            (0, 512), (600, 576), (2150, 2112), (99999, 99968), (9_999_999, 1_048_576),
+            (0, 0), (1, 512), (600, 576), (2150, 2112), (99999, 99968), (9_999_999, 1_048_576),
         ] {
             #expect(
                 configuration.maximumGuestMemoryMiB(
@@ -1511,7 +1490,7 @@ struct KernariumTests {
         #expect(warning?.floorMiB == 352)
         #expect(warning?.message.contains("2867 MiB") == true)
         #expect(warning?.message.contains("273 MiB") == true)
-        #expect(warning?.message.contains("likely") == true)
+        #expect(warning?.message.contains("may end") == true)
     }
 
     @Test
@@ -1557,13 +1536,17 @@ struct KernariumTests {
         defaults.set("x", forKey: "emulator.androidDiskSizeGiB")
         defaults.set(99, forKey: "emulator.androidBootMode")
 
+        // A stored size of the wrong kind is no stored size: the default of
+        // the loaded vCPU count applies, as to an absent key.
         let configuration = EmulatorConfiguration.load(
             defaults: defaults,
-            physicalProcessorCount: 6
+            physicalProcessorCount: 6,
+            guestMemoryBound: Self.unboundedGuestMemory,
+            defaultGuestMemory: { vCPUs in 1024 + vCPUs * 64 }
         )
 
         #expect(configuration.vCPUCount == 1)
-        #expect(configuration.guestMemoryMiB == 512)
+        #expect(configuration.guestMemoryMiB == 1024 + 64)
         #expect(configuration.overlaySizeGiB == 1)
         #expect(configuration.androidDiskSizeGiB == 6)
         #expect(configuration.androidBootMode == .automatic)
@@ -1758,116 +1741,6 @@ struct KernariumTests {
                 "pmos-sxmo.erofs",
                 "rootfs-gl-gles.ext4",
                 "rootfs.erofs",
-            ]
-        )
-    }
-
-    @Test
-    func zstdUtilReportsProgressAndCreatesSparseOutput() throws {
-        let manager = FileManager.default
-        let directory = try makeScratchDirectory("zstd-sparse")
-        defer { try? manager.removeItem(at: directory) }
-
-        let source = directory.appendingPathComponent("disk.img.zst")
-        let destination = directory.appendingPathComponent("disk.img")
-        try Self.zstdFixture.write(to: source)
-        var reports: [ZstdUtil.DecompressionProgress] = []
-
-        try ZstdUtil.decompress(
-            from: source,
-            to: destination,
-            sparse: true
-        ) { reports.append($0) }
-
-        let attributes = try manager.attributesOfItem(atPath: destination.path)
-        #expect((attributes[.size] as? NSNumber)?.intValue == Self.zstdOutputSize)
-        let handle = try FileHandle(forReadingFrom: destination)
-        var status = stat()
-        let statResult = Darwin.fstat(handle.fileDescriptor, &status)
-        #expect(statResult == 0)
-        #expect(
-            (reports.last?.sparseBytesSkipped ?? 0) >
-                UInt64(Self.zstdOutputSize - 256 * 1024)
-        )
-        #expect(Int(status.st_blocks) * 512 < Self.zstdOutputSize / 2)
-
-        let prefix = try handle.read(upToCount: Self.zstdPrefix.count)
-        try handle.seek(
-            toOffset: UInt64(Self.zstdOutputSize - Self.zstdSuffix.count)
-        )
-        let suffix = try handle.read(upToCount: Self.zstdSuffix.count)
-        try handle.close()
-        #expect(prefix == Self.zstdPrefix)
-        #expect(suffix == Self.zstdSuffix)
-        #expect(reports.first?.compressedBytesConsumed == 0)
-        #expect(
-            reports.last?.compressedBytesConsumed ==
-                UInt64(Self.zstdFixture.count)
-        )
-        #expect(
-            reports.last?.compressedBytesTotal ==
-                UInt64(Self.zstdFixture.count)
-        )
-        #expect(
-            reports.last?.decompressedBytesWritten ==
-                UInt64(Self.zstdOutputSize)
-        )
-        #expect(reports.last?.fractionCompleted == 1)
-    }
-
-    /// Two frames: 1000 bytes of 0xAB, then 200000 zeros and "END\n". The
-    /// hole starts and ends inside filesystem blocks, which F_PUNCHHOLE
-    /// refuses unless the range is rounded to whole blocks.
-    @Test
-    func zstdUtilPunchesHolesThatAreNotBlockAligned() throws {
-        let manager = FileManager.default
-        let directory = try makeScratchDirectory("zstd-unaligned")
-        defer { try? manager.removeItem(at: directory) }
-
-        let source = directory.appendingPathComponent("unaligned.zst")
-        let destination = directory.appendingPathComponent("unaligned.img")
-        try Data([
-            0x28, 0xB5, 0x2F, 0xFD, 0x60, 0xE8, 0x02, 0x4D, 0x00, 0x00,
-            0x10, 0xAB, 0xAB, 0x01, 0x00, 0xE3, 0x2B, 0x80, 0x05, 0x28,
-            0xB5, 0x2F, 0xFD, 0xA0, 0x44, 0x0D, 0x03, 0x00, 0x54, 0x00,
-            0x00, 0x10, 0x00, 0x00, 0x01, 0x00, 0xFB, 0xFF, 0x39, 0xC0,
-            0x02, 0x6D, 0x00, 0x00, 0x28, 0x00, 0x45, 0x4E, 0x44, 0x0A,
-            0x01, 0x00, 0x3C, 0x0D, 0x39, 0x10, 0x02,
-        ]).write(to: source)
-
-        try ZstdUtil.decompress(from: source, to: destination, sparse: true)
-
-        let output = try Data(contentsOf: destination)
-        #expect(output.count == 201_004)
-        #expect(output.prefix(1000).allSatisfy { $0 == 0xAB })
-        #expect(output[1000..<201_000].allSatisfy { $0 == 0 })
-        #expect(output.suffix(4) == Data("END\n".utf8))
-    }
-
-    @Test
-    func zstdUtilLeavesExistingDestinationUntouchedOnFailure() throws {
-        let manager = FileManager.default
-        let directory = try makeScratchDirectory("zstd-failure")
-        defer { try? manager.removeItem(at: directory) }
-
-        let source = directory.appendingPathComponent("invalid.zst")
-        let destination = directory.appendingPathComponent("existing.img")
-        let original = Data("existing destination".utf8)
-        try Data([0x00, 0x01, 0x02, 0x03]).write(to: source)
-        try original.write(to: destination)
-
-        var failed = false
-        do {
-            try ZstdUtil.decompress(from: source, to: destination)
-        } catch {
-            failed = true
-        }
-        #expect(failed)
-        #expect(try Data(contentsOf: destination) == original)
-        #expect(
-            try manager.contentsOfDirectory(atPath: directory.path).sorted() == [
-                "existing.img",
-                "invalid.zst",
             ]
         )
     }

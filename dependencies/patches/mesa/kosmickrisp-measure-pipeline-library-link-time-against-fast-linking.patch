@@ -57,7 +57,7 @@ requirement the day the answer becomes true.
  create mode 100644 src/kosmickrisp/vulkan/tests/test_pipeline_library_link_time.cpp
 
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 6fd397bf692dd16b86e982efa961f6978a15487a..770cad75802e4005d7fd0df5c74dbc337590a7d3 100644
+index 69cb8f4bde563fca9eaaa5aafb815ef5044e904e..13ea8da615534e4aa72300d795ec10fb1cff6a9c 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -633,6 +633,20 @@ if with_tests

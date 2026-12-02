@@ -361,6 +361,29 @@ void aContextNamesItsProcessUntilTheProcessIsGone()
         "a process outlived its contexts");
 }
 
+/* A context's process is handed on with its command name cut to what a Linux
+ * command name holds, whatever the guest chose, and a context that names none
+ * hands on nothing.
+ * Mutant: the name is copied past the room, or an unnamed context has one. */
+void aProcessIsHandedOnWithABoundedCommandName()
+{
+    ContextMemoryLedger ledger;
+    ledger.contextCreated(2, owned(2400, "ileged_process0"), false, origin);
+    ledger.contextCreated(3, owned(77, "a-name-the-guest-made-very-long-indeed"), true, origin);
+    ledger.contextCreated(4, "RenderThread", false, origin);
+    const auto first = ledger.processIdentityOf(2);
+    require(first && first->pid == 2400 && std::string {first->command.data()} == "ileged_process0",
+        "a named context did not hand on its process");
+    const auto cut = ledger.processIdentityOf(3);
+    require(cut && cut->pid == 77 && std::string {cut->command.data()} == "a-name-the-gues" &&
+                cut->command.back() == '\0',
+        "a long command name was not cut to the room with its terminator");
+    require(!ledger.processIdentityOf(4) && !ledger.processIdentityOf(99),
+        "an unnamed or unknown context handed on a process");
+    ledger.contextDestroyed(2);
+    require(!ledger.processIdentityOf(2), "a destroyed context handed on its process");
+}
+
 void aHolderIsIdleWhenItsMostRecentContextIs()
 {
     ContextMemoryLedger ledger;
@@ -668,6 +691,7 @@ int main()
     venusMemoryFollowsTheRenderersReports();
     aProcessIsTheSumOfItsContexts();
     aContextNamesItsProcessUntilTheProcessIsGone();
+    aProcessIsHandedOnWithABoundedCommandName();
     aHolderIsIdleWhenItsMostRecentContextIs();
     freeingIsNotActivity();
     theSnapshotKeepsTheLargestHoldersThatAreBigEnough();

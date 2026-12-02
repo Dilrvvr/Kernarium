@@ -13,7 +13,7 @@ import XCTest
 final class HeatLimitUITests: XCTestCase {
     private let notice = "Frame rate lowered while this device is hot"
     private let warning =
-        "This device gets hotter and the battery drains faster. iOS may dim the screen, slow everything down or close Andarium."
+        "This device gets hotter, the battery drains faster, and iOS may close Andarium."
 
     private func launch() -> XCUIApplication {
         continueAfterFailure = false
@@ -155,7 +155,7 @@ final class HeatLimitUITests: XCTestCase {
             "the alert has no warning")
         XCTAssertTrue(
             alert.staticTexts.matching(NSPredicate(
-                format: "label CONTAINS %@", "You can turn it back on in Settings, under Performance.")).firstMatch.exists,
+                format: "label CONTAINS %@", "You can turn it back on in Settings \u{203A} Performance.")).firstMatch.exists,
             "the alert does not say the way back")
         alert.buttons["Cancel"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 10))
@@ -257,7 +257,7 @@ final class HeatLimitUITests: XCTestCase {
         reveal(row, in: app)
         XCTAssertEqual(value(row), "Limit frame rate")
         XCTAssertTrue(
-            text(app, containing: "While this device is hot, games run at a lower frame rate so it can cool down.")
+            text(app, containing: "Games run at a lower frame rate while this device is hot.")
                 .waitForExistence(timeout: 20), "the footnote does not read as not hot")
         XCTAssertFalse(
             text(app, containing: "This device is hot.").exists, "the footnote says the device is held hot at serious")

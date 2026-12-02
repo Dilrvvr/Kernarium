@@ -3,7 +3,8 @@
 """Build the Apple playback sink and the Apple microphone for the iOS Simulator
 and run their interruption tests there.
 
-ios_interruption_tests.mm plays through the sink, and ios_microphone_tests.mm
+ios_interruption_tests.mm plays through the sink, ios_session_tests.mm drives the
+session layer's acquire and release, and ios_microphone_tests.mm
 starts the microphone over hooked AVFAudio (no real input, no permission
 prompt); each posts the audio-session notifications iOS posts when another app
 interrupts the session and prints one PASS or FAIL line per check. This runner
@@ -15,7 +16,7 @@ create unless --device names one. --legacy-session-notifications posts what
 systems before iOS 27 post for an interruption, which a deployment target below
 27 can build and an iOS 26 runtime can run. A new device keeps
 several cores busy for about two minutes after it boots, so the tests start
-once its processes have settled. The runner passes when both tests do, and
+once its processes have settled. The runner passes when every test does, and
 exits 77, which CTest reports as skipped, when the host has no iOS Simulator
 runtime at the deployment target.
 """
@@ -37,13 +38,13 @@ import time
 
 SKIPPED = 77
 RUNTIME = re.compile(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+)-(\d+)")
-# Every step is bounded, and the steps together end before CTest's TIMEOUT (840)
+# Every step is bounded, and the steps together end before CTest's TIMEOUT (1560)
 # would kill the runner, so that the device it created is always deleted.
-DEADLINE_SECONDS = 780
+DEADLINE_SECONDS = 1500
 CLEANUP_SECONDS = 90
 BOOT_TIMEOUT_SECONDS = 240
 COMPILE_TIMEOUT_SECONDS = 300
-RUN_TIMEOUT_SECONDS = 360
+RUN_TIMEOUT_SECONDS = 900
 # The device has settled when its processes use less than one core in this many
 # samples in a row, five seconds apart.
 SETTLE_TIMEOUT_SECONDS = 240
@@ -234,6 +235,7 @@ def main() -> int:
             sink / "apple_playback_sink.mm",
             sink / "period_clock.cpp",
             sink / "virtio_sound_device.cpp",
+            sink / "null_playback_sink.cpp",
             sink / "silent_capture_source.cpp",
         ],
         "microphone_tests": [
@@ -241,6 +243,7 @@ def main() -> int:
             sink / "apple_microphone_input.mm",
             sink / "apple_microphone_tap.mm",
         ],
+        "session_tests": [here / "ios_session_tests.mm"],
     }
     with tempfile.TemporaryDirectory(prefix="uml-audio-interruption-") as scratch:
         created = False
@@ -305,10 +308,12 @@ def main() -> int:
             if shut_down_after:
                 settle(udid, deadline)
             for name, binary in binaries.items():
-                result = simctl(
-                    "spawn", udid, str(binary), timeout=deadline.bound(RUN_TIMEOUT_SECONDS)
-                )
-                print(f"== {name}")
+                bound = deadline.bound(RUN_TIMEOUT_SECONDS)
+                started = time.monotonic()
+                result = simctl("spawn", udid, str(binary), timeout=bound)
+                # The time each binary took, against its bound, is how a log
+                # shows the headroom that is left.
+                print(f"== {name} ({time.monotonic() - started:.0f} s of {bound} s)")
                 sys.stdout.write(result.stdout)
                 sys.stderr.write(result.stderr)
                 status = status or (0 if result.returncode == 0 else 1)

@@ -51,11 +51,17 @@ public:
   using JitCompilerFamilies::IndirectLinkResolver;
   using JitCompilerFamilies::LinkResolver;
 
+  /* `arena`, when set, holds the compilation's containers
+   * (jit_compile_arena.hpp). The Result's spans point into them, so they are
+   * valid while the compiler lives, as without an arena (a container that
+   * outgrew the arena frees its heap buffer when the compiler is
+   * destroyed), and never past the arena's next reset(): copy or publish
+   * the words before either. */
   explicit A32Compiler(void *link_context = nullptr,
                        LinkResolver link_resolver = nullptr,
                        bool track_direct_stores = false,
-                       IndirectLinkResolver indirect_link_resolver =
-                           nullptr) noexcept;
+                       IndirectLinkResolver indirect_link_resolver = nullptr,
+                       CompileArena *arena = nullptr) noexcept;
 
   [[nodiscard]] Result compile(const Request &request);
 
@@ -339,6 +345,9 @@ private:
    * the block's start it lowered to a host load-exclusive/store-exclusive
    * run, or 0 when it declined. */
   [[nodiscard]] std::size_t try_fuse_exclusive();
+  /* A LDREXD or LDAEXD followed by a CLREX is an atomic 64-bit load that
+   * leaves no monitor: one host load, true when it emitted it. */
+  [[nodiscard]] bool try_atomic_pair_load(const Transfer &load);
   /* Ends the software monitor: a CLREX and the end of a fused pair. */
   void clear_exclusive_monitor();
 
@@ -523,12 +532,13 @@ private:
   [[nodiscard]] bool barrier_option_is_store() const noexcept;
 
   // Per-block state.
+  CompileArena *arena_{};
   Arm64Emitter emitter_;
-  std::vector<Decoded> block_;
-  std::vector<ColdPath> cold_;
-  std::vector<TranslationColdPath> translation_cold_;
-  std::vector<CrossingColdPath> crossing_cold_;
-  std::vector<FloatColdPath> float_cold_;
+  ArenaVector<Decoded> block_;
+  ArenaVector<ColdPath> cold_;
+  ArenaVector<TranslationColdPath> translation_cold_;
+  ArenaVector<CrossingColdPath> crossing_cold_;
+  ArenaVector<FloatColdPath> float_cold_;
   /* The index of the VMRS APSR_nzcv, FPSCR whose flags the host NZCV already
    * holds, because the VCMP before it left them there and nothing came
    * between. */

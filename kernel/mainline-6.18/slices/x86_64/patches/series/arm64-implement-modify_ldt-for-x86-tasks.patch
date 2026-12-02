@@ -388,7 +388,7 @@ index 30fbcd330fc60626cce2fa5b890b8845707222a3..bfd1cf9ab9c517a41f0d29144d4cf580
 +#endif
  }
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 9eb94479273d2bc898a29169a51c6b7ac7e60dd1..c28617c6798bad815dd135c1001c71af4a6b2518 100644
+index ca94dbbe0ed5f88c222772ee30e8bb33c2d95da6..f31b06676616fb6bc2dc33a79b979fe8b508736c 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -96,6 +96,7 @@ _Static_assert(UML_ARM64_SME_P_OFFSET(64, 3) ==
@@ -399,7 +399,7 @@ index 9eb94479273d2bc898a29169a51c6b7ac7e60dd1..c28617c6798bad815dd135c1001c71af
  #define DARWIN_GUEST_X86_TRAP_SS 12
  #define DARWIN_GUEST_X86_TRAP_MF 16
  #define DARWIN_GUEST_X86_TRAP_XM 19
-@@ -477,6 +478,8 @@ void userspace(struct uml_pt_regs *registers)
+@@ -504,6 +505,8 @@ void userspace(struct uml_pt_regs *registers)
  #ifdef CONFIG_UML_X86_64_USERSPACE_ONLY
  		upt_x86_32_set_task_mode(registers,
  					 current_is_x86_32_userspace());
@@ -408,7 +408,7 @@ index 9eb94479273d2bc898a29169a51c6b7ac7e60dd1..c28617c6798bad815dd135c1001c71af
  #endif
  		guest_tls = current_tls();
  		/* Snapshot before polling so an IPI racing with the poll remains
-@@ -779,17 +782,23 @@ void userspace(struct uml_pt_regs *registers)
+@@ -808,17 +811,23 @@ void userspace(struct uml_pt_regs *registers)
  			} else if (registers->faultinfo.trap_no == 4 ||
  				   registers->faultinfo.trap_no == 5 ||
  				   registers->faultinfo.trap_no ==

@@ -19,9 +19,12 @@ namespace uml::cpu::arm64 {
 JitCompiler::JitCompiler(void *link_context,
                        LinkResolver link_resolver,
                        bool track_direct_stores,
-                       IndirectLinkResolver indirect_link_resolver) noexcept
-      : emitter_{std::size_t{1} << 18U},
-        cold_{this},
+                       IndirectLinkResolver indirect_link_resolver,
+                       jit::CompileArena *arena) noexcept
+      : emitter_{std::size_t{1} << 18U, arena},
+        cold_{this, arena},
+        translation_cold_{jit::ArenaAllocator<TranslationColdPath>{arena}},
+        run_straddles_{jit::ArenaAllocator<RunStraddle>{arena}},
         configured_link_context_{link_context},
         configured_link_resolver_{link_resolver},
         configured_indirect_link_resolver_{indirect_link_resolver},
@@ -246,7 +249,6 @@ JitCompiler::Result JitCompiler::compile_once(std::uint64_t guest_pc,
         .words = words,
         .executable_words = emitter_.executable_words(),
         .relocations = emitter_.relocations(),
-        .relocatable = emitter_.relocatable(),
         .direct_link_refusals = direct_link_refusals(),
         .indirect_link_refusals = indirect_link_refusals(),
         .guest_instructions = count_,
@@ -326,7 +328,7 @@ void JitCompiler::select_consecutive_vector_lists(
   }
 
 [[nodiscard]] bool
-  JitCompiler::reservation_sensitive_allocation(std::uint32_t instruction) noexcept {
+  JitCompiler::reservation_sensitive_allocation(std::uint32_t instruction) const noexcept {
     const bool native_scalar_lse =
         (instruction & 0x0100'0000U) == 0U &&
         host_capabilities().has(ArmFeature::lse) &&
@@ -335,8 +337,11 @@ void JitCompiler::select_consecutive_vector_lists(
     if (native_scalar_lse)
       return false;
     /* LDAR runs natively, and its misaligned fallback only reads: it
-     * establishes no reservation and waits for no publication. */
-    if ((instruction & 0x3fff'fc00U) == 0x08df'fc00U)
+     * establishes no reservation and waits for no publication. STLR is a
+     * direct store of the block, published like any other; its misaligned
+     * fallback takes exclusive_memory_mutex alone. */
+    if ((instruction & 0x3fff'fc00U) == 0x08df'fc00U ||
+        (instruction & 0x3fff'fc00U) == 0x089f'fc00U)
       return false;
     const bool scalar_atomic =
         (instruction & 0x3f20'0c00U) == 0x3820'0000U;

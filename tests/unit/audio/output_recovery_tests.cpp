@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "playback_mute_clock.hpp"
 #include "playback_output_recovery.hpp"
 #include "require.hpp"
 
@@ -8,9 +9,18 @@
 namespace {
 
 using uml::audio::EngineHealth;
+using uml::audio::expiryAction;
+using uml::audio::ExpiryAction;
+using uml::audio::FailureAction;
+using uml::audio::failureAction;
 using uml::audio::HandbackAction;
 using uml::audio::handback;
+using uml::audio::mayActivate;
+using uml::audio::MuteClock;
 using uml::audio::mustReplaceEngine;
+using uml::audio::PollAction;
+using uml::audio::pollAction;
+using uml::audio::PollInputs;
 using uml::audio::ResumeResult;
 using uml::audio::RouteWait;
 using uml::audio::WaitCause;
@@ -115,6 +125,9 @@ void theBoundAndTheCadenceAreNamed()
         "the wait for the output is bounded at 15 s");
     require(uml::audio::routeRetryInterval == seconds(1),
         "and asks again once a second");
+    require(uml::audio::routeWaitGap == seconds(3) &&
+            RouteWait::gap == uml::audio::routeWaitGap,
+        "a look that comes three seconds late was a suspension");
 }
 
 // A wait says what it awaits, and asking again with another cause changes
@@ -181,6 +194,383 @@ void aHandbackActsOnWhatIsCurrent()
     }
 }
 
+
+// What a failed start or restart is, from what the sink knows. A stream with
+// the cushion's slots on iOS waits; every other stream fails as before.
+void aFailedStartIsAWaitOnlyForACushionStreamOnIos()
+{
+    require(failureAction(true, true, false, false) == FailureAction::wait,
+        "a stream with the cushion's slots waits for the output");
+    require(failureAction(true, true, false, true) == FailureAction::expire,
+        "and ends the wait when its deadline has passed");
+    for (const bool expired : {false, true}) {
+        require(failureAction(false, true, false, expired) ==
+                FailureAction::fail,
+            "a stream without the cushion's slots fails as it always did");
+        require(failureAction(true, false, false, expired) ==
+                FailureAction::fail,
+            "so does one on a platform with no mute to wait in");
+        require(failureAction(true, true, true, expired) == FailureAction::fail,
+            "and an exception is terminal");
+    }
+}
+
+// An expiry is one action, whoever sees it: the poll or a site.
+void anExpiryRetiresOnceAndKeepsTheStreamRunning()
+{
+    const ExpiryAction action = expiryAction();
+    require(action.stopOutput && action.retireTickets &&
+            action.releaseSession && action.sayFailure && action.keepRunning &&
+            action.endWait,
+        "the wait ends: the output stopped, tickets retired, the session given "
+        "back, the failure said, the stream still running");
+
+    RouteWait wait;
+    wait.begin(origin, WaitCause::restart);
+    const auto due = origin + RouteWait::limit;
+    // The poll sees it first, and applies the action: the wait is over.
+    require(failureAction(true, true, false, wait.expired(due)) ==
+            FailureAction::expire,
+        "a site that fails past the deadline gets the same action");
+    wait.end();
+    // Nothing is retired a second time: no one finds the wait expired again.
+    require(!wait.expired(due + seconds(1)) &&
+            failureAction(true, true, false, wait.expired(due + seconds(1))) ==
+                FailureAction::wait,
+        "once ended, a wait is not found expired again, and a failure after "
+        "it is a new wait, not a second expiry");
+}
+
+// The deadline belongs to the wait: a hand-back that did not play ends the
+// mute, and the wait it was in goes on with its first deadline.
+void aHandbackThatDidNotPlayKeepsTheFirstDeadline()
+{
+    RouteWait wait;
+    wait.begin(origin, WaitCause::restart);
+    // The sink keeps the wait before the hand-back ends it.
+    const RouteWait carried = wait;
+    wait.end();
+    const auto later = origin + seconds(9);
+    require(!wait.waiting(), "the hand-back ended the wait");
+    // The player would not play: the wait goes on, from what was kept.
+    wait = carried;
+    wait.begin(later, WaitCause::restart);
+    require(wait.waiting() &&
+            !wait.expired(origin + RouteWait::limit - nanoseconds(1)),
+        "the wait is still under way");
+    require(wait.expired(origin + RouteWait::limit),
+        "and expires at the first deadline, not nine seconds later");
+    // Without the kept wait the same failure would have a fresh limit.
+    RouteWait fresh;
+    fresh.begin(later, WaitCause::restart);
+    require(!fresh.expired(origin + RouteWait::limit),
+        "(a wait begun again at the failure would have been given a full "
+        "limit)");
+}
+
+// The wait's budget is awake time: a gap far beyond the poll's interval was a
+// suspension and is no budget; an ordinary turn, however late, is.
+void aSuspensionIsNotBudget()
+{
+    RouteWait wait;
+    wait.begin(origin, WaitCause::restart);
+    auto at = origin;
+    for (int turn = 0; turn < 10; ++turn) {
+        at += seconds(1);
+        require(wait.look(at) == RouteWait::Clock::duration::zero(),
+            "a poll an interval after the last is an ordinary turn");
+    }
+    at += RouteWait::gap;
+    require(wait.look(at) == RouteWait::Clock::duration::zero(),
+        "a turn that is as late as the gap allows is still awake time");
+    // That turn ended at 13 s of the wait; 4 s remain.
+    require(!wait.expired(origin + RouteWait::limit - nanoseconds(1)) &&
+            wait.expired(origin + RouteWait::limit),
+        "ordinary turns, late or not, move no deadline");
+
+    const auto woke = at + seconds(60);
+    require(wait.look(woke) == seconds(60),
+        "a look a minute after the last says how long it was");
+    require(!wait.expired(woke + seconds(1)),
+        "the minute was not budget: the wait is not expired at the wake");
+    wait.attempted();
+    // The turn that the look found late is awake: 59 s of the 60 were not.
+    require(!wait.expired(origin + RouteWait::limit + seconds(59) -
+                nanoseconds(1)) &&
+            wait.expired(origin + RouteWait::limit + seconds(59)),
+        "the deadline moved on by the minute less its ordinary turn");
+}
+
+// A wake gets one attempt before any expiry, also from a wait that was nearly
+// over when the app stopped.
+void aWakeIsOwedOneAttemptBeforeAnExpiry()
+{
+    RouteWait wait;
+    wait.begin(origin, WaitCause::restart);
+    auto at = origin;
+    for (int turn = 0; turn < 14; ++turn) {
+        at += seconds(1);
+        (void)wait.look(at);
+    }
+    const auto woke = at + seconds(40);
+    require(wait.look(woke) == seconds(40), "the thread slept");
+    require(wait.attemptOwed(), "an attempt is owed");
+    // The wait had 1 s left when it slept; 15 s later it is still not
+    // expired, until the attempt was made.
+    require(!wait.expired(woke + RouteWait::limit + seconds(1)),
+        "no expiry before the attempt");
+    wait.attempted();
+    require(!wait.attemptOwed() && wait.expired(woke + seconds(1)),
+        "and the attempt having been made, the deadline (1 s on) is due");
+
+    // An ordinary turn owes nothing.
+    RouteWait quiet;
+    quiet.begin(origin, WaitCause::restart);
+    for (int turn = 1; turn <= 14; ++turn)
+        (void)quiet.look(origin + seconds(turn));
+    require(!quiet.attemptOwed() && quiet.expired(origin + seconds(15)),
+        "no gap, nothing owed: the expiry is due at its limit");
+    // A wait that ends owes nothing to the next one.
+    wait.end();
+    wait.begin(woke, WaitCause::route);
+    (void)wait.look(woke + seconds(100));
+    wait.end();
+    wait.begin(woke + seconds(200), WaitCause::route);
+    require(!wait.attemptOwed() && !wait.expired(woke + seconds(200)),
+        "a new wait owes nothing of the last one's sleep");
+    // Nothing is looked at, or owed, while no wait is under way.
+    wait.end();
+    require(wait.look(woke + seconds(500)) ==
+                RouteWait::Clock::duration::zero() &&
+            !wait.attemptOwed() && !wait.expired(woke + seconds(500)),
+        "a stream that is not waiting has no sleep to count");
+}
+
+// Work that took the thread seconds, inside one turn, is no gap: a held wait
+// whose player keeps saying it will not play, 2 s a time, plus the poll's
+// second, is a wait that ends at its limit, not one that is taken for a
+// suspension at every turn and never ends.
+void aSlowFailingStartIsNoSuspension()
+{
+    RouteWait wait;
+    wait.begin(origin, WaitCause::restart);
+    auto at = origin;
+    int turns = 0;
+    bool suspended = false;
+    while (!wait.expired(at) && turns < 30) {
+        at += seconds(1);
+        suspended = suspended ||
+            wait.look(at) != RouteWait::Clock::duration::zero();
+        wait.attempted();
+        // The hand-back: the player's start, which says no. The failure site
+        // looks at the wait before it tests the deadline.
+        at += milliseconds(2050);
+        suspended = suspended ||
+            wait.look(at) != RouteWait::Clock::duration::zero();
+        ++turns;
+    }
+    require(!suspended, "two seconds of the thread's own work are no gap");
+    require(wait.expired(at) && turns <= 6,
+        "the wait ends at its limit: 5 turns of 3.05 s, not never");
+}
+
+// A thread that stalls again and again, a little beyond the gap, does not keep
+// the wait for ever: each stall costs the wait the stall, not the turn it
+// came in, whether it is starved of the processor or suspended.
+void stallsThatRecurDoNotKeepAWaitForEver()
+{
+    for (const auto stall : {milliseconds(3100), milliseconds(4000)}) {
+        RouteWait wait;
+        wait.begin(origin, WaitCause::restart);
+        auto at = origin;
+        int turns = 0;
+        while (!wait.expired(at) && turns < 40) {
+            at += stall;
+            (void)wait.look(at);
+            // The poll asked, or found another app playing.
+            wait.attempted();
+            ++turns;
+        }
+        require(wait.expired(at), "the wait ends");
+        require(turns <= 16, "after the awake time it was given, 15 turns");
+    }
+
+    // A gap that comes after the budget was spent owes nothing: an attempt
+    // that was in flight hid the expiry, and the stall ends nothing.
+    RouteWait spent;
+    spent.begin(origin, WaitCause::restart);
+    auto time = origin;
+    for (int turn = 0; turn < 16; ++turn) {
+        time += seconds(1);
+        (void)spent.look(time);
+    }
+    time += seconds(5);
+    require(spent.look(time) == seconds(5), "a stall");
+    require(!spent.attemptOwed() && spent.expired(time),
+        "the budget was spent before it: no attempt is owed, the wait ends");
+}
+
+// A call that blocked across a suspension and failed (a failure site looks
+// before it tests the deadline): the minute it slept is no budget, and an
+// attempt comes before the wait ends.
+void aFailureAfterABlockingCallDoesNotEndAWaitForTheTimeItSlept()
+{
+    RouteWait wait;
+    wait.begin(origin, WaitCause::restart);
+    (void)wait.look(origin + seconds(1));
+    const auto at = origin + seconds(61);
+    require(wait.look(at) == seconds(60), "the failure site finds the gap");
+    require(!wait.expired(at), "and the wait is not found expired by it");
+    wait.attempted();
+    require(!wait.expired(at), "which the minute is no part of");
+}
+
+// A wait that an interruption ends while the app was asleep reports its gap to
+// the look that comes before it ends (the sink looks there, and restarts the
+// mute's clock), and none to the look that comes after.
+void aWaitThatAnInterruptionEndsReportsItsGapBefore()
+{
+    RouteWait wait;
+    wait.begin(origin, WaitCause::restart);
+    require(wait.look(origin + seconds(1)) ==
+            RouteWait::Clock::duration::zero(),
+        "an ordinary turn");
+    const auto woke = origin + seconds(61);
+    require(wait.look(woke) == seconds(60), "the look before it ends");
+    wait.end();
+    require(wait.look(woke + seconds(1)) == RouteWait::Clock::duration::zero(),
+        "after it ended there is nothing to look at");
+}
+
+// The mute's catch-up is awake time too: periods that fell due while the
+// thread slept were not played, and are not completed in a burst at the wake.
+void aCatchUpOverAGapCompletesNothing()
+{
+    MuteClock clock(48000, 2048);
+    RouteWait wait;
+    wait.begin(origin, WaitCause::restart);
+    clock.restart(origin);
+    // An ordinary turn completes what is due, one period every 42.7 ms.
+    auto at = origin + milliseconds(500);
+    require(wait.look(at) == RouteWait::Clock::duration::zero(),
+        "an ordinary turn");
+    int completed = 0;
+    while (clock.take(at))
+        ++completed;
+    require(completed == 11, "an ordinary turn catches up with its periods");
+
+    const auto woke = at + seconds(30);
+    const auto gap = wait.look(woke);
+    require(gap == seconds(30), "the thread slept");
+    // What the sink does with the gap: the schedule starts again.
+    if (gap != RouteWait::Clock::duration::zero())
+        clock.restart(woke);
+    completed = 0;
+    while (clock.take(woke))
+        ++completed;
+    require(completed == 0, "nothing is completed for the gap");
+    require(clock.deadline() == woke + nanoseconds(42'666'666),
+        "the periods go on from the wake");
+    while (clock.take(woke + milliseconds(100)))
+        ++completed;
+    require(completed == 2, "at the rate of real audio from there");
+}
+
+// A wait ends for good when the guest stops its stream, and nothing takes the
+// session after it.
+void nothingActivatesAfterTheGuestsStop()
+{
+    PollInputs in;
+    in.running = true;
+    in.muted = true;
+    in.pollDue = true;
+    require(pollAction(in) == PollAction::attempt,
+        "a muted, running stream asks again when the poll is due");
+    in.running = false;
+    require(pollAction(in) == PollAction::idle,
+        "the guest's stop ends the asking");
+    in.expired = true;
+    require(pollAction(in) == PollAction::idle,
+        "and ends the expiry with it");
+    in.running = true;
+    in.muted = false;
+    require(pollAction(in) == PollAction::idle &&
+            pollAction({.running = true, .muted = false, .expired = true,
+                .pollDue = true}) == PollAction::idle,
+        "a stream that is not muted asks for nothing");
+}
+
+// The poll's turn: an expired wait ends before it asks again, an attempt in
+// flight is not asked over, and another app's session is not taken.
+void thePollEndsAnExpiredWaitBeforeItAsksAgain()
+{
+    PollInputs in;
+    in.running = true;
+    in.muted = true;
+    in.pollDue = true;
+    in.expired = true;
+    require(pollAction(in) == PollAction::expire,
+        "an expired wait ends");
+    in.interrupted = true;
+    require(pollAction(in) == PollAction::attempt,
+        "an interruption ends a wait, so it is never reported as an expiry");
+    in.interrupted = false;
+    in.resumptionInFlight = true;
+    require(pollAction(in) == PollAction::idle,
+        "an attempt in flight is waited for, before the expiry and the poll");
+    in = PollInputs {.running = true, .muted = true};
+    require(pollAction(in) == PollAction::idle,
+        "nothing is asked before the poll is due");
+    in.pollDue = true;
+    in.otherAudioPlaying = true;
+    require(pollAction(in) == PollAction::declined,
+        "the poll does not take the session while another app plays");
+}
+
+// After an expiry the stream still runs: the next change or start asks
+// again, with a limit of its own.
+void aStartAfterAnExpiryWaitsAgain()
+{
+    RouteWait wait;
+    wait.begin(origin, WaitCause::restart);
+    require(wait.expired(origin + RouteWait::limit), "the wait expired");
+    wait.end();
+    require(expiryAction().keepRunning,
+        "the expiry kept the stream running, so a change restarts it");
+    const auto next = origin + minutes(3);
+    require(failureAction(true, true, false, wait.expired(next)) ==
+            FailureAction::wait,
+        "a failure at the next start is a wait, not an expiry");
+    wait.begin(next, WaitCause::restart);
+    require(!wait.expired(next + RouteWait::limit - nanoseconds(1)) &&
+            wait.expired(next + RouteWait::limit),
+        "with a full limit of its own");
+}
+
+// The other-audio check comes before the session is taken, for an attempt
+// made from a wait; at the hand-back it can only keep the stream muted.
+void anotherAppsSessionIsNotTaken()
+{
+    require(!mayActivate(true, true),
+        "an attempt from a wait does not take the session while another app "
+        "plays");
+    require(mayActivate(true, false), "and takes it when none does");
+    require(mayActivate(false, true),
+        "an attempt the system advised is not asked again");
+    require(handback(ResumeResult::ready, false, false, true) ==
+            HandbackAction::stayMuted,
+        "at the hand-back another app that plays keeps the stream muted");
+    require(handback(ResumeResult::ready, false, false, false) ==
+            HandbackAction::play,
+        "and none lets it play");
+    require(handback(ResumeResult::ready, false, true, true) ==
+            HandbackAction::stayMuted,
+        "ahead of a change that asks again");
+    require(handback(ResumeResult::engineFailed, false, false, true) ==
+            HandbackAction::fail,
+        "an engine that did not start is not made a wait of by it");
+}
+
 } // namespace
 
 int main()
@@ -193,5 +583,19 @@ int main()
     aWaitSaysWhatItAwaits();
     anInterruptionRestartsTheDeadline();
     aHandbackActsOnWhatIsCurrent();
+    aFailedStartIsAWaitOnlyForACushionStreamOnIos();
+    anExpiryRetiresOnceAndKeepsTheStreamRunning();
+    aHandbackThatDidNotPlayKeepsTheFirstDeadline();
+    aSuspensionIsNotBudget();
+    aWakeIsOwedOneAttemptBeforeAnExpiry();
+    aSlowFailingStartIsNoSuspension();
+    stallsThatRecurDoNotKeepAWaitForEver();
+    aWaitThatAnInterruptionEndsReportsItsGapBefore();
+    aFailureAfterABlockingCallDoesNotEndAWaitForTheTimeItSlept();
+    aCatchUpOverAGapCompletesNothing();
+    nothingActivatesAfterTheGuestsStop();
+    thePollEndsAnExpiredWaitBeforeItAsksAgain();
+    aStartAfterAnExpiryWaitsAgain();
+    anotherAppsSessionIsNotTaken();
     return 0;
 }

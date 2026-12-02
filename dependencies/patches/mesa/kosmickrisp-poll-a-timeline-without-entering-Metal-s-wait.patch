@@ -1,0 +1,296 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 02:24:37 +0900
+Subject: [PATCH] kosmickrisp: poll a timeline without entering Metal's wait
+
+A wait whose deadline has passed is a poll, and a host that retires
+fences by polling makes one for every fence it checks: Zink checks each
+GL fence with a zero-timeout vkWaitSemaphores, and the renderer does so
+for as long as the guest's work runs, several thousand times a second
+in a phone game. kk_timeline_wait read the shared event's value only to
+look for a lost signal, and then called
+-[MTLSharedEvent waitUntilSignaledValue:timeoutMS:] with no time left.
+For a value that has not arrived Metal answers that from the kernel,
+which costs about 9 us against 2 to 8 ns for a read of signaledValue,
+and the answer is nothing the read did not already say.
+
+A wait with no time left now reads the value after the existing lost
+signal recovery and answers VK_SUCCESS, VK_TIMEOUT or
+VK_ERROR_DEVICE_LOST without reaching Metal's wait. A wait with time
+left is unchanged.
+
+kosmickrisp_timeline_poll interposes Metal's wait on the event class and
+counts the calls that reach it. Polls through vkWaitSemaphores and the
+runtime, with a deadline of zero, now and past, for values that have and
+have not arrived, never do; a wait with time left does, and still sees a
+value signalled while it waits; a lost device is still reported.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/vulkan/kk_sync.c              |  15 ++
+ src/kosmickrisp/vulkan/meson.build            |  15 ++
+ .../vulkan/tests/test_timeline_poll.m         | 203 ++++++++++++++++++
+ 3 files changed, 233 insertions(+)
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_timeline_poll.m
+
+diff --git a/src/kosmickrisp/vulkan/kk_sync.c b/src/kosmickrisp/vulkan/kk_sync.c
+index 9796a7cd193ad9483e489864b8313145b5b30736..2b0db853fb91617e3fd57975a3e0e171ecb8070b 100644
+--- a/src/kosmickrisp/vulkan/kk_sync.c
++++ b/src/kosmickrisp/vulkan/kk_sync.c
+@@ -252,6 +252,21 @@ kk_timeline_wait(struct vk_device *device, struct vk_sync *sync,
+                       (remaining_ns % 1000000 ? 1 : 0);
+       }
+ 
++      /* A wait with no time left is a poll, which is how a host asks whether a
++       * fence has retired: Zink does it for every GL fence it checks, several
++       * thousand times a second while the guest's work runs. For a value that
++       * has not arrived Metal answers it from the kernel, which costs thousands
++       * of times what reading the value does, so the value is read here and
++       * the poll never reaches Metal's wait. */
++      if (timeout_ms == 0) {
++         const bool arrived =
++            mtl_shared_event_get_signaled_value(timeline->mtl_handle) >=
++            wait_value;
++         if (vk_device_is_lost_no_report(device))
++            return VK_ERROR_DEVICE_LOST;
++         return arrived ? VK_SUCCESS : VK_TIMEOUT;
++      }
++
+       /* Both the submit worker and QueueWaitIdle can wait indefinitely.
+        * Periodically observe device loss without changing their deadline. */
+       timeout_ms = MIN2(timeout_ms, 100);
+diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
+index d42aaf0a7ecc9a5fe0190938e1bc8a7708431882..354a5e5aae67a2d6877d9b4f5e0d94cd371280da 100644
+--- a/src/kosmickrisp/vulkan/meson.build
++++ b/src/kosmickrisp/vulkan/meson.build
+@@ -584,6 +584,21 @@ if with_tests
+         timeout : 60,
+       )
+     endforeach
++    test(
++      'kosmickrisp_timeline_poll',
++      executable(
++        'test_kosmickrisp_timeline_poll',
++        files('tests/test_timeline_poll.m'),
++        include_directories : kk_test_include_directories,
++        dependencies : kk_whole_library_test_deps + [kk_metal_frameworks,
++                                                      dep_thread],
++        link_whole : libkk,
++        link_args : ['-Wl,-undefined,dynamic_lookup'],
++      ),
++      suite : ['kosmickrisp'],
++      env : kk_test_env,
++      timeout : 90,
++    )
+     timeline_host_wait_test = executable(
+       'test_kosmickrisp_timeline_host_wait',
+       files('tests/test_timeline_host_wait.cpp'),
+diff --git a/src/kosmickrisp/vulkan/tests/test_timeline_poll.m b/src/kosmickrisp/vulkan/tests/test_timeline_poll.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..51a8aab992850d1d641fc3cb05c6e5cc2ef20c0d
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_timeline_poll.m
+@@ -0,0 +1,203 @@
++/* SPDX-License-Identifier: MIT */
++
++/* A timeline wait whose deadline has passed is a poll, and a host polls the
++ * fences of its guest's work thousands of times a second. For a value that has
++ * not arrived, Metal answers
++ * -[MTLSharedEvent waitUntilSignaledValue:timeoutMS:] with no time through a
++ * kernel call, which costs thousands of times what reading the event's value
++ * does. The driver reads the value instead, and a poll never reaches Metal's
++ * wait.
++ *
++ * The test counts the calls that reach Metal's wait by interposing it on the
++ * event class. A wait with time left must still reach it, which is also what
++ * shows the interposer is in place, and must still see a value that arrives
++ * while it waits. Every poll, whether through vkWaitSemaphores with a timeout
++ * of zero or the runtime's own wait with a deadline that is now or past, must
++ * answer VK_SUCCESS for a value that has arrived and VK_TIMEOUT for one that
++ * has not, and must not reach Metal's wait. A lost device is still reported
++ * by a poll. */
++
++#define VK_NO_PROTOTYPES
++#include "kk_device.h"
++#include "kk_queue.h"
++#include "kk_sync.h"
++#include "vk_semaphore.h"
++#include "vk_sync.h"
++#include "util/os_time.h"
++
++#import <Metal/Metal.h>
++#import <objc/runtime.h>
++
++#include <pthread.h>
++#include <stdatomic.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <unistd.h>
++
++#include "kk_test.h"
++
++static const unsigned polls = 2000u;
++
++typedef BOOL (*wait_fn)(id, SEL, uint64_t, uint64_t);
++static wait_fn original_wait;
++static atomic_uint metal_waits;
++
++static BOOL
++counting_wait(id event, SEL selector, uint64_t value, uint64_t timeout_ms)
++{
++   atomic_fetch_add(&metal_waits, 1u);
++   return original_wait(event, selector, value, timeout_ms);
++}
++
++static void
++interpose_event_wait(void)
++{
++   @autoreleasepool {
++      id<MTLDevice> mtl = MTLCreateSystemDefaultDevice();
++      CHECK(mtl);
++      id<MTLSharedEvent> probe = [mtl newSharedEvent];
++      CHECK(probe);
++      Method method = class_getInstanceMethod(
++         object_getClass(probe), @selector(waitUntilSignaledValue:timeoutMS:));
++      CHECK(method);
++      original_wait = (wait_fn)method_getImplementation(method);
++      method_setImplementation(method, (IMP)counting_wait);
++      [probe release];
++      [mtl release];
++   }
++}
++
++struct late_signal {
++   PFN_vkSignalSemaphore signal;
++   VkDevice device;
++   VkSemaphore semaphore;
++   uint64_t value;
++};
++
++static void *
++signal_late(void *data)
++{
++   struct late_signal *late = data;
++   usleep(20000);
++   VkSemaphoreSignalInfo info = {
++      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
++      .semaphore = late->semaphore,
++      .value = late->value,
++   };
++   CHECK(late->signal(late->device, &info) == VK_SUCCESS);
++   return NULL;
++}
++
++int
++main(void)
++{
++   setvbuf(stdout, NULL, _IONBF, 0);
++   alarm(60);
++   interpose_event_wait();
++
++   struct kk_test_device t;
++   kk_test_create_instance(&t, "timeline-poll");
++   VkPhysicalDeviceVulkan12Features features = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
++      .timelineSemaphore = VK_TRUE,
++   };
++   kk_test_create_device(&t, &features, NULL, 0, NULL);
++   KK_LOAD_DEVICE_FUNCTIONS(t);
++   LOAD_D(vkCreateSemaphore);
++   LOAD_D(vkDestroySemaphore);
++   LOAD_D(vkSignalSemaphore);
++   LOAD_D(vkWaitSemaphores);
++   struct kk_device *dev = kk_device_from_handle(device);
++
++   VkSemaphoreTypeCreateInfo type = {
++      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
++      .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
++   };
++   VkSemaphoreCreateInfo semaphore_info = {
++      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
++      .pNext = &type,
++   };
++   VkSemaphore semaphore = VK_NULL_HANDLE;
++   CHECK(vkCreateSemaphore(device, &semaphore_info, NULL, &semaphore) ==
++         VK_SUCCESS);
++   struct vk_sync *sync =
++      vk_semaphore_get_active_sync(vk_semaphore_from_handle(semaphore));
++
++   uint64_t value = 1;
++   VkSemaphoreWaitInfo wait = {
++      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
++      .semaphoreCount = 1,
++      .pSemaphores = &semaphore,
++      .pValues = &value,
++   };
++
++   /* A wait with time left reaches Metal's wait. */
++   unsigned base = atomic_load(&metal_waits);
++   CHECK(vkWaitSemaphores(device, &wait, 5000000ull) == VK_TIMEOUT);
++   CHECK(atomic_load(&metal_waits) > base);
++
++   /* A value that has not arrived: every poll times out and none reaches
++    * Metal's wait. */
++   base = atomic_load(&metal_waits);
++   for (unsigned i = 0; i < polls; i++) {
++      CHECK(vkWaitSemaphores(device, &wait, 0) == VK_TIMEOUT);
++      CHECK(vk_sync_wait(&dev->vk, sync, 1, VK_SYNC_WAIT_COMPLETE, 0) ==
++            VK_TIMEOUT);
++      CHECK(vk_sync_wait(&dev->vk, sync, 1, VK_SYNC_WAIT_COMPLETE,
++                         os_time_get_nano() - 1) == VK_TIMEOUT);
++      CHECK(vk_sync_wait(&dev->vk, sync, 1, VK_SYNC_WAIT_COMPLETE,
++                         os_time_get_nano()) == VK_TIMEOUT);
++   }
++   CHECK(atomic_load(&metal_waits) == base);
++
++   /* A value that has arrived: every poll succeeds, and a value above it still
++    * times out. */
++   VkSemaphoreSignalInfo signal = {
++      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
++      .semaphore = semaphore,
++      .value = 1,
++   };
++   CHECK(vkSignalSemaphore(device, &signal) == VK_SUCCESS);
++   uint64_t above = 2;
++   VkSemaphoreWaitInfo wait_above = wait;
++   wait_above.pValues = &above;
++   for (unsigned i = 0; i < polls; i++) {
++      CHECK(vkWaitSemaphores(device, &wait, 0) == VK_SUCCESS);
++      CHECK(vk_sync_wait(&dev->vk, sync, 1, VK_SYNC_WAIT_COMPLETE, 0) ==
++            VK_SUCCESS);
++      CHECK(vkWaitSemaphores(device, &wait_above, 0) == VK_TIMEOUT);
++      CHECK(vk_sync_wait(&dev->vk, sync, 2, VK_SYNC_WAIT_COMPLETE, 0) ==
++            VK_TIMEOUT);
++   }
++   CHECK(atomic_load(&metal_waits) == base);
++
++   /* A wait with time left still sees the value arrive while it waits. */
++   struct late_signal late = {
++      .signal = vkSignalSemaphore,
++      .device = device,
++      .semaphore = semaphore,
++      .value = 2,
++   };
++   pthread_t thread;
++   CHECK(pthread_create(&thread, NULL, signal_late, &late) == 0);
++   CHECK(vkWaitSemaphores(device, &wait_above, 5000000000ull) == VK_SUCCESS);
++   CHECK(pthread_join(thread, NULL) == 0);
++   CHECK(atomic_load(&metal_waits) > base);
++
++   /* A poll reports a lost device. */
++   CHECK(vk_device_set_lost(&dev->vk, "injected timeline poll test loss") ==
++         VK_ERROR_DEVICE_LOST);
++   CHECK(vk_sync_wait(&dev->vk, sync, 1, VK_SYNC_WAIT_COMPLETE, 0) ==
++         VK_ERROR_DEVICE_LOST);
++   CHECK(vk_sync_wait(&dev->vk, sync, 3, VK_SYNC_WAIT_COMPLETE, 0) ==
++         VK_ERROR_DEVICE_LOST);
++
++   kk_queue_finish(dev, &dev->queue);
++   dev->has_queue = false;
++   vkDestroySemaphore(device, semaphore, NULL);
++   kk_test_destroy(&t);
++   alarm(0);
++   printf("polls of a timeline never reached Metal's wait\n");
++   return 0;
++}

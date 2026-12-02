@@ -446,7 +446,7 @@ index 30450cd585995344a780e0f58076f2bfd39de7e1..9fd3d449bb7ec0bb34f63527add349bb
  
  	if (virtmem_size < physmem_size)
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 2ea6a61ce805cf312d28fa380522bf3ac98ce724..a860e1afc2be28ae194842b54d6f6747be03e590 100644
+index 869cf1d8f605d103bab6128f3064625be23637a2..6cfce87e7393c5c25d88dfe385789ae6b4e51508 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -11,6 +11,7 @@
@@ -468,7 +468,7 @@ index 2ea6a61ce805cf312d28fa380522bf3ac98ce724..a860e1afc2be28ae194842b54d6f6747
  	       "unexpected ABI fingerprint");
  _Static_assert(offsetof(struct uml_pt_regs, orig_x0) ==
  	      DARWIN_UML_ABI_GUEST_REGISTERS_ORIGINAL_X0_OFFSET,
-@@ -446,7 +447,7 @@ void userspace(struct uml_pt_regs *registers)
+@@ -463,7 +464,7 @@ void userspace(struct uml_pt_regs *registers)
  			 * into the shadow MMU before asking Linux to resolve a real
  			 * guest page fault.
  			 */
@@ -477,7 +477,7 @@ index 2ea6a61ce805cf312d28fa380522bf3ac98ce724..a860e1afc2be28ae194842b54d6f6747
  				current_mm_force_sync(fault);
  				retry = darwin_uml_vm_retry_fault(fault,
  					FAULT_EXECUTE(registers->faultinfo),
-@@ -481,7 +482,7 @@ void userspace(struct uml_pt_regs *registers)
+@@ -498,7 +499,7 @@ void userspace(struct uml_pt_regs *registers)
  			}
  			segv(registers->faultinfo, UPT_IP(registers), 1,
  			     registers, NULL);

@@ -38,6 +38,174 @@ struct ConsoleScannerTests {
         #expect(scanner.bootCompletedCount == 2)
     }
 
+    @Test func initsRecordOfAnAcceptedShutdownIsAndroidBeginningToGoDown() {
+        var scanner = ConsoleScanner()
+        _ = scanner.feed("[   22.9] init: processing action (sys.boot_completed=1) from (/x:1)\n")
+        #expect(scanner.shutdownStartedCount == 0)
+        // init says that it received the request before it has judged it, and that it began the shutdown after.
+        _ = scanner.feed("[  127.889770][   T84] init: Received sys.powerctl='shutdown,' from pid: 571 (system_server)\n")
+        #expect(scanner.shutdownStartedCount == 0, "a request that init has not accepted is no shutdown yet")
+        _ = scanner.feed("[  127.890463][    T1] init: Got shutdown_command 'shutdown,' Calling HandlePowerctlMessage()\n")
+        #expect(scanner.shutdownStartedCount == 0)
+        // Split anywhere, as the console arrives.
+        _ = scanner.feed("[  127.890500][    T1] init: Clear action queue and start sh")
+        #expect(scanner.shutdownStartedCount == 0)
+        _ = scanner.feed("utdown trigger\n[  127.890900][    T1] init: Entering shutdown mode\n")
+        #expect(scanner.shutdownStartedCount == 1)
+        // A restart says the same.
+        _ = scanner.feed("[   99.1][    T1] init: Clear action queue and start shutdown trigger\n")
+        #expect(scanner.shutdownStartedCount == 2)
+    }
+
+    @Test func theRecordOfAShutdownIsOneWhereverTheConsoleSplitsIt() {
+        let bytes = Array("[  127.890500][    T1] init: Clear action queue and start shutdown trigger\r\n".utf8)
+        for cut in 0...bytes.count {
+            var scanner = ConsoleScanner()
+            _ = scanner.feed(Data(bytes[..<cut]))
+            _ = scanner.feed(Data(bytes[cut...]))
+            #expect(scanner.shutdownStartedCount == 1, "cut at \(cut)")
+        }
+    }
+
+    @Test func aPowerRequestThatInitRefusesIsNoShutdown() {
+        let refusals = [
+            // The property service refuses it (a shell may write the property, and init has no userspace reboot).
+            """
+            [  127.889770][   T84] init: Received sys.powerctl='reboot,userspace' from pid: 571 (sh)
+            [  127.889900][   T84] init: Unable to set property 'sys.powerctl' from uid:2000 gid:2000 pid:571: \
+            Userspace reboot is deprecated.
+
+            """,
+            // init's main loop does not know the command.
+            """
+            [  127.889770][   T84] init: Received sys.powerctl='foo' from pid: 571 (sh)
+            [  127.890110][    T1] init: Got shutdown_command 'foo' Calling HandlePowerctlMessage()
+            [  127.890230][    T1] init: powerctl: unrecognized command 'foo'
+
+            """,
+        ]
+        for text in refusals {
+            var scanner = ConsoleScanner()
+            _ = scanner.feed("[   22.9] init: processing action (sys.boot_completed=1) from (/x:1)\n")
+            _ = scanner.feed(text)
+            #expect(scanner.shutdownStartedCount == 0, "\(text)")
+        }
+    }
+
+    @Test func onlyInitsOwnWholeLineIsTheRecordOfAShutdown() {
+        let record = "init: Clear action queue and start shutdown trigger"
+        let others = [
+            // Another writer that quotes the words, or says more after them.
+            "[   12.0][  T412] some_service: \(record)\n",
+            "[   12.0][    T1] init: said \(record)\n",
+            "[   12.0][    T1] \(record), or so it says\n",
+            "\(record) and more\n",
+            "[   12.0][    T1] init: Received sys.powerctl='\(record)' from pid: 1 (sh)\n",
+            "log \(record)\n",
+            "Clear action queue and start shutdown trigger\n",
+            "[   12.0][    T1] init: Entering shutdown mode\n",
+        ]
+        for text in others {
+            var scanner = ConsoleScanner()
+            _ = scanner.feed(text)
+            #expect(scanner.shutdownStartedCount == 0, "\(text)")
+        }
+        // Its own, with the kernel's prefix or without it.
+        for text in ["[   12.0][    T1] \(record)\n", "\(record)\r\n", "[  12.0] \(record)\n"] {
+            var scanner = ConsoleScanner()
+            _ = scanner.feed(text)
+            #expect(scanner.shutdownStartedCount == 1, "\(text)")
+        }
+    }
+
+    /// What init prints when the framework restarts without a new kernel, as an Android 17 guest printed it when the
+    /// watchdog killed system_server: the zygote's death, the start of both zygotes, and the completion again.
+    private static let frameworkRestart = """
+        [  233.397900][    T1] init: Service 'zygote' (pid 431) received SIGKILL
+        [  233.516508][    T1] init: starting service 'zygote_secondary'...
+        [  233.516831][    T1] init: Created socket '/dev/socket/zygote_secondary', mode 660, user 0, group 1000
+        [  233.521215][    T1] init: starting service 'zygote'...
+        [  233.521474][    T1] init: Created socket '/dev/socket/zygote', mode 660, user 0, group 1000
+        [  233.529751][    T1] init: ... started service 'zygote' has pid 1869
+        [  246.097268][ T2558] apexd: markBootCompleted() received by ApexService
+        [  246.113188][    T1] init: processing action (sys.boot_completed=1) from (/system/etc/init/hw/init.rc:1281)
+
+        """
+
+    @Test func initsStartOfTheZygoteIsOneReportOfItsOwnBeforeTheCompletionThatFollowsIt() {
+        var scanner = ConsoleScanner()
+        let reports = scanner.reports(feeding: Self.frameworkRestart)
+        #expect(scanner.zygoteStartedCount == 1)
+        #expect(reports.map(\.zygoteStarted) == [true, false, false])
+        // apexd's line completes the boot; init's own line after it is the same boot's.
+        #expect(reports.map(\.bootCompleted) == [false, true, false])
+        // The start is no milestone and no completion: a boot's first start comes before it.
+        #expect(reports[0].milestone == nil && !reports[0].bootCompleted)
+    }
+
+    @Test func onlyInitsOwnWholeLineIsTheStartOfTheZygote() {
+        let record = "init: starting service 'zygote'..."
+        let others = [
+            "[   12.0][    T1] init: starting service 'zygote_secondary'...\n",
+            "[   12.0][    T1] init: starting service 'webview_zygote'...\n",
+            "[   12.0][    T1] init: Created socket '/dev/socket/zygote', mode 660, user 0, group 1000\n",
+            "[   12.0][    T1] init: ... started service 'zygote' has pid 1869\n",
+            "[   12.0][    T1] init: Service 'zygote' (pid 431) received SIGKILL\n",
+            "[   12.0][  T412] some_service: \(record)\n",
+            "[   12.0][    T1] init: said \(record)\n",
+            "\(record) and more\n",
+            "log \(record)\n",
+        ]
+        for text in others {
+            var scanner = ConsoleScanner()
+            _ = scanner.feed(text)
+            #expect(scanner.zygoteStartedCount == 0, "\(text)")
+        }
+        for text in ["[   12.0][    T1] \(record)\n", "\(record)\r\n", "[  12.0] \(record)\n"] {
+            var scanner = ConsoleScanner()
+            _ = scanner.feed(text)
+            #expect(scanner.zygoteStartedCount == 1, "\(text)")
+        }
+    }
+
+    @Test func theStartOfTheZygoteIsOneWhereverTheConsoleSplitsItAndComesInTheOrderOfTheLines() {
+        let completion = "[   22.9][    T1] init: processing action (sys.boot_completed=1) from (/x:1)\n"
+        let start = "[  233.5][    T1] init: starting service 'zygote'...\n"
+        func names(_ reports: [ConsoleScanner.Report]) -> [String] {
+            reports.flatMap { report -> [String] in
+                (report.bootCompleted ? ["up"] : []) + (report.zygoteStarted ? ["zygote"] : [])
+            }
+        }
+        let text = completion + start + completion
+        var oneRead = ConsoleScanner()
+        #expect(names(oneRead.reports(feeding: Data(text.utf8))) == ["up", "zygote", "up"])
+        var byteByByte = ConsoleScanner()
+        #expect(text.utf8.flatMap { names(byteByByte.reports(feeding: Data([$0]))) } == ["up", "zygote", "up"])
+        #expect(byteByByte.zygoteStartedCount == 1)
+    }
+
+    @Test func theReportsOfTwoLinesComeInTheOrderOfTheLinesWhateverTheChunking() {
+        let completion = "[   22.9][    T1] init: processing action (sys.boot_completed=1) from (/x:1)\n"
+        let record = "[  127.9][    T1] init: Clear action queue and start shutdown trigger\n"
+        func names(_ reports: [ConsoleScanner.Report]) -> [String] {
+            reports.flatMap { report -> [String] in
+                (report.bootCompleted ? ["up"] : []) + (report.shutdownStarted ? ["down"] : [])
+            }
+        }
+        for (lines, expected) in [([completion, record], ["up", "down"]), ([record, completion], ["down", "up"])] {
+            var oneRead = ConsoleScanner()
+            #expect(names(oneRead.reports(feeding: Data(lines.joined().utf8))) == expected)
+            var twoReads = ConsoleScanner()
+            #expect(lines.flatMap { names(twoReads.reports(feeding: Data($0.utf8))) } == expected)
+            var byteByByte = ConsoleScanner()
+            #expect(lines.joined().utf8.flatMap { names(byteByByte.reports(feeding: Data([$0]))) } == expected)
+        }
+        // A line reports one thing: the completion is a milestone, the record is none.
+        var scanner = ConsoleScanner()
+        let reports = scanner.reports(feeding: completion + record)
+        #expect(reports.count == 2 && reports[0].milestone == .ready && reports[1].milestone == nil)
+    }
+
     @Test func apexdsReportThatTheSystemBootedCompletesTheBootToo() {
         let apex = "[   22.8] apexd: markBootCompleted() received by ApexService\n"
         let initLine = "[   22.9] init: processing action (sys.boot_completed=1) from (/x:1)\n"

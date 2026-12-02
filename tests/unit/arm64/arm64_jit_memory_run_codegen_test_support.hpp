@@ -23,9 +23,12 @@ namespace arm64_jit_memory_run_codegen_test {
 using uml::testing::require;
 
 inline constexpr std::uint32_t memory_register_mask = (31U << 5U) | 31U;
-// One flag-neutral tag comparison is emitted per TLB translation.
-inline constexpr std::uint32_t translation_probe = 0xca01'0042U;
 inline constexpr unsigned page_shift = DARWIN_UML_GUEST_PAGE_SHIFT;
+// One flag-neutral tag comparison is emitted per TLB translation: the guest
+// page number of the address in x8 against the entry's tag, as
+// eor x2, x2, x8, lsr #page_shift.
+inline constexpr std::uint32_t translation_probe =
+    0xca40'0042U | (page_shift << 10U) | (8U << 16U);
 inline constexpr std::uint32_t compare_branch_displacement_mask =
     0x00ff'ffe0U;
 inline constexpr std::uint32_t test_branch_displacement_mask = 0x0007'ffe0U;

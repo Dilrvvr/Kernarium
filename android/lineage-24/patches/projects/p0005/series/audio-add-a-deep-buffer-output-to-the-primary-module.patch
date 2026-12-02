@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 10:00:00 +0000
+Subject: [PATCH] audio: add a deep-buffer output to the primary module
+
+Music needs no short path, and the depth of an output's ring is the
+slack that rides out a stall of the host. The primary module declares
+one output port, the primary output, whose 5 ms buffer gives it a fast
+mixer and a ring of four such periods. A track that asks for a deep
+buffer (an AAudio stream or an AudioTrack in power-saving mode) finds
+no output made for it, and the framework cannot open one: it matches a
+mix port to a stream by the stream's flags, and the module has none
+with DEEP_BUFFER.
+
+Declare a deep-buffer output, routed to the speaker beside the primary
+output, and report a 40 ms nominal latency for it. The module rounds
+that buffer, 1920 frames at 48 kHz, up to 2048, so the product's ALSA
+ring of four periods of one buffer each holds 8192 frames, about 170
+ms. The stream is the primary module's own and writes straight to the
+same ALSA playback device, which the Virtio sound device offers once
+per output stream of the host, so that both outputs can play at once.
+The primary output keeps its 5 ms.
+---
+ audio/aidl/default/Configuration.cpp | 15 +++++++++++++++
+ audio/aidl/default/ModulePrimary.cpp | 11 ++++++++++-
+ 2 files changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/audio/aidl/default/Configuration.cpp b/audio/aidl/default/Configuration.cpp
+index 30c528c66a5f39bb369707ef621c1e2adda8baad..512aaeef4d9573947a6fac6d86b0f64fc7e3f981 100644
+--- a/audio/aidl/default/Configuration.cpp
++++ b/audio/aidl/default/Configuration.cpp
+@@ -179,9 +179,12 @@ std::vector<AudioProfile> getStandard16And24BitPcmAudioProfiles() {
+ //    - profile PCM 16-bit; MONO, STEREO; 8000, 11025, 16000, 32000, 44100, 48000
+ //  * "fm_tuner", 1 max open, 1 max active stream
+ //    - profile PCM 16-bit; MONO, STEREO; 8000, 11025, 16000, 32000, 44100, 48000
++//  * "deep_buffer", DEEP_BUFFER
++//    - profile PCM 16-bit; MONO, STEREO; 8000, 11025, 16000, 32000, 44100, 48000
+ //
+ // Routes:
+ //  "primary out" -> "Speaker"
++//  "deep_buffer" -> "Speaker"
+ //  "Built-In Mic" -> "primary input"
+ //  "Telephony Rx" -> "telephony_rx"
+ //  "telephony_tx" -> "Telephony Tx"
+@@ -284,7 +287,19 @@ std::unique_ptr<Configuration> getPrimaryConfiguration() {
+                                      standardPcmAudioProfiles.end());
+         c.ports.push_back(fmTunerInMix);
+ 
++        // A second output for streams that ask for a deep buffer. The framework opens a stream on
++        // the mix port whose flags equal its own, so an output with a deep buffer needs a port.
++        AudioPort deepBufferOutMix =
++                createPort(c.nextPortId++, "deep_buffer",
++                           makeBitPositionFlagMask(AudioOutputFlags::DEEP_BUFFER), false,
++                           createPortMixExt(0, 0));
++        deepBufferOutMix.profiles.insert(deepBufferOutMix.profiles.begin(),
++                                         standardPcmAudioProfiles.begin(),
++                                         standardPcmAudioProfiles.end());
++        c.ports.push_back(deepBufferOutMix);
++
+         c.routes.push_back(createRoute({primaryOutMix}, speakerOutDevice));
++        c.routes.push_back(createRoute({deepBufferOutMix}, speakerOutDevice));
+         c.routes.push_back(createRoute({micInDevice}, primaryInMix));
+         c.routes.push_back(createRoute({telephonyRxInDevice}, telephonyRxInMix));
+         c.routes.push_back(createRoute({telephonyTxOutMix}, telephonyTxOutDevice));
+diff --git a/audio/aidl/default/ModulePrimary.cpp b/audio/aidl/default/ModulePrimary.cpp
+index 6e2f2e9e9f16e1933bf4b6dc74a42d2fb396b95f..7fdddafe79df75179e6db58c0a4455a8670041ea 100644
+--- a/audio/aidl/default/ModulePrimary.cpp
++++ b/audio/aidl/default/ModulePrimary.cpp
+@@ -30,6 +30,7 @@
+ 
+ using aidl::android::hardware::audio::common::areAllBitPositionFlagsSet;
+ using aidl::android::hardware::audio::common::hasMmapFlag;
++using aidl::android::hardware::audio::common::isBitPositionFlagSet;
+ using aidl::android::hardware::audio::common::SinkMetadata;
+ using aidl::android::hardware::audio::common::SourceMetadata;
+ using aidl::android::hardware::audio::core::StreamDescriptor;
+@@ -157,8 +158,16 @@ int32_t ModulePrimary::getNominalLatencyMs(const AudioPortConfig& portConfig) {
+     static constexpr int32_t kOutputLatencyMs = 5;
+     // 20 ms is 1024 frames @ 48 kHz, which keeps the input's 1024-frame periods.
+     static constexpr int32_t kInputLatencyMs = 20;
++    // The deep-buffer output serves music that needs no short path. 40 ms is 1920 frames at
++    // 48 kHz, which calculateBufferSizeFramesForPcm rounds up to 2048: a ring of four such
++    // periods holds 8192 frames, about 170 ms, and rides out a stall of the host that long.
++    static constexpr int32_t kDeepBufferLatencyMs = 40;
+     if (hasMmapFlag(portConfig.flags.value())) return kLowLatencyMs;
+-    return portConfig.flags->getTag() == AudioIoFlags::input ? kInputLatencyMs : kOutputLatencyMs;
++    if (portConfig.flags->getTag() == AudioIoFlags::input) return kInputLatencyMs;
++    return isBitPositionFlagSet(portConfig.flags->get<AudioIoFlags::output>(),
++                                AudioOutputFlags::DEEP_BUFFER)
++                   ? kDeepBufferLatencyMs
++                   : kOutputLatencyMs;
+ }
+ 
+ ndk::ScopedAStatus ModulePrimary::getFlushFromFrameSupport(const AudioPortConfig& in_config,

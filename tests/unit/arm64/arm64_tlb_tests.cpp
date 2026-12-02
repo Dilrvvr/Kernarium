@@ -491,6 +491,20 @@ void the_all_ones_address_never_matches_an_empty_entry()
 	}
 }
 
+/* A fault at an address within a page of the top of the address space (a
+ * pointer that is a small negative number) discards the page's entry: the end
+ * of that range lies below its start, and a loop that stepped from the one to
+ * the other by pages would run for 2^52 turns. */
+void a_discard_at_the_top_of_the_address_space_ends()
+{
+	auto tlb = std::make_unique<Tlb>();
+	constexpr std::uint64_t top = ~std::uint64_t{};
+	for (const std::uint64_t address : {top, top - 1, top - 24, top - 4095,
+	     top - page + 1, top - page - 7})
+		tlb->discard(address);
+	require(empty(*tlb));
+}
+
 int main()
 {
 	const uml::testing::RuntimeTestRoute runtime_route;
@@ -506,4 +520,5 @@ int main()
 	tagged_aliases_follow_a_generation_switch();
 	tagged_aliases_follow_a_history_overflow();
 	the_all_ones_address_never_matches_an_empty_entry();
+	a_discard_at_the_top_of_the_address_space_ends();
 }

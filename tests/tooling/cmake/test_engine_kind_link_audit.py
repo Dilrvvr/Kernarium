@@ -250,6 +250,69 @@ def main() -> int:
                         f"accepted forbidden {label}:\n{audited.stdout}"
                     )
 
+        # The ahead-of-time component's shape: a runtime and a framework of
+        # shared kind, linked from the executor of each engine kind and from
+        # the mixed composition, which is one graph the audit accepts; and the
+        # same runtime linking an engine's own target, which it rejects.
+        aot_shape = [
+            "add_library(aot_framework INTERFACE)",
+            "add_library(aot_runtime INTERFACE)",
+            "add_library(native_executor INTERFACE)",
+            "add_library(gadget_executor INTERFACE)",
+            "add_library(composition INTERFACE)",
+            "uml_declare_architecture_target(aot_framework cpu shared)",
+            "uml_declare_architecture_target(aot_runtime cpu shared)",
+            "uml_declare_architecture_target(native_executor cpu native)",
+            "uml_declare_architecture_target(gadget_executor cpu gadget)",
+            "uml_declare_architecture_target(composition cpu mixed)",
+            "target_link_libraries(aot_runtime INTERFACE aot_framework)",
+            "target_link_libraries(native_executor INTERFACE aot_runtime)",
+            "target_link_libraries(gadget_executor INTERFACE aot_runtime)",
+            "target_link_libraries(composition INTERFACE native_executor "
+            "gadget_executor aot_runtime aot_framework)",
+        ]
+        for label, extra, message in (
+            ("aot-shared-from-both-engines", [], None),
+            (
+                "aot-shared-links-an-engine",
+                ["add_library(gadget_helper INTERFACE)",
+                 "uml_declare_architecture_target(gadget_helper cpu gadget)",
+                 "target_link_libraries(aot_runtime INTERFACE "
+                 "gadget_helper)"],
+                "Forbidden cross-engine",
+            ),
+        ):
+            fixture = root / label
+            configured = configure(
+                options.cmake,
+                module,
+                fixture,
+                [*aot_shape, *extra, "uml_write_architecture_manifest()"],
+            )
+            if configured.returncode != 0:
+                failures.append(
+                    f"could not configure {label}:\n{configured.stdout}"
+                )
+                continue
+            audited = run(
+                [
+                    str(options.cmake),
+                    f"-DBUILD_ROOT={fixture / 'build'}",
+                    "-P",
+                    str(options.audit),
+                ]
+            )
+            if message is None:
+                accepted += 1
+                if audited.returncode != 0:
+                    failures.append(f"rejected {label}:\n{audited.stdout}")
+            else:
+                rejected += 1
+                if audited.returncode == 0 or message not in normalized(
+                    audited.stdout
+                ):
+                    failures.append(f"accepted {label}:\n{audited.stdout}")
+
         # Every ordered pair of declared layers, in one configured graph each:
         # a layer may link itself and the layers LAYER_EDGES lists for it.
         for source_layer, destination_layer in itertools.product(

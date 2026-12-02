@@ -398,6 +398,24 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         ),
     )
     parser.add_argument(
+        "--safe-mode",
+        action="store_true",
+        help=(
+            "start the run's first boot in Android's safe mode, in which Magisk "
+            "keeps its modules off (a release whose image has the init file for "
+            "it; a restart and recovery boot as usual)"
+        ),
+    )
+    parser.add_argument(
+        "--display-edges",
+        metavar="VALUE",
+        help=(
+            "tell Android the screen's shape at every boot but recovery's "
+            "(--android-display-edges: 1/WxH/top/bottom/rt/rb/pad, the boot form "
+            "of the display edges request; W and H are the guest display's pixels)"
+        ),
+    )
+    parser.add_argument(
         "--build",
         action="store_true",
         help="incrementally rebuild the macos-android17 executable before boot",
@@ -529,6 +547,12 @@ def emulator_command(
         *identity_arguments(options, data_disk),
         f"--android-boot-mode={options.boot_mode}",
         *(["--android-root"] if getattr(options, "root", False) else []),
+        *(["--android-safe-mode"] if getattr(options, "safe_mode", False) else []),
+        *(
+            [f"--android-display-edges={options.display_edges}"]
+            if getattr(options, "display_edges", None) is not None
+            else []
+        ),
         f"--net-forward=tcp:127.0.0.1:{options.adb_port}-{GUEST_ADB_PORT}",
         "--gpu",
         f"--gpu-display={options.display}",

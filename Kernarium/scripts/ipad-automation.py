@@ -163,6 +163,49 @@ process that holds this device's watch lock), so that it does not start the host
 again, and then the host; `start` refuses while a watch runs. Ending the watch
 alone (SIGTERM, or the job manager's stop) leaves a serving host running.
 
+A watch that stops turning is no watch. Its loop stamps `turn_at` in
+watch.json at least every 10 s, also through the waits of a replacement; a step
+that is bounded and long (the device's report preflight, ending a host) says in
+`quiet_until` how long it may be quiet. Each of these times has a monotonic
+companion (`turn_mono`, `quiet_mono`) that a command and `status`
+judge by whenever it is not later than the monotonic clock now (the clock is
+shared by the processes of a boot and stops in sleep; a larger stamp is of
+another boot and wall time judges): a sleep of the Mac or a step of its clock is
+not a stuck watch. A running watch whose stamp is more than
+120 s older than that is stuck: `status` shows `stuck` with a sentence and the
+age, and a command goes to the host without waiting for it (one line says so).
+A `watch` process for the device that holds no lock a minute after it started
+is `starting` in `status` (its pid and age, and `not_started` says what it
+waits in); there is no watch then, and a command does not wait for one.
+The watch's own watchdog, a thread, works with the loop blocked in a system
+call, and starts before the watch opens its lock (a start that stalls there is
+as stuck as a loop): a loop that has not turned for 10 minutes dumps the stacks
+of all threads to the watch's log (with the file it was opening), records the
+state `error` (`stuck`; a start that stalled before it held the lock writes no
+record), and starts the same watch again with the same arguments (exec: the
+same pid; the lock closes with the old image, and the new watch adopts the host
+that serves and starts and stops nothing); the fourth stuck loop within an hour
+ends it with status 9. SIGTERM, SIGINT and SIGHUP set the watch's stop from a
+thread that reads them from a pipe, never inside a handler (a handler that sets
+the Event can deadlock on the lock `Event.wait` holds), and a watch told to end
+is ended by its watchdog WATCH_STOP_GRACE (45 s) after the poll that saw the
+request, whatever its loop does meanwhile. The watchdog's own steps (the log,
+the stacks, the record) each run in a helper left behind after 10 s, and a
+request to end that arrives before the start, flush included, ends the watch
+instead; a watch told to end is gone within WATCH_STOP_BOUND, which is what the
+job's ExitTimeOut and `stop --force` wait for. SIGUSR1 writes the stacks of a
+running watch to its log. What the watch opens in its state directory it opens
+without waiting for a FIFO or following a link; a volume that stalls is the
+watchdog's.
+
+A heartbeat is written from a queue the serve loop never blocks, so a host
+whose serve loop hangs beats on: only a command it answers shows that it
+serves, and a hung host is found as before, by commands that time out. `status`
+says `serving` by the heartbeat; every reply a command gets is recorded
+(answered.json: the time and the host) so that `status` can show
+`last_answer_age_s`, the age of the last command the host answered, as a fact
+that is not a verdict.
+
 The host's test run records no video of the screen and keeps no attachments: a
 host runs for hours, and Xcode's defaults would store a recording of whatever
 the device shows. The KernariumAutomation scheme turns both off, `start`
@@ -176,7 +219,10 @@ leaves a report.
 
 import argparse
 import contextlib
+import errno
+import faulthandler
 import fcntl
+import io
 import json
 import os
 import pathlib
@@ -185,6 +231,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -211,6 +258,8 @@ EXIT_WATCH_GAVE_UP = 5
 EXIT_WATCH_LOCKED = 6
 EXIT_WATCH_CANNOT_OBSERVE = 7
 EXIT_WATCH_REMAINDER = 8
+# The watch's own loop stopped turning, and it had been started again too often.
+EXIT_WATCH_STUCK = 9
 # How long `stop` lets the supervisor end on its own before signalling it.
 SUPERVISOR_EXIT_WAIT = 60
 
@@ -273,6 +322,47 @@ WATCH_END_WAIT = 90
 WATCH_DETACH_WAIT = 20
 # How often a command waiting for its result looks at the host's heartbeat.
 SEND_LIVENESS_EVERY = 10
+# The watch's own liveness. Its loop stamps `turn_at` in its record at least
+# every WATCH_TURN_EVERY (and a replacement keeps stamping through its waits).
+# A running watch whose stamp is older than WATCH_STUCK_AGE is stuck: a command
+# goes to the host without it and `status` says so. A step that is bounded and
+# long (the device's report preflight, ending a host) says how long it may be
+# quiet in `quiet_until` instead. The watch's own watchdog looks every
+# WATCH_DOG_POLL: a loop that has not turned for WATCH_LOOP_STUCK dumps the
+# stacks of all its threads, records the state `error`, and starts the same
+# watch again (exec; the same pid), at most WATCH_MAX_REEXECS times in
+# WATCH_REEXEC_WINDOW, and then exits. A watch told to end that is still there
+# WATCH_STOP_GRACE after the poll that saw the request exits at once, whether
+# its loop turns or not.
+WATCH_TURN_EVERY = 10
+WATCH_STUCK_AGE = 120
+# A watch process that holds no lock this long after it started is "not
+# started" in `status` (taking the lock is the first file it opens).
+WATCH_START_LATE = 60
+WATCH_LOOP_STUCK = 600
+WATCH_DOG_POLL = 5
+WATCH_MAX_REEXECS = 3
+WATCH_REEXEC_WINDOW = 3600
+WATCH_STOP_GRACE = 45
+# How long the report preflight of a replacement and the end of a host may keep
+# the loop quiet before that is a stuck watch.
+WATCH_PREFLIGHT_QUIET = 3600
+WATCH_END_QUIET = 300
+# How long the watchdog waits for its own write of the watch's record: one that
+# does not return in this time is left behind.
+WATCH_DOG_WRITE_WAIT = 10
+# What a watch told to end may take from the signal to its exit when its loop
+# does not end it, with the log and every write stalled for ever: two polls of
+# the watchdog (the one that first sees the request, and one more that the
+# grace's edge can slip to), the grace from the first, and the three bounded
+# steps of the end (the report, the notice, the record): 10 + 45 + 30 = 85 s.
+# The job's ExitTimeOut and the wait of `stop --force` (WATCH_END_WAIT, 90 s)
+# are above it, so that launchd does not kill a watch that is leaving.
+WATCH_STOP_BOUND = (2 * WATCH_DOG_POLL + WATCH_STOP_GRACE
+                    + 3 * WATCH_DOG_WRITE_WAIT)
+# Set in the environment of a watch that started itself again: the times of the
+# starts in the last WATCH_REEXEC_WINDOW.
+REEXEC_VARIABLE = "KERNARIUM_AUTOMATION_WATCH_REEXECS"
 # How long a launch waits for another launch of the same device (`start` or
 # the watch) to finish its transition.
 LAUNCH_LOCK_WAIT = 300
@@ -470,17 +560,99 @@ class Clock:
 CLOCK = Clock()
 
 
+# What each thread is opening or reading right now and since when, for the dump
+# of a watch that is stuck: a stack names the line, and this names the file.
+_opening = {}
+
+
+@contextlib.contextmanager
+def opening(path):
+    """Says, while it lasts, which file this thread is opening or reading."""
+    ident = threading.get_ident()
+    before = _opening.get(ident)
+    _opening[ident] = (os.fspath(path), time.monotonic())
+    try:
+        yield
+    finally:
+        if before is None:
+            _opening.pop(ident, None)
+        else:
+            _opening[ident] = before
+
+
+@contextlib.contextmanager
+def open_logged(path, mode):
+    """`open(path, mode)` as a context, naming the path while it opens."""
+    with opening(path):
+        handle = open(path, mode)
+    with handle:
+        yield handle
+
+
+def opening_text(now=None):
+    """The files being opened or read now, one per thread, for a dump."""
+    now = time.monotonic() if now is None else now
+    return "; ".join(f"thread {ident} for {now - since:.0f} s: {path}"
+                     for ident, (path, since) in list(_opening.items()))
+
+
+def open_regular(path, flags=os.O_RDONLY, mode=0o666):
+    """A descriptor for a regular file that opening cannot wait on for ever.
+    Opening a FIFO or a device (a path another process replaced) can block
+    without end, and a link could lead to one: the open is non-blocking and
+    follows no link, and what it opened must be a regular file. A volume that
+    stalls blocks any open; that is the watchdog's."""
+    with opening(path):
+        descriptor = os.open(
+            path, flags | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", os.fspath(path))
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def read_file(path, offset=0):
+    """What a regular file holds from `offset` on, as bytes. OSError when it
+    cannot be read, or is not a regular file."""
+    with opening(path):
+        descriptor = open_regular(path)
+        try:
+            if offset:
+                os.lseek(descriptor, offset, os.SEEK_SET)
+            chunks = []
+            while True:
+                chunk = os.read(descriptor, 1 << 20)
+                if not chunk:
+                    return b"".join(chunks)
+                chunks.append(chunk)
+        finally:
+            os.close(descriptor)
+
+
 def write_json(path, data):
     """Writes `data` whole and moves it into place: a reader never sees half
-    of it."""
+    of it. The file it writes first is one this call creates (a path that is
+    anything else already is replaced, never opened)."""
     temporary = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}")
-    temporary.write_text(json.dumps(data))
-    os.replace(temporary, path)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    with opening(temporary):
+        try:
+            descriptor = os.open(temporary, flags, 0o666)
+        except FileExistsError:
+            # What a process of this pid and thread left when it died.
+            os.unlink(temporary)
+            descriptor = os.open(temporary, flags, 0o666)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(json.dumps(data).encode())
+        os.replace(temporary, path)
 
 
 def read_json(path):
     try:
-        value = json.loads(path.read_text())
+        value = json.loads(read_file(path))
     except (OSError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}
@@ -494,8 +666,8 @@ def host_state(options, timeout=60):
         if not pull(options, f"{CHANNEL}/state.json", local, timeout):
             return None
         try:
-            state = json.loads(local.read_text())
-        except ValueError:
+            state = json.loads(read_file(local))
+        except (OSError, ValueError):
             return None
         return state if isinstance(state, dict) else None
 
@@ -522,7 +694,7 @@ def second_read(options, timeout=60):
         state = None
         if status == 0:
             try:
-                state = json.loads(local.read_text())
+                state = json.loads(read_file(local))
             except (OSError, ValueError):
                 state = None
     if status == 0:
@@ -578,11 +750,13 @@ def local_record(options):
     return read_json(state_dir(options) / "host.json")
 
 
-def process_table():
-    """Every process as (pid, pgid, stat, command); None when `ps` fails."""
+def process_table(own_user=False):
+    """Every process (only this user's with `own_user`) as (pid, pgid, stat,
+    command); None when `ps` fails."""
     try:
         done = subprocess.run(
-            ["ps", "-ax", "-o", "pid=,pgid=,stat=,command="],
+            ["ps", *(["-U", str(os.getuid())] if own_user else ["-ax"]),
+             "-o", "pid=,pgid=,stat=,command="],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, errors="replace", timeout=30)
     except (OSError, subprocess.TimeoutExpired):
@@ -893,7 +1067,7 @@ class WatchLock:
         self.fd = None
 
     def acquire(self):
-        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        fd = open_regular(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         # A command looking for the watch holds the lock for an instant.
         for _ in range(5):
             try:
@@ -946,7 +1120,7 @@ def watcher_pid(options):
     and cannot be identified (it may not have written yet). The held lock is
     the proof of a running watch, never a pid in a file."""
     try:
-        fd = os.open(state_path(options) / "watch.lock", os.O_RDONLY | os.O_CLOEXEC)
+        fd = open_regular(state_path(options) / "watch.lock")
     except OSError:
         return None
     try:
@@ -974,11 +1148,24 @@ class WatchRecord:
     """`watch.json` in the state directory: what `status` and a later `watch`
     read."""
 
-    def __init__(self, options):
+    def __init__(self, options, clock=None):
         self.path = state_dir(options) / "watch.json"
         self.data = read_watch_record(options)
+        self.clock = clock or CLOCK
 
     def update(self, **fields):
+        """Writes the fields. Each of the times a command or `status` judges
+        a watch by is written with its monotonic companion (`turn_mono`,
+        `quiet_mono`): wall time steps and jumps over a sleep of
+        the Mac, and the monotonic clock, which every process of a boot
+        shares, does neither."""
+        mono = self.clock.monotonic()
+        if "turn_at" in fields:
+            fields.setdefault("turn_mono", mono)
+        if "quiet_until" in fields:
+            until = fields["quiet_until"]
+            fields.setdefault("quiet_mono", mono + until - fields.get(
+                "turn_at", self.clock.time()) if until else 0)
         if fields.get("state", self.data.get("state")) != self.data.get("state"):
             fields["since"] = time.time()
         self.data.update(fields, updated=time.time())
@@ -1031,8 +1218,19 @@ def watch_summary(options):
     pid = watcher_pid(options)
     record = read_watch_record(options)
     summary = {"running": pid is not None}
-    if pid:
+    if pid is not None:
         summary["pid"] = pid
+    else:
+        late = [item for item in starting_watches(options)
+                if item["age_s"] >= WATCH_START_LATE]
+        if late:
+            summary["starting"] = late
+            summary["not_started"] = (
+                f"a watch process (pid {late[0]['pid']}, started "
+                f"{late[0]['age_s']:.0f} s ago) holds no lock: it waits in a file "
+                "open that does not return (a permission prompt nobody answered "
+                "for a removable volume, or a stalled volume); there is no watch "
+                "and commands go to the host without one")
     state = record.get("state")
     if state:
         summary["state"] = state
@@ -1040,12 +1238,26 @@ def watch_summary(options):
             summary["meaning"] = STATE_TEXT.get(state, state)
         elif pid is None:
             summary["meaning"] = "the watch ended without recording why"
-        for key in ("detail", "restarts", "last_end"):
+        for key in ("detail", "restarts", "last_end", "last_stuck"):
             if record.get(key) not in (None, ""):
                 summary[key] = record[key]
+        if record.get("reexecs"):
+            summary["reexecs"] = record["reexecs"]
         if record.get("since"):
             summary["since"] = time.strftime(
                 "%Y-%m-%d %H:%M:%S", time.localtime(record["since"]))
+    if pid is not None and state in ACTIVE_STATES:
+        now, mono = time.time(), time.monotonic()
+        turned = stamp_age(record, "turn_at", "turn_mono", now, mono)
+        if turned is not None:
+            summary["turn_age_s"] = round(turned, 1)
+        stuck = watch_stuck(record, now, mono)
+        if stuck is not None:
+            summary["stuck"] = (
+                f"the watch's loop has not turned for {stuck:.0f} s (it turns "
+                f"every {WATCH_POLL} s and stamps its record every "
+                f"{WATCH_TURN_EVERY} s): it watches nothing, and commands go "
+                "to the host without it")
     latch = ApprovalLatch(options).read()
     if latch:
         summary["approval"] = (
@@ -1053,6 +1265,148 @@ def watch_summary(options):
             f"({latch.get('kind')}): no watch starts a host until `start` "
             "serves with the owner at the device")
     return summary
+
+
+def default_state_dir():
+    return os.environ.get("KERNARIUM_AUTOMATION_STATE_DIR",
+                          str(CHECKOUT / ".build/kernarium-automation"))
+
+
+def state_key(path):
+    """A state directory as a path that two spellings of it share."""
+    return os.path.realpath(os.path.expanduser(str(path)))
+
+
+def process_options(command):
+    """The options of a process that runs this script, read from its command
+    line as `ps` lists it (split on blanks: a path with a blank is not
+    found), or None when it is not one. The interpreter is the first word
+    (python, then its flags or a wrapper script, then this script), so a shell
+    that holds the command line as an argument is not one either. `ps` prints
+    a framework build as `.../Python.app/Contents/MacOS/Python`: the name is
+    compared without its case."""
+    words = command.split()
+    names = [os.path.basename(word) for word in words]
+    if SCRIPT.name not in names or not names[0].lower().startswith("python"):
+        return None
+    at = names.index(SCRIPT.name)
+    if any(not (word.startswith("-") or word.endswith(".py")) for word in words[1:at]):
+        return None
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            return parse(words[at + 1:])
+    except SystemExit:
+        return None
+
+
+def starting_watches(options):
+    """The processes of this user running `watch` for this device and state
+    directory that hold no lock, as [{"pid", "age_s"}], oldest first: a watch
+    that cannot take its lock leaves no file anywhere, only a process. The
+    command line is parsed with this script's own parser, so `--flag=value`
+    and the other spellings of a path are the same watch. `watch --detach` (it
+    starts the watch and ends) and `--print-launchd-job` (it prints a job) take
+    no lock and are not watches."""
+    holder = watcher_pid(options)
+    wanted = state_key(options.state_dir)
+    found = []
+    for pid, _group, stat, command in process_table(own_user=True) or []:
+        if stat.startswith("Z") or pid in (os.getpid(), holder):
+            continue
+        theirs = process_options(command)
+        if (theirs is None or theirs.command != "watch"
+                or theirs.detach or theirs.print_launchd_job
+                or theirs.device != options.device
+                or state_key(theirs.state_dir) != wanted):
+            continue
+        instance = process_instance(pid)
+        try:
+            began = calendar_start(instance[0]) if instance else None
+        except ValueError:
+            began = None
+        if began is not None:
+            found.append({"pid": pid, "age_s": round(max(0.0, time.time() - began), 1)})
+    return sorted(found, key=lambda item: -item["age_s"])
+
+
+def calendar_start(lstart):
+    """The epoch time of a `ps` start time ("Fri Nov 27 04:55:15 2026")."""
+    return time.mktime(time.strptime(lstart.strip(), "%a %b %d %H:%M:%S %Y"))
+
+
+def number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def stamp_age(record, wall_key, mono_key, now, mono=None):
+    """Seconds since a time the watch stamped in its record, or None when it
+    did not. Judged on the monotonic stamp whenever that is usable (given,
+    and not later than the monotonic clock now: after a reboot the stamp of
+    an earlier boot is larger than the clock, and cannot belong to a watch
+    that runs), else on wall time."""
+    stamped = record.get(mono_key)
+    if mono is not None and number(stamped) and stamped <= mono:
+        return mono - stamped
+    when = record.get(wall_key)
+    return now - when if number(when) else None
+
+
+def watch_stuck(record, now, mono=None):
+    """For how long a running watch's loop has been quiet beyond what it said
+    it would be, when that is more than WATCH_STUCK_AGE; else None. Judged on
+    the monotonic stamps (see `stamp_age`): a sleep of the Mac or a step of
+    its clock is not a stuck watch. A record with no stamp is a watch of an
+    older script, which is not judged."""
+    turn_m = record.get("turn_mono")
+    if mono is not None and number(turn_m) and turn_m <= mono:
+        quiet = record.get("quiet_mono")
+        age = mono - max(turn_m, quiet if number(quiet) else 0)
+        return age if age > WATCH_STUCK_AGE else None
+    turn = record.get("turn_at")
+    if not number(turn):
+        return None
+    quiet = record.get("quiet_until")
+    age = now - max(turn, quiet if number(quiet) else 0)
+    return age if age > WATCH_STUCK_AGE else None
+
+
+def answered_path(options):
+    return state_path(options) / "answered.json"
+
+
+def record_answer(options, nonce, now=None, mono=None):
+    """A host answered a command: the time (wall and monotonic) and the host
+    the command was sent to, which `status` shows as the last answer. A
+    command never fails for want of the record, and an answer of a host not
+    known is not one."""
+    if not nonce:
+        return
+    try:
+        write_json(state_dir(options) / "answered.json", {
+            "time": time.time() if now is None else now,
+            "mono": time.monotonic() if mono is None else mono,
+            "nonce": nonce})
+    except OSError:
+        pass
+
+
+def answer_time(options, nonce):
+    """The wall time at which the host `nonce` last answered a command, or
+    None when none is on record (the answer of another host says nothing of
+    this one)."""
+    answer = read_json(answered_path(options))
+    when = answer.get("time")
+    if not nonce or answer.get("nonce") != nonce or not number(when):
+        return None
+    return when
+
+
+def answer_age(options, nonce, now, mono=None):
+    """Seconds since the host `nonce` last answered a command (monotonic when
+    that is usable: see `stamp_age`), or None when none is on record."""
+    if answer_time(options, nonce) is None:
+        return None
+    return stamp_age(read_json(answered_path(options)), "time", "mono", now, mono)
 
 
 def wait_for_replacement(options, clock=None):
@@ -1064,7 +1418,8 @@ def wait_for_replacement(options, clock=None):
     a process, each of those gets what is left of it, and an expired deadline
     fails the command even when the record just turned ready. It makes no
     device read, and reads only the watch's own record, whose times are the
-    Mac's."""
+    Mac's. A watch whose record is not stamped for WATCH_STUCK_AGE (see
+    `watch_stuck`) is stuck and is not waited for."""
     clock = clock or CLOCK
     deadline = clock.monotonic() + WATCH_COMMAND_WAIT
     announced = False
@@ -1077,6 +1432,13 @@ def wait_for_replacement(options, clock=None):
             if clock.monotonic() >= deadline:
                 raise NoHost(f"the host was still being replaced after "
                              f"{WATCH_COMMAND_WAIT} s")
+            stuck = watch_stuck(record, clock.time(), clock.monotonic())
+            if stuck is not None:
+                # A watch that stopped turning is no watch: nothing is
+                # replacing a host while the command waits for it.
+                log(f"the watch has not turned its loop for {stuck:.0f} s: "
+                    "sending the command to the host without it")
+                return
             if (record.get("state") == WATCHING
                     and clock.time() - record.get("alive_at", 0) <= WATCH_ALIVE_FRESH):
                 return
@@ -1138,7 +1500,8 @@ def send(options, command, timeout, clock=None):
 
     A command already sent to a host that ends is not repeated for the
     replacement: it may have run, and the replacement clears its inbox, so
-    the sender is told the host is gone (status 3), as for any dead host."""
+    the sender is told the host is gone (status 3), as for any dead host.
+    Every reply is recorded as the host's last answer (see `record_answer`)."""
     clock = clock or CLOCK
     wait_for_replacement(options, clock)
     ident = f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}"
@@ -1163,6 +1526,7 @@ def send(options, command, timeout, clock=None):
         while clock.monotonic() < deadline:
             if pull(options, f"{CHANNEL}/outbox/{ident}.json", result, remaining()):
                 reply = json.loads(result.read_text())
+                record_answer(options, host, clock.time(), clock.monotonic())
                 if "file" in reply:
                     attachment = scratch / reply["file"]
                     if not pull(options, f"{CHANNEL}/outbox/{reply['file']}", attachment, 120):
@@ -1203,6 +1567,10 @@ def command_status(options):
             "served": state.get("served"),
             "busy": state.get("command"),
         })
+        # A fact, not a verdict: `serving` rests on the heartbeat.
+        answered = answer_age(options, state.get("nonce"), now, time.monotonic())
+        if answered is not None:
+            summary["last_answer_age_s"] = round(answered, 1)
     if record:
         summary["xcodebuild_log"] = record.get("log")
         summary["result_bundle"] = record.get("result_bundle")
@@ -1242,8 +1610,7 @@ def recording_problems(xctestrun):
     (UseDestinationArtifacts), is refused: this check cannot read its
     settings."""
     try:
-        with open(xctestrun, "rb") as handle:
-            plan = plistlib.load(handle)
+        plan = plistlib.loads(read_file(xctestrun))
     except (OSError, ValueError, expat.ExpatError) as error:
         return [f"{xctestrun} cannot be read: {error}"]
     if not isinstance(plan, dict):
@@ -1439,7 +1806,7 @@ class LaunchLock:
         self.fd = None
 
     def __enter__(self):
-        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        fd = open_regular(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         deadline = time.monotonic() + LAUNCH_LOCK_WAIT
         waiting = False
         while True:
@@ -1508,7 +1875,8 @@ def collection_options(options, label):
     return fresh
 
 
-def launch_host(options, cancelled=None, guard=None, record=None, locked=False):
+def launch_host(options, cancelled=None, guard=None, record=None, locked=False,
+                quiet=None):
     """Starts a supervisor, and with it xcodebuild and a new host, and records
     it in `host.json`. Raises LaunchRefused, before anything starts, when the
     host cannot be started.
@@ -1519,7 +1887,9 @@ def launch_host(options, cancelled=None, guard=None, record=None, locked=False):
     which can take minutes, and `record` is told the host's nonce and log
     before the host starts. A record that exists before the supervisor does is
     written whole, and a crash between the two leaves it findable by its
-    nonce."""
+    nonce. `quiet()` gives the context that tells a caller whose loop must
+    turn that the report preflight, which takes as long as it takes, is
+    bounded."""
     runs = sorted(derived_data(options).glob("Build/Products/KernariumAutomation_*.xctestrun"))
     if not runs:
         raise LaunchRefused(
@@ -1548,8 +1918,10 @@ def launch_host(options, cancelled=None, guard=None, record=None, locked=False):
             raise LaunchRefused("the launch was cancelled before the host started",
                                 cancelled=True)
         # Before anything starts: a kill during the session must leave a report.
-        if not check_report_slots(collection_options(options, f"{name}-launch"),
-                                  REPORT_PROCESSES):
+        with quiet() if quiet is not None else contextlib.nullcontext():
+            slots = check_report_slots(
+                collection_options(options, f"{name}-launch"), REPORT_PROCESSES)
+        if not slots:
             raise LaunchRefused("the device's report store has too few free slots "
                                 "or cannot be read")
         if cancelled is not None and cancelled():
@@ -1577,7 +1949,7 @@ def launch_host(options, cancelled=None, guard=None, record=None, locked=False):
                 except OSError:
                     pass
         write_json(directory / "host.json", host)
-        with open(log_path, "w") as output:
+        with open_logged(log_path, "w") as output:
             supervisor = subprocess.Popen(
                 [sys.executable, str(SCRIPT), "--device", options.device,
                  "--runner", options.runner, "--state-dir", options.state_dir,
@@ -1589,6 +1961,14 @@ def launch_host(options, cancelled=None, guard=None, record=None, locked=False):
                 start_new_session=True)
         write_json(directory / "host.json", dict(host, supervisor=supervisor.pid))
     return Launch(supervisor, log_path, nonce)
+
+
+def log_text(path):
+    """What a log holds so far, as text; none when it cannot be read."""
+    try:
+        return read_file(path).decode(errors="replace")
+    except OSError:
+        return ""
 
 
 def command_start(options):
@@ -1608,7 +1988,7 @@ def command_start(options):
     while time.monotonic() < deadline:
         if supervisor.poll() is not None:
             break
-        if not announced and RUNNER_UP_LINE in log_path.read_text(errors="replace"):
+        if not announced and RUNNER_UP_LINE in log_text(log_path):
             # XCTest gives up on enabling automation 60 s after this line.
             log("the runner is up: approve Enable UI Automation at the device within 60 s")
             announced = True
@@ -1755,9 +2135,7 @@ class LogScan:
         if not self.path:
             return
         try:
-            with open(self.path, "rb") as handle:
-                handle.seek(self.offset)
-                data = handle.read()
+            data = read_file(self.path, self.offset)
         except OSError:
             return
         complete = data.rfind(b"\n") + 1
@@ -2154,6 +2532,28 @@ class Cadence:
         self.waited = 0.0
 
 
+class LoopStamp:
+    """When the watch's loop last turned, on the watch's clock: what its
+    watchdog reads from another thread. A step that is bounded and long says
+    how long it may be quiet, and the loop is idle from the later of its last
+    turn and the end of that time."""
+
+    def __init__(self, clock):
+        self.clock = clock
+        self.at = clock.monotonic()
+        self.quiet_until = 0.0
+
+    def touch(self):
+        self.at = self.clock.monotonic()
+
+    def quiet_for(self, seconds):
+        self.quiet_until = self.clock.monotonic() + seconds if seconds else 0.0
+
+    def idle(self, now=None):
+        now = self.clock.monotonic() if now is None else now
+        return max(0.0, now - max(self.at, self.quiet_until))
+
+
 # What Watch.replace returns when the verdict it was given did not stand and
 # the watch looks again.
 AGAIN = "again"
@@ -2166,16 +2566,20 @@ class Watch:
 
     `stop` is set to end it; the watch then leaves a serving host as it is."""
 
-    def __init__(self, options, stop=None, clock=CLOCK):
+    def __init__(self, options, stop=None, clock=CLOCK, alive=None):
         self.options = options
         self.stop = stop or threading.Event()
         self.clock = clock
-        self.record = WatchRecord(options)
+        self.record = WatchRecord(options, clock)
         self.latch = ApprovalLatch(options)
         self.observer = None
         self.adopted = False
         self.pending = None
         self.cadence = Cadence(clock)
+        # The stamp the watchdog reads; `command_watch` starts the watchdog
+        # before the watch exists and hands the stamp over here.
+        self.alive = alive or LoopStamp(clock)
+        self.turn_written = None
         self.blind_said = False
         # The hosts the replacement in hand retired (see `replace`).
         self.retired = set()
@@ -2188,12 +2592,55 @@ class Watch:
 
     def progress(self):
         """The observer saw the heartbeat advance: commands may be sent."""
-        self.record.update(alive_at=self.clock.time())
+        wall = self.clock.time()
+        self.alive.touch()
+        self.turn_written = wall
+        self.record.update(alive_at=wall, turn_at=wall)
+
+    def turn(self):
+        """The watch is alive: its loop turned, or a wait inside a
+        replacement went on. It is told to the watchdog at once and to the
+        record at least every WATCH_TURN_EVERY, which is what a command and
+        `status` read of a watch that may have stopped."""
+        self.alive.touch()
+        wall = self.clock.time()
+        if (self.turn_written is None
+                or not 0 <= wall - self.turn_written < WATCH_TURN_EVERY):
+            self.turn_written = wall
+            self.record.update(turn_at=wall)
+
+    def waiting(self):
+        """What the launch lock calls while it waits for another launch: the
+        wait is alive, and the watch may have been told to end."""
+        self.turn()
+        return self.stop.is_set()
+
+    @contextlib.contextmanager
+    def quiet(self, seconds):
+        """Around a step that is bounded and long, such as the device's report
+        preflight: the loop may not turn for up to `seconds`, and a step that
+        takes longer is a stuck watch."""
+        wall = self.clock.time()
+        self.alive.touch()
+        self.alive.quiet_for(seconds)
+        self.turn_written = wall
+        self.record.update(turn_at=wall, quiet_until=wall + seconds)
+        try:
+            yield
+        finally:
+            wall = self.clock.time()
+            self.alive.quiet_for(0)
+            self.alive.touch()
+            self.turn_written = wall
+            self.record.update(turn_at=wall, quiet_until=0)
 
     def run(self):
+        self.turn_written = self.clock.time()
         self.record.update(state=STARTING, detail="", pid=os.getpid(),
                            started=self.clock.time(), restarts=0,
-                           restart_times=self.restart_times)
+                           restart_times=self.restart_times,
+                           turn_at=self.turn_written, quiet_until=0,
+                           reexecs=len(recent_reexecs(self.clock.time())))
         # A host another launch is still bringing up is that launch's to
         # finish: the owner may be approving it now.
         self.settle_last_launch()
@@ -2201,6 +2648,8 @@ class Watch:
         self.observer = HostObserver(self.options, None, None, clock=self.clock,
                                      on_progress=self.progress)
         while not self.stop.is_set():
+            self.turn()
+            self.settle_record()
             late = self.cadence.turn()
             if late:
                 self.say(late)
@@ -2223,6 +2672,14 @@ class Watch:
             elif code is not None:
                 return code
         return self.stopped()
+
+    def settle_record(self):
+        """At the top of a turn no replacement is running: a record that still
+        says `restarting` (one whose verdict did not stand, so that the watch
+        looked again) is a host the watch follows. Whatever else is wrong with
+        it, a command waits for a replacement only while one runs."""
+        if self.adopted and self.record.data.get("state") == RESTARTING:
+            self.record.update(state=WATCHING, detail="")
 
     def watch_blind(self):
         """Says so when the heartbeat cannot be read, and ends the watch, with
@@ -2260,6 +2717,7 @@ class Watch:
             + WATCH_RUNNER_WAIT
         announced = False
         while not self.stop.is_set():
+            self.turn()
             if recorded_supervisor(record) is None or self.clock.time() >= coming:
                 return
             state = host_state(options)
@@ -2309,8 +2767,11 @@ class Watch:
         self.latch.clear()
         self.adopted = True
         self.pending = None
+        self.alive.touch()
+        self.turn_written = now
         self.record.update(state=WATCHING, detail="adopted a serving host",
-                           host=nonce, pending=None, alive_at=now, **counted)
+                           host=nonce, pending=None, alive_at=now,
+                           turn_at=now, **counted)
 
     def note_pending(self, nonce, log_path, replacement):
         """Recorded before the host starts: a watch that ends in between
@@ -2413,8 +2874,9 @@ class Watch:
         # without being another start's host.
         retired = self.retired = {verdict.get("nonce"), verdict.get("record_nonce")}
         for number in range(1, WATCH_ATTEMPTS + 1):
+            self.turn()
             try:
-                with LaunchLock(options, self.stop.is_set):
+                with LaunchLock(options, self.waiting):
                     step = (self.transition(verdict) if number == 1
                             else self.restart(expected, retired))
             except LaunchRefused as refusal:
@@ -2444,10 +2906,14 @@ class Watch:
                     # One write: the pending record is what lets a watch that
                     # ends before it adopts the host count it, so it is
                     # cleared in the update that counts it, not before.
+                    served = self.clock.time()
+                    self.alive.touch()
+                    self.turn_written = served
                     self.record.update(
-                        state=WATCHING, detail="", host=step.nonce, pending=None,
-                        restarts=self.restarts, restart_times=self.restart_times,
-                        alive_at=self.clock.time())
+                        state=WATCHING, detail="", host=step.nonce,
+                        pending=None, restarts=self.restarts,
+                        restart_times=self.restart_times, alive_at=served,
+                        turn_at=served)
                     return None
                 self.record.update(pending=None)
                 if kind == "stopped":
@@ -2504,6 +2970,7 @@ class Watch:
         deadline = self.clock.monotonic() + WATCH_RECONNECT_WAIT
         announced = False
         while True:
+            self.turn()
             if self.stop.is_set():
                 return "stopped"
             left = deadline - self.clock.monotonic()
@@ -2579,7 +3046,8 @@ class Watch:
         try:
             return launch_host(
                 self.options, cancelled=self.stop.is_set, locked=True,
-                record=lambda nonce, path: self.note_pending(nonce, path, True))
+                record=lambda nonce, path: self.note_pending(nonce, path, True),
+                quiet=lambda: self.quiet(WATCH_PREFLIGHT_QUIET))
         except LaunchRefused as refusal:
             if refusal.cancelled:
                 return self.stopped()
@@ -2612,7 +3080,8 @@ class Watch:
                      "started no runner again, so the device was asked for "
                      "nothing: replacing the host")
         remainder = []
-        status = self.end_all(verdict, remainder)
+        with self.quiet(WATCH_END_QUIET):
+            status = self.end_all(verdict, remainder)
         # What the ended processes printed last counts.
         after = self.approval_risk(scans)
         if after and (not risk or after[0] != risk[0]):
@@ -2677,6 +3146,7 @@ class Watch:
         unreadable = False
         slept = SleepWatch(self.clock)
         while True:
+            self.turn()
             if self.stop.is_set():
                 return self.finish(launch, scan, "stopped")
             scan.read()
@@ -2737,8 +3207,10 @@ class Watch:
         if risk:
             self.latch.set(risk[0], risk[1], launch.log_path, risk[2])
         remainder = []
-        status = end_host(local_record(self.options), launch.process,
-                          remainder=remainder, directory=state_dir(self.options))
+        with self.quiet(WATCH_END_QUIET):
+            status = end_host(local_record(self.options), launch.process,
+                              remainder=remainder,
+                              directory=state_dir(self.options))
         after = self.approval_risk(scans)
         if after and (not risk or after[0] != risk[0]):
             self.latch.set(after[0], after[1], launch.log_path, after[2])
@@ -2884,6 +3356,10 @@ def launchd_job(options, label):
         "LimitLoadToSessionType": "Aqua",
         "ProcessType": "Interactive",
         "LegacyTimers": True,
+        # A watch that is told to end and cannot end by itself leaves within
+        # WATCH_STOP_BOUND (which `stop --force` also waits for): launchd
+        # must not kill it before that.
+        "ExitTimeOut": WATCH_END_WAIT,
         "StandardOutPath": log_path,
         "StandardErrorPath": log_path,
     }
@@ -2898,7 +3374,7 @@ def detach_watch(options):
     arguments = [word for word in options.argv if word != "--detach"]
     directory = state_dir(options)
     log_path = directory / f"watch-{time.strftime('%Y%m%d-%H%M%S')}.log"
-    with open(log_path, "ab") as output:
+    with open_logged(log_path, "ab") as output:
         child = subprocess.Popen(
             [sys.executable, str(SCRIPT), *arguments], stdin=subprocess.DEVNULL,
             stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
@@ -2951,6 +3427,283 @@ def release_awake(holder):
         pass
 
 
+def recent_reexecs(now):
+    """The times at which this watch, or the watches it was started again
+    from, started themselves again in the last WATCH_REEXEC_WINDOW (the
+    environment carries them across the new start)."""
+    times = []
+    for word in os.environ.get(REEXEC_VARIABLE, "").split(","):
+        try:
+            when = float(word)
+        except ValueError:
+            continue
+        if 0 <= now - when < WATCH_REEXEC_WINDOW:
+            times.append(when)
+    return times
+
+
+def dump_stacks():
+    """The stacks of all threads, to stderr: faulthandler's, which writes
+    without the interpreter's help (a thread blocked in a system call shows its
+    Python frames), or the interpreter's own where stderr has no descriptor."""
+    try:
+        faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+        return
+    except (AttributeError, ValueError, OSError):
+        pass
+    for ident, frame in sys._current_frames().items():
+        log(f"thread {ident}:\n" + "".join(traceback.format_stack(frame)).rstrip())
+
+
+class Watchdog(threading.Thread):
+    """A thread that looks at the watch's loop from outside it, so that it
+    works with the loop blocked in a system call, which no handler in the loop
+    can. Every `poll` s it asks the loop's stamp how long the loop has been
+    idle: `limit` s idle is `fire("stuck", idle)`; once the watch was told to
+    end, `grace` s from the first poll that saw the request is
+    `fire("stop", waited)`, whatever the loop does meanwhile. What `fire`
+    does is the watch's to say."""
+
+    def __init__(self, stamp, stop, fire, poll=None, limit=None, grace=None):
+        super().__init__(name="watch-watchdog", daemon=True)
+        self.stamp = stamp
+        self.stop = stop
+        self.fire = fire
+        self.poll = WATCH_DOG_POLL if poll is None else poll
+        self.limit = WATCH_LOOP_STUCK if limit is None else limit
+        self.grace = WATCH_STOP_GRACE if grace is None else grace
+        self.done = threading.Event()
+        self.stop_seen = None
+
+    def verdict(self):
+        """("stuck" or "stop", seconds) when the loop must be acted on, else
+        None. A watch told to end has the grace from the first poll that saw
+        the request, and from nothing else: neither a quiet period the loop
+        announced nor a turn it makes meanwhile extends it, because the end
+        has a bound that launchd keeps (see WATCH_STOP_BOUND)."""
+        clock = self.stamp.clock
+        if self.stop.is_set():
+            now = clock.monotonic()
+            if self.stop_seen is None:
+                self.stop_seen = now
+            waited = now - self.stop_seen
+            return ("stop", waited) if waited >= self.grace else None
+        idle = self.stamp.idle()
+        return ("stuck", idle) if idle >= self.limit else None
+
+    def run(self):
+        while not self.done.wait(self.poll):
+            verdict = self.verdict()
+            if verdict is not None:
+                self.fire(*verdict)
+                return
+
+    def close(self):
+        self.done.set()
+
+
+class Restarter:
+    """What the watchdog does with a loop that stopped turning: the stacks of
+    all threads and the files being opened go to the watch's log; the record
+    says what happened; then the watch starts itself again with the same
+    arguments (exec: the same process, the lock released as the descriptor
+    closes on exec, so the new one takes it and adopts the host that serves,
+    as any watch does, starting and stopping nothing), or, after
+    WATCH_MAX_REEXECS starts in WATCH_REEXEC_WINDOW, or when it was told to
+    end, ends instead. Nothing it does waits on the state directory, whose
+    files (the log among them) may be what the loop is stuck on: the report,
+    the record and what is released before the start each run in a helper
+    that is left behind when it does not return in
+    WATCH_DOG_WRITE_WAIT, and the log is not tried again after one that did
+    not. A request to end that arrives meanwhile ends the watch instead of
+    starting it again. A start that stalled before the watch exists (taking
+    the lock is the first file it opens) has no `watch` and no record: the
+    lock is what makes a record the watch's."""
+
+    def __init__(self, options, watch, before_exec=None, execute=None,
+                 leave=None, clock=CLOCK, stop=None):
+        self.options = options
+        self.watch = watch
+        self.before_exec = before_exec
+        self.execute = os.execve if execute is None else execute
+        self.leave = os._exit if leave is None else leave
+        self.clock = clock
+        self.stop = stop
+        self.silent = False
+
+    @staticmethod
+    def bounded(work, wait=None):
+        """Runs `work` in a helper that is left behind when it does not return
+        within `wait` (WATCH_DOG_WRITE_WAIT): what it touches may be what is
+        stuck. True when it returned."""
+        def guarded():
+            try:
+                work()
+            except Exception:  # best effort, in a watch that is stuck already
+                pass
+        helper = threading.Thread(target=guarded, daemon=True)
+        helper.start()
+        helper.join(WATCH_DOG_WRITE_WAIT if wait is None else wait)
+        return not helper.is_alive()
+
+    def stopping(self):
+        event = self.stop
+        if event is None and self.watch is not None:
+            event = self.watch.stop
+        return event is not None and event.is_set()
+
+    def end_instead(self, now, idle):
+        """Ends the watch, and says so, when it was told to end: it does not
+        start again."""
+        if not self.stopping():
+            return False
+        self.end(now, idle, "told to end while its loop did not turn, so it "
+                            "did not start again")
+        return True
+
+    def write(self, **fields):
+        if self.watch is not None:
+            self.bounded(lambda: self.watch.record.update(**fields))
+
+    def say(self, message):
+        if self.silent:
+            return
+        if not self.bounded(
+                lambda: log(f"watch {time.strftime('%H:%M:%S')}: {message}")):
+            self.silent = True
+
+    def report(self, idle, kind):
+        """The notice, the file being opened and the stacks, to the log, in
+        one bounded step."""
+        opened = opening_text()
+        where = ("the loop has not turned" if self.watch is not None
+                 else "the start of the watch has not finished")
+
+        def work():
+            log(f"watch {time.strftime('%H:%M:%S')}: {where} for {idle:.0f} s"
+                + (" and the watch was told to end" if kind == "stop" else "")
+                + "; the stacks of all threads follow")
+            if opened:
+                log(f"watch {time.strftime('%H:%M:%S')}: files being opened or "
+                    f"read: {opened}")
+            dump_stacks()
+            sys.stderr.flush()
+        if not self.bounded(work):
+            self.silent = True
+
+    def end(self, now, idle, detail):
+        self.say("ending now")
+        self.write(state=STOPPED, last_stuck={
+            "time": now, "idle_s": round(idle), "action": "ended"}, detail=detail)
+        self.leave(0)
+
+    def __call__(self, kind, idle):
+        now = self.clock.time()
+        self.report(idle, kind)
+        if kind == "stop":
+            self.end(now, idle, "ended on request, and its loop did not end it")
+            return
+        recent = recent_reexecs(now)
+        detail = (f"stuck: the loop did not turn for {idle:.0f} s; its stacks "
+                  "are in the watch's log")
+        if len(recent) >= WATCH_MAX_REEXECS:
+            self.say(f"{len(recent)} starts of the watch in the last "
+                     f"{WATCH_REEXEC_WINDOW // 60} minutes were not enough: ending")
+            self.write(state=WATCH_ERROR, reexecs=len(recent), last_stuck={
+                "time": now, "idle_s": round(idle), "action": "ended"},
+                detail=f"{detail}; {len(recent)} starts in the last "
+                       f"{WATCH_REEXEC_WINDOW // 60} minutes did not help, so it ends")
+            self.leave(EXIT_WATCH_STUCK)
+            return
+        self.say("starting the watch again; the host that serves is not touched")
+        self.write(state=WATCH_ERROR, reexecs=len(recent) + 1, last_stuck={
+            "time": now, "idle_s": round(idle), "action": "restarted"},
+            detail=f"{detail}; it starts again")
+        environment = dict(os.environ)
+        environment[REEXEC_VARIABLE] = ",".join(
+            f"{when:.3f}" for when in [*recent, now])
+        if self.before_exec is not None:
+            self.bounded(self.before_exec)
+        if self.end_instead(now, idle):
+            return
+        if not self.silent:  # a log that stalled is not flushed
+            self.bounded(lambda: (sys.stdout.flush(), sys.stderr.flush()), 2)
+            # A request that came during the flush ends the watch as well:
+            # a start again would swallow it.
+            if self.end_instead(now, idle):
+                return
+        try:
+            self.execute(sys.executable,
+                         [sys.executable, str(SCRIPT), *self.options.argv],
+                         environment)
+        except OSError as error:
+            self.say(f"cannot start the watch again ({error}): ending")
+            self.leave(EXIT_WATCH_STUCK)
+
+
+class Interrupts:
+    """What ends the watch: SIGTERM, SIGINT and SIGHUP set `stop`. A handler
+    that sets the Event itself can deadlock the watch: the main thread takes
+    the Event's lock inside `Event.wait`, a signal runs its handler on that
+    thread between two of the lock's own bytecodes, and `set` waits for the
+    lock its own thread holds. Here the Python handler does nothing; the
+    interpreter's own handler writes the signal's number to a pipe, whatever
+    the main thread is doing (also when it is blocked in a system call), and a
+    thread of its own reads the pipe and sets the Event. Install and close
+    from the main thread."""
+
+    SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+    def __init__(self, stop):
+        self.stop = stop
+        self.read = self.write = None
+        self.saved = {}
+        self.wakeup = -1
+        self.thread = None
+
+    def install(self):
+        self.read, self.write = os.pipe()
+        os.set_blocking(self.write, False)
+        self.thread = threading.Thread(target=self.pump, name="watch-signals",
+                                       daemon=True)
+        self.thread.start()
+        # The descriptor first: a signal that arrives once the handler is
+        # the empty one must find the descriptor to write to.
+        self.wakeup = signal.set_wakeup_fd(self.write, warn_on_full_buffer=False)
+        for number in self.SIGNALS:
+            self.saved[number] = signal.signal(number, lambda *_: None)
+
+    def pump(self):
+        numbers = {int(number) for number in self.SIGNALS}
+        while True:
+            try:
+                data = os.read(self.read, 64)
+            except OSError:
+                return
+            if not data:
+                return
+            if numbers.intersection(data):
+                self.stop.set()
+
+    def close(self):
+        for number, handler in self.saved.items():
+            signal.signal(number, handler)
+        signal.set_wakeup_fd(self.wakeup)
+        os.close(self.write)
+        self.thread.join(5)
+        os.close(self.read)
+
+
+def enable_stack_dump():
+    """SIGUSR1 dumps the stacks of all threads of this process to its log
+    (`kill -USR1`), without a debugger. False where stderr cannot take it."""
+    try:
+        faulthandler.register(signal.SIGUSR1, file=sys.stderr, all_threads=True)
+    except (AttributeError, ValueError, OSError, RuntimeError):
+        return False
+    return True
+
+
 def command_watch(options, stop=None):
     if options.print_launchd_job:
         job = launchd_job(options, options.print_launchd_job)
@@ -2962,20 +3715,33 @@ def command_watch(options, stop=None):
         return 0
     if options.detach:
         return detach_watch(options)
-    lock = WatchLock(options)
-    if not lock.acquire():
-        log("another watch already runs for this device and state directory")
-        return EXIT_WATCH_LOCKED
+    # The watchdog, the signals and the stack dump come first: the lock is
+    # the first file the watch opens in the state directory, and a start that
+    # stalls there (on a volume or a permission check that never answers) is
+    # as stuck as a loop that stalls later.
     stop = stop or threading.Event()
-    saved = {}
+    interrupts = None
+    dumping = False
     if threading.current_thread() is threading.main_thread():
-        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-            saved[number] = signal.signal(number, lambda *_: stop.set())
+        interrupts = Interrupts(stop)
+        interrupts.install()
+        dumping = enable_stack_dump()
+    alive = LoopStamp(CLOCK)
+    restarter = Restarter(options, None, stop=stop)
+    watchdog = Watchdog(alive, stop, restarter)
+    watchdog.start()
+    lock = None
     watch = None
     awake = None
     try:
+        lock = WatchLock(options)
+        if not lock.acquire():
+            log("another watch already runs for this device and state directory")
+            return EXIT_WATCH_LOCKED
         awake = keep_awake()
-        watch = Watch(options, stop)
+        restarter.before_exec = lambda: release_awake(awake)
+        watch = Watch(options, stop, alive=alive)
+        restarter.watch = watch
         return watch.run()
     except Exception as error:  # the watch must say why it ended
         log(traceback.format_exc().rstrip())
@@ -2984,10 +3750,14 @@ def command_watch(options, stop=None):
                                 detail=f"{type(error).__name__}: {error}")
         return EXIT_FAILED
     finally:
+        watchdog.close()
         release_awake(awake)
-        for number, handler in saved.items():
-            signal.signal(number, handler)
-        lock.release()
+        if dumping:
+            faulthandler.unregister(signal.SIGUSR1)
+        if interrupts is not None:
+            interrupts.close()
+        if lock is not None:
+            lock.release()
 
 
 def element_fields(options):
@@ -3127,8 +3897,7 @@ def parse(argv):
     parser.add_argument("--runner", default=RUNNER, help=argparse.SUPPRESS)
     parser.add_argument("--bundle", default=KERNARIUM,
                         help=f"application a command acts on (default: {KERNARIUM})")
-    parser.add_argument("--state-dir", default=os.environ.get(
-        "KERNARIUM_AUTOMATION_STATE_DIR", str(CHECKOUT / ".build/kernarium-automation")),
+    parser.add_argument("--state-dir", default=default_state_dir(),
         help="where `start` keeps the host's xcodebuild log, result bundle "
                              "and supervisor pid")
     parser.add_argument("--derived-data", default=str(CHECKOUT / ".build/kernarium-automation/derived"),

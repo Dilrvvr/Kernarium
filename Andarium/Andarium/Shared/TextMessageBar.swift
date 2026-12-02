@@ -8,16 +8,42 @@ import SwiftUI
 /// that waits for a code can be read while the code is typed.
 struct TextMessageBarOverlay: View {
     @Environment(AppModel.self) private var model
+    /// Where the iPad's keyboard is while it is undocked, and the window's space for the bar, all in the
+    /// window's coordinates.
+    @State private var keyboard = UndockedKeyboard()
+    @State private var barSize = CGSize.zero
+    /// Whether one of the bar's fields has the keyboard.
+    @State private var fieldFocused = false
 
     var body: some View {
-        ZStack {
-            if model.session.textMessage.isOpen {
-                TextMessageBar()
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+        // A docked keyboard is the safe area's: the bar sits on it, as the system lays it out. An undocked
+        // one (floating, split, detached) is not: the system's safe area leaves a band of the keyboard's height
+        // at the bottom whether or not the keyboard is there. While one is on screen the bar is placed from the
+        // keyboard's own frame alone (`TextBarKeyboard`): at the bottom of the window unless the keyboard
+        // covers it there, and then directly above the keyboard if the whole bar fits.
+        GeometryReader { proxy in
+            let space = proxy.frame(in: .global)
+            let lift = keyboardLift(in: space)
+            let shift = keyboard.frame == nil ? 0 : keyboard.bottom - lift - space.maxY
+            ZStack {
+                if model.session.textMessage.isOpen {
+                    TextMessageBar(fieldFocused: $fieldFocused)
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { barSize = $0 }
+                        // The space the system leaves can be shorter than the bar (a keyboard dragged high on a
+                        // short screen): a frame of exactly its size keeps the bar's bottom at its bottom.
+                        .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottom)
+                        .offset(y: shift)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
+            .animation(.snappy, value: model.session.textMessage.isOpen)
+            .animation(.snappy, value: lift)
+            .animation(.snappy, value: keyboard.frame == nil)
         }
-        .animation(.snappy, value: model.session.textMessage.isOpen)
+        .background {
+            // Only the bar's own fields, while it is open, are asked for the keyboard's frame (`UndockedKeyboardView`).
+            UndockedKeyboardReader(barFieldFocused: model.session.textMessage.isOpen && fieldFocused) { keyboard = $0 }
+        }
         // A line counts as told only while the application is active. The application's own state is
         // read, never SwiftUI's scenePhase: the root is hosted by UIKit (`AndariumHostingController`), where
         // scenePhase stays at .background, so no line would ever have counted as told.
@@ -28,6 +54,19 @@ struct TextMessageBarOverlay: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             model.textMessageSceneChanged(active: false)
         }
+    }
+}
+
+private extension TextMessageBarOverlay {
+    /// How far the bar rises from the bottom of the window's safe area. `space` is the overlay's frame in the
+    /// window's coordinates, and the bar is centred in it.
+    func keyboardLift(in space: CGRect) -> CGFloat {
+        guard let frame = keyboard.frame else { return 0 }
+        // The bar's own space: its width, from the window's top safe area to its bottom one.
+        let origin = CGPoint(x: space.midX - barSize.width / 2, y: keyboard.top)
+        return TextBarKeyboard.lift(
+            container: CGSize(width: barSize.width, height: keyboard.bottom - keyboard.top), bar: barSize.height,
+            keyboard: frame.offsetBy(dx: -origin.x, dy: -origin.y))
     }
 }
 
@@ -91,9 +130,12 @@ private struct TextMessageBarHeader: View {
                     .foregroundStyle(Color.barSecondary)
                     .accessibilityHidden(true)
                 // No content type: iOS would offer the person's own number.
-                TextField("", text: Binding(
+                // The title is no text: the accessibility label below names the field, and
+                // a literal "" would put an empty key into the String Catalog.
+                TextField(text: Binding(
                     get: { state.shownSender }, set: { model.setTextMessageSender($0) }),
-                    prompt: Text(SmsMessages.senderPlaceholder).foregroundStyle(Color.barSecondary))
+                    prompt: Text(SmsMessages.senderPlaceholder).foregroundStyle(Color.barSecondary)
+                ) { Text(verbatim: "") }
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .submitLabel(.next)
@@ -118,9 +160,15 @@ private struct TextMessageBarHeader: View {
 /// (`TextMessageState`), so the bar holds nothing of its own but the focus.
 struct TextMessageBar: View {
     @Environment(AppModel.self) private var model
+    /// Whether a field of the bar has the keyboard, for what is placed around the keyboard.
+    @Binding var fieldFocused: Bool
     @FocusState private var focus: TextMessageField?
     @AccessibilityFocusState private var titleFocused: Bool
     @AccessibilityFocusState private var statusFocused: Bool
+
+    init(fieldFocused: Binding<Bool> = .constant(false)) {
+        _fieldFocused = fieldFocused
+    }
 
     var body: some View {
         let state = model.session.textMessage
@@ -134,10 +182,11 @@ struct TextMessageBar: View {
             HStack(alignment: .bottom, spacing: 8) {
                 // The one-time code type lets iOS offer a code that has just
                 // come to the person's phone.
-                TextField("", text: Binding(
+                TextField(text: Binding(
                     get: { state.shownText }, set: { model.setTextMessageText($0) }),
                     prompt: Text(SmsMessages.name).foregroundStyle(Color.barSecondary),
-                    axis: .vertical)
+                    axis: .vertical
+                ) { Text(verbatim: "") }
                     .lineLimit(1...4)
                     .textContentType(.oneTimeCode)
                     .focused($focus, equals: .text)
@@ -186,6 +235,8 @@ struct TextMessageBar: View {
         .onChange(of: sending) { was, now in
             if was && !now { focus = .text }
         }
+        .onChange(of: focus != nil) { _, now in fieldFocused = now }
+        .onDisappear { fieldFocused = false }
         // Android is paused for lack of space: the keyboard goes, so that the
         // pause card does not cover the bar's title and Close.
         .onChange(of: model.textMessageAvailability) { _, now in

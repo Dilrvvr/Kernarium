@@ -2,6 +2,7 @@
 import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
+import GuestHostCore
 import Testing
 @testable import Andarium
 
@@ -38,6 +39,9 @@ final class StubDriver: RuntimeDriver {
     /// What the data disk holds now; a test sets it as a run would.
     var diskUsedBytes: UInt64 = 0
     func measuredUsedBytes() -> UInt64 { diskUsedBytes }
+    /// The values that tell this installation apart, as a run's driver knows them.
+    var identifiers = GuestIdentifiers.none
+    func guestIdentifiers() -> GuestIdentifiers { identifiers }
     /// How many times the model asked to stop the start under way.
     private(set) var guestStops = 0
     func stopGuest() { guestStops += 1 }
@@ -102,6 +106,9 @@ final class StubDriver: RuntimeDriver {
     /// What Settings' "When hot" told the driver, in order.
     private(set) var heatLimits: [Bool] = []
     func setHeatLimit(_ on: Bool) { heatLimits.append(on) }
+    /// How often the choice in force changed while a guest could be running.
+    private(set) var backgroundModeChanges = 0
+    func backgroundModeChanged() { backgroundModeChanges += 1 }
     /// What the Haptics switch told the driver.
     var haptics = true
     func setHaptics(_ on: Bool) { haptics = on }
@@ -130,7 +137,20 @@ final class StubDriver: RuntimeDriver {
         return memories[min(memoryAsked, memories.count - 1)]
     }
     var debuggerAttached = false
-    func jitDebuggerAttached() -> Bool { debuggerAttached }
+    /// How many times the attachment was read: where the JIT is not offered the
+    /// process is never probed.
+    private(set) var attachmentReads = 0
+    func jitDebuggerAttached() -> Bool {
+        attachmentReads += 1
+        return debuggerAttached
+    }
+    /// Answers that come first, in turn, before `jitAnswer`; a hook runs as the
+    /// preparation is asked, for a test that has a debugger come or go meanwhile.
+    var jitAnswersFirst: [JitAnswer] = []
+    var onPrepareJit: (() -> Void)?
+    /// Runs once as the answer is ready, after the debugger that served the
+    /// request left: for another to attach before the application reads it.
+    var afterPrepareJit: (() -> Void)?
     /// What the JIT preparation answers and what it was asked, in order. A
     /// debugger that serves the request has left once the answer is ready or
     /// disabled. A test can hold the preparation to have a start catch it.
@@ -138,12 +158,25 @@ final class StubDriver: RuntimeDriver {
     private(set) var jitAsked: [(wanted: Bool, shape: JitShape)] = []
     var holdsJit = false
     private var heldJit: CheckedContinuation<Void, Never>?
+    /// What a ready answer prepared the memory for, and whether that holds a
+    /// guest (the runtime's rule: by default the same shape).
+    private(set) var jitPrepared: JitShape?
+    var jitHolds: (JitShape, JitShape) -> Bool = { $0 == $1 }
     func prepareJit(wanted: Bool, shape: JitShape) async -> JitAnswer {
         jitAsked.append((wanted, shape))
         if holdsJit { await withCheckedContinuation { heldJit = $0 } }
-        let answer = wanted ? jitAnswer : .disabled
+        onPrepareJit?()
+        let answer = wanted ? (jitAnswersFirst.isEmpty ? jitAnswer : jitAnswersFirst.removeFirst()) : .disabled
         if answer == .ready || answer == .disabled { debuggerAttached = false }
+        if wanted, answer == .ready { jitPrepared = shape }
+        if let after = afterPrepareJit {
+            afterPrepareJit = nil
+            after()
+        }
         return answer
+    }
+    func jitMemoryFits(_ shape: JitShape) -> Bool {
+        jitPrepared.map { jitHolds($0, shape) } ?? false
     }
     func releaseJit() {
         heldJit?.resume()
@@ -188,6 +221,9 @@ final class StubDriver: RuntimeDriver {
     func createBugReport(update: @escaping @Sendable (BusyUpdate) -> Void) async throws -> URL {
         try await bugReport(update)
     }
+    /// The words about Bluetooth the driver gives the bug report; none for a driver with no session.
+    var bluetoothReport: BugReportArchive.Entry?
+    func bluetoothReportEntry() -> BugReportArchive.Entry? { bluetoothReport }
     var install: (@Sendable (@Sendable (BusyUpdate) -> Void) async throws -> Void) = { _ in }
     private(set) var installed = 0
     /// Whether each attempt carried the flag, in order.
@@ -399,6 +435,31 @@ final class StubDriver: RuntimeDriver {
         connectedComputers = 0
     }
     func localNetworkAddress() -> String? { address }
+    /// Runs after the model has read whether the listener is open: the last
+    /// thing it looks at before it asks for another.
+    var afterListeningIsRead: (() -> Void)?
+    var adbListening: Bool {
+        let value = listening
+        afterListeningIsRead?()
+        return value
+    }
+    /// The run, which the runtime's thread ends (`endRun`) before the model
+    /// is told, and the guest, which is not awake while it is resumed.
+    let run = RunStop()
+    var guestAwake = true
+    func endRun() { run.end() }
+    /// As the runtime opens it: for a live run with an awake guest, inside the
+    /// run's lock, which the end waits for.
+    func reopenAdbOverNetwork() throws -> Bool {
+        guard guestAwake else { return false }
+        return try run.whileLive {
+            try startAdbOverNetwork()
+            return true
+        } ?? false
+    }
+    /// The listener ends on its own, as iOS can end a listening socket while
+    /// the application is suspended.
+    func endListenerByItself() { listening = false }
 }
 
 /// The update, interrupted-update (Start retries, Restore, Erase) and

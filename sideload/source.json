@@ -16,6 +16,15 @@
       "iconURL": "https://raw.githubusercontent.com/imxieyi/Kernarium/main/sideload/andarium.png",
       "versions": [
         {
+          "version": "1.2",
+          "buildVersion": "19",
+          "date": "2026-12-01",
+          "localizedDescription": "New: Android fills the whole screen by default, with a Screen area choice on Home. Music and podcasts keep playing after you leave Andarium, and Picture in Picture keeps Android in a small window. JIT turns on by itself when StikDebug attaches, with a Turn on JIT control on Home. Send feedback by email from the Info menu. Side keys that fade when idle, safe mode and a Magisk app reinstall with root on, ADB over network from a terminal app on the device, and a warning when the installation lacks the Increased Memory Limit capability.\n\nFixed: Android failing to start on some devices with iOS 26, some 32-bit apps closing as soon as they open, Android losing the location while the device stays still. Android also starts faster.",
+          "downloadURL": "https://github.com/imxieyi/Kernarium/releases/download/andarium-1.2/Andarium-1.2-19.ipa",
+          "size": 1269242800,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "1.1",
           "buildVersion": "16",
           "date": "2026-11-23",
@@ -33,6 +42,9 @@
     "apps": {
       "com.imxieyi.andarium": {
         "versions": {
+          "19": {
+            "notesURL": "https://github.com/imxieyi/Kernarium/releases/tag/andarium-1.2"
+          },
           "16": {
             "notesURL": "https://github.com/imxieyi/Kernarium/releases/tag/andarium-1.1"
           }

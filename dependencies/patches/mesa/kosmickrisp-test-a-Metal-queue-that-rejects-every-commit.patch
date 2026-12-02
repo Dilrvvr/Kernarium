@@ -26,7 +26,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/test_queue_denied.m
 
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 388628cb754022a955d779cda7b11fcbd25311a5..4e1365f48c3881ef42f66fa9d07d1a0f9677f07f 100644
+index 7d71dd22b383a7e1d89c9bd7c5d15293300f355d..2341fc1cdd7605265ddb609c9db634a463420eba 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -495,6 +495,25 @@ if with_tests

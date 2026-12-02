@@ -535,9 +535,22 @@ bool set_translation_cache_budget(std::size_t total_bytes,
 		total_bytes, executors, per_executor_bytes);
 }
 
-bool select_aot(AotSelection selection, const AotRelease *release) noexcept
+bool aot_in_build() noexcept
 {
-	return ::uml::cpu::select_aot(selection, release);
+	return ::uml::cpu::aot_in_build();
+}
+
+bool translation_cache_funds_aot(std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	return ::uml::cpu::translation_cache_funds_aot(
+		total_bytes, executors, per_executor_bytes);
+}
+
+bool select_aot(AotSelection selection, const AotRelease *release,
+	std::string_view forced_off) noexcept
+{
+	return ::uml::cpu::select_aot(selection, release, forced_off);
 }
 
 void end_aot_session() noexcept
@@ -588,6 +601,19 @@ JitMemoryStatus prepare_jit_memory(std::size_t guest_memory_bytes,
 	return ::uml::cpu::prepare_jit_memory(
 		jit_cache_budget_for(guest_memory_bytes, executors), executors,
 		per_executor_bytes);
+}
+
+bool jit_memory_prepared_for(std::size_t guest_memory_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	/* A question that changes nothing: the limit is read without the
+	 * diagnostic a malformed variable prints once. */
+	const auto budget = guest_memory::gadget_cache_budget(guest_memory_bytes,
+		static_cast<std::size_t>(
+			::uml::platform::quiet_process_memory_limit_bytes()),
+		executors);
+	return ::uml::cpu::jit_memory_prepared_for(
+		budget, executors, per_executor_bytes);
 }
 
 bool jit_debugger_attached() noexcept

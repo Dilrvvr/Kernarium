@@ -35,8 +35,7 @@ struct ThermalNoticeBanner: View {
             Button(action: ask) {
                 HStack(spacing: 6) {
                     Text(ThermalNotice.text)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
+                        .noticeTitleText()
                         .fixedSize(horizontal: oneLine, vertical: true)
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.bold))
@@ -49,13 +48,13 @@ struct ThermalNoticeBanner: View {
             .accessibilityLabel(Text(verbatim: ThermalNotice.text))
             .accessibilityHint("Asks to turn off the frame rate limit")
             .accessibilityIdentifier("thermal-notice-ask")
-            Button(ThermalNotice.dismissLabel, action: dismiss)
+            Button(action: dismiss) { Text(ThermalNotice.dismissLabel).noticeButtonWords() }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .accessibilityIdentifier("thermal-notice-dismiss")
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 14)
-        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+        .noticeBacking()
     }
 }

@@ -1622,8 +1622,14 @@ def metadata(corpus: Corpus, pack: bytes) -> dict[str, bytes]:
            if "tbi_memory" in corpus.meta else {}),
         **({"control_target": corpus.meta["control_target"]}
            if "control_target" in corpus.meta else {}),
+        **({"indirect_polymorphic": corpus.meta["indirect_polymorphic"]}
+           if "indirect_polymorphic" in corpus.meta else {}),
         **({"exclusive_mismatch": corpus.meta["exclusive_mismatch"]}
            if "exclusive_mismatch" in corpus.meta else {}),
+        **({"exclusive_lifetime": corpus.meta["exclusive_lifetime"]}
+           if "exclusive_lifetime" in corpus.meta else {}),
+        **({"ordered_inline": corpus.meta["ordered_inline"]}
+           if "ordered_inline" in corpus.meta else {}),
         **({"retired_16k": corpus.meta["retired_16k"]}
            if "retired_16k" in corpus.meta else {}),
         **({"invalid_encoding": corpus.meta["invalid_encoding"]}
@@ -1826,6 +1832,13 @@ def check(options: argparse.Namespace) -> int:
             (REPOSITORY / target["script"]).read_bytes()) != target["sha256"]:
         stale.append(target["script"] + " (not the indirect-branch target "
                      "records' script)")
+    # And the polymorphic indirect-branch records.
+    polymorphic = corpus.meta.get("indirect_polymorphic")
+    if polymorphic is not None and sha256(
+            (REPOSITORY / polymorphic["script"]).read_bytes()) != \
+            polymorphic["sha256"]:
+        stale.append(polymorphic["script"] + " (not the polymorphic "
+                     "indirect-branch records' script)")
     # And the compare-retry exclusive records.
     mismatch = corpus.meta.get("exclusive_mismatch")
     if mismatch is not None and sha256(
@@ -1833,6 +1846,20 @@ def check(options: argparse.Namespace) -> int:
             mismatch["sha256"]:
         stale.append(mismatch["script"] + " (not the compare-retry "
                      "exclusive records' script)")
+    # And the long-reservation exclusive records.
+    lifetime = corpus.meta.get("exclusive_lifetime")
+    if lifetime is not None and sha256(
+            (REPOSITORY / lifetime["script"]).read_bytes()) != \
+            lifetime["sha256"]:
+        stale.append(lifetime["script"] + " (not the long-reservation "
+                     "exclusive records' script)")
+    # And the mid-block ordered-access records.
+    ordered = corpus.meta.get("ordered_inline")
+    if ordered is not None and sha256(
+            (REPOSITORY / ordered["script"]).read_bytes()) != \
+            ordered["sha256"]:
+        stale.append(ordered["script"] + " (not the mid-block ordered-access "
+                     "records' script)")
     if stale:
         fail("stale corpus files: " + ", ".join(stale))
     # Every inventory entry has a case, or an illegal-instruction case.

@@ -21,6 +21,7 @@ __import__("sys").dont_write_bytecode = True
 import contextlib
 import fcntl
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -4010,6 +4011,1236 @@ class RecordTests(WatchTestCase):
         self.assertIn("that did not serve, and its log does not say why", detail)
 
 
+class StuckWatchTests(unittest.TestCase):
+    """What a command and `status` make of a watch whose loop stopped turning:
+    the watch stamps `turn_at` in its record, and a running watch whose stamp
+    is old is no watch."""
+
+    def setUp(self) -> None:
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.clock = ManualClock()
+        self.messages: list[str] = []
+        patcher = mock.patch.object(automation, "log", self.messages.append)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def options(self, *command: str):
+        return automation.parse(["--device", "00000000-0000000000000000",
+                                 "--state-dir", self.scratch.name, *command])
+
+    def record(self, **fields) -> None:
+        directory = Path(self.scratch.name) / "00000000-0000000000000000"
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "watch.json").write_text(json.dumps(fields))
+
+    def wait_for_replacement(self) -> float:
+        """How long a command waits for the watch, on the manual clock."""
+        began = self.clock.monotonic()
+        with mock.patch.object(automation, "watcher_pid", lambda options: 1):
+            automation.wait_for_replacement(self.options("ping"), self.clock)
+        return self.clock.monotonic() - began
+
+    def told(self) -> list[str]:
+        return [message for message in self.messages
+                if "has not turned its loop" in message]
+
+    def test_a_command_does_not_wait_for_a_watch_whose_stamp_is_too_old(self) -> None:
+        # Rule: a `watching` record not stamped for WATCH_STUCK_AGE is no watch:
+        # the command goes to the host at once, with one line saying so. (It
+        # waited WATCH_COMMAND_WAIT and failed, while the host answered, when the
+        # watch froze in a system call.)
+        now = self.clock.time()
+        self.record(state=automation.WATCHING, alive_at=now - 300,
+                    turn_at=now - automation.WATCH_STUCK_AGE - 5)
+        self.assertEqual(self.wait_for_replacement(), 0)
+        self.assertEqual(len(self.told()), 1, self.messages)
+        self.assertIn("without it", self.told()[0])
+
+    def test_a_watch_that_stamps_in_time_is_still_waited_for(self) -> None:
+        # Rule: the short wait for a watch that is really replacing a host
+        # stays: a fresh stamp with no fresh heartbeat waits for the heartbeat.
+        def stamp(clock) -> None:
+            self.record(state=automation.RESTARTING, alive_at=0,
+                        turn_at=clock.time())
+        stamp(self.clock)
+        self.clock.hooks.append(stamp)
+        with self.assertRaises(automation.NoHost) as raised:
+            self.wait_for_replacement()
+        self.assertIn("still being replaced", str(raised.exception))
+        self.assertEqual(self.told(), [])
+
+    def test_a_watch_of_an_older_script_has_no_stamp_and_is_not_judged(self) -> None:
+        # Rule: a record without `turn_at` is what a running watch of the
+        # previous script writes; it keeps the wait it always had.
+        self.record(state=automation.WATCHING, alive_at=0)
+        with self.assertRaises(automation.NoHost):
+            self.wait_for_replacement()
+        self.assertEqual(self.told(), [])
+
+    def test_a_step_that_said_it_would_be_quiet_is_not_stuck_until_it_overruns(self) -> None:
+        # Rule: a bounded long step (the device's report preflight) states how
+        # long the loop may not turn in `quiet_until`; the age counts from the
+        # later of the stamp and that time.
+        now = self.clock.time()
+        self.record(state=automation.RESTARTING, alive_at=0, turn_at=now - 600,
+                    quiet_until=now + 1000)
+        with self.assertRaises(automation.NoHost):
+            self.wait_for_replacement()
+        self.assertEqual(self.told(), [])
+        self.record(state=automation.RESTARTING, alive_at=0, turn_at=now - 600,
+                    quiet_until=now - 500)
+        self.assertEqual(self.wait_for_replacement(), 0)
+        self.assertEqual(len(self.told()), 1)
+
+    def test_a_stuck_replacement_is_not_waited_for_either(self) -> None:
+        # Rule: a watch that began a replacement and stopped turning is as much
+        # no watch as one that was watching.
+        now = self.clock.time()
+        self.record(state=automation.RESTARTING, alive_at=0,
+                    turn_at=now - automation.WATCH_STUCK_AGE - 1)
+        self.assertEqual(self.wait_for_replacement(), 0)
+        self.assertEqual(len(self.told()), 1)
+
+    def test_status_says_stuck_with_the_age_and_a_plain_sentence(self) -> None:
+        # Rule: `status` reports `stuck` for a running watch whose stamp is old
+        # (the lock proves it runs), and names how long its loop did not turn.
+        options = self.options("watch")
+        lock = automation.WatchLock(options)
+        self.assertTrue(lock.acquire())
+        self.addCleanup(lock.release)
+        now = time.time()
+        self.record(state=automation.WATCHING, alive_at=now - 500,
+                    turn_at=now - 500)
+        summary = automation.watch_summary(options)
+        self.assertTrue(summary["running"])
+        self.assertIn("has not turned for 5", summary["stuck"])
+        self.assertIn("without it", summary["stuck"])
+        self.assertGreater(summary["turn_age_s"], 499)
+        # A watch that turned lately says nothing of it.
+        self.record(state=automation.WATCHING, alive_at=now, turn_at=now - 20)
+        summary = automation.watch_summary(options)
+        self.assertNotIn("stuck", summary)
+        self.assertLess(summary["turn_age_s"], 25)
+
+    def test_a_stuck_stamp_of_a_watch_that_ended_is_not_reported(self) -> None:
+        # Rule: only a running watch can be stuck; the lock says whether one runs.
+        now = time.time()
+        self.record(state=automation.STOPPED, alive_at=now - 500,
+                    turn_at=now - 500)
+        summary = automation.watch_summary(self.options("watch"))
+        self.assertFalse(summary["running"])
+        self.assertNotIn("stuck", summary)
+
+    def test_the_watch_stamps_its_record_at_least_every_thirty_seconds(self) -> None:
+        # Rule: `turn_at` is never older than 30 s while the loop turns, and is
+        # not written on every turn.
+        options = self.options("watch")
+        watch = automation.Watch(options, threading.Event(), self.clock)
+        watch.record.update(state=automation.WATCHING)
+        writes = set()
+        for _ in range(300):
+            self.clock.advance(1)
+            watch.turn()
+            stamp = automation.read_watch_record(options)["turn_at"]
+            self.assertLessEqual(self.clock.time() - stamp, 30)
+            writes.add(stamp)
+        self.assertLess(len(writes), 60)
+        self.assertGreater(len(writes), 10)
+
+    def test_a_quiet_step_is_told_to_the_record_and_to_the_watchdog(self) -> None:
+        options = self.options("watch")
+        watch = automation.Watch(options, threading.Event(), self.clock)
+        with watch.quiet(900):
+            record = automation.read_watch_record(options)
+            self.assertAlmostEqual(record["quiet_until"],
+                                   self.clock.time() + 900, delta=1)
+            self.clock.advance(800)
+            self.assertEqual(watch.alive.idle(), 0)
+            self.clock.advance(200)
+            self.assertAlmostEqual(watch.alive.idle(), 100, delta=1)
+        self.assertEqual(automation.read_watch_record(options)["quiet_until"], 0)
+        self.assertEqual(watch.alive.idle(), 0)
+
+    def test_the_report_preflight_of_a_launch_is_a_quiet_step(self) -> None:
+        # Rule: the preflight can take as long as the device's reports need
+        # (minutes); the launch says so, so that the loop that is inside it is
+        # not a stuck one.
+        events: list[str] = []
+
+        @contextlib.contextmanager
+        def quiet():
+            events.append("enter")
+            yield
+            events.append("exit")
+        device = FakeDevice()
+        self.addCleanup(device.cleanup)
+        options = automation.parse([
+            "--device", device.udid, "--state-dir", str(device.state_dir),
+            "--derived-data", str(device.derived), "start"])
+        with mock.patch.object(
+                automation, "check_report_slots",
+                lambda *args: events.append("preflight") or False):
+            with self.assertRaises(automation.LaunchRefused):
+                automation.launch_host(options, quiet=quiet)
+        self.assertEqual(events, ["enter", "preflight", "exit"])
+
+
+class WatchdogTests(unittest.TestCase):
+    """The watch's own watchdog: a thread that sees the loop from outside."""
+
+    def setUp(self) -> None:
+        self.clock = ManualClock()
+        self.stamp = automation.LoopStamp(self.clock)
+        self.stop = threading.Event()
+        self.fired: list = []
+        self.dog = automation.Watchdog(
+            self.stamp, self.stop, lambda *what: self.fired.append(what),
+            poll=0.05, limit=600, grace=60)
+
+    def test_a_loop_idle_for_the_limit_is_stuck(self) -> None:
+        self.clock.advance(599)
+        self.assertIsNone(self.dog.verdict())
+        self.clock.advance(2)
+        self.assertEqual(self.dog.verdict()[0], "stuck")
+        self.stamp.touch()
+        self.assertIsNone(self.dog.verdict())
+
+    def test_a_quiet_step_is_given_its_time_and_no_more(self) -> None:
+        self.stamp.quiet_for(1000)
+        self.clock.advance(1500)
+        self.assertIsNone(self.dog.verdict())
+        self.clock.advance(150)
+        self.assertEqual(self.dog.verdict()[0], "stuck")
+
+    def test_a_watch_told_to_end_is_given_the_grace_not_the_limit(self) -> None:
+        self.stop.set()
+        self.assertIsNone(self.dog.verdict())  # the poll that sees the request
+        self.clock.advance(59)
+        self.assertIsNone(self.dog.verdict())
+        self.clock.advance(2)
+        self.assertEqual(self.dog.verdict()[0], "stop")
+
+    def test_the_thread_acts_once_on_a_loop_that_stopped_and_not_on_one_that_turns(self) -> None:
+        clock = automation.Clock()
+        stamp = automation.LoopStamp(clock)
+        dog = automation.Watchdog(stamp, self.stop, lambda *what: self.fired.append(what),
+                                  poll=0.02, limit=0.4, grace=0.2)
+        dog.start()
+        self.addCleanup(dog.close)
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            stamp.touch()
+            time.sleep(0.02)
+        self.assertEqual(self.fired, [])
+        deadline = time.monotonic() + 5
+        while not self.fired and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(len(self.fired), 1)
+        self.assertEqual(self.fired[0][0], "stuck")
+        self.assertGreaterEqual(self.fired[0][1], 0.4)
+        dog.join(2)
+        self.assertFalse(dog.is_alive())
+
+
+class RestarterTests(unittest.TestCase):
+    """What the watchdog does once it fired: stacks, record, start again."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.options = automation.parse(
+            ["--device", "synthetic", "--state-dir", self.tmp.name, "watch",
+             "--hours", "3"])
+        self.messages: list[str] = []
+        self.calls: list = []
+        environment = mock.patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop(automation.REEXEC_VARIABLE, None)
+        for name, value in (
+                ("log", self.messages.append),
+                ("dump_stacks", lambda: self.messages.append("STACKS"))):
+            patcher = mock.patch.object(automation, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.watch = automation.Watch(self.options, threading.Event())
+        self.restarter = automation.Restarter(
+            self.options, self.watch, before_exec=lambda: self.calls.append(("before",)),
+            execute=lambda *what: self.calls.append(("exec", *what)),
+            leave=lambda code: self.calls.append(("leave", code)))
+
+    def record(self) -> dict:
+        return automation.read_watch_record(self.options)
+
+    def test_a_stuck_loop_dumps_stacks_records_the_state_and_starts_again(self) -> None:
+        self.restarter("stuck", 612)
+        self.assertEqual([call[0] for call in self.calls], ["before", "exec"])
+        _, program, arguments, environment = self.calls[1]
+        self.assertEqual(program, sys.executable)
+        self.assertEqual(arguments, [sys.executable, str(SCRIPT), *self.options.argv])
+        self.assertIn("synthetic", arguments)
+        self.assertEqual(len(environment[automation.REEXEC_VARIABLE].split(",")), 1)
+        self.assertIn("STACKS", self.messages)
+        self.assertTrue(any("612 s" in message and "stacks of all threads" in message
+                            for message in self.messages), self.messages)
+        record = self.record()
+        self.assertEqual(record["state"], automation.WATCH_ERROR)
+        self.assertTrue(record["detail"].startswith("stuck:"), record)
+        self.assertEqual(record["last_stuck"]["action"], "restarted")
+        self.assertEqual(record["reexecs"], 1)
+
+    def test_three_starts_in_an_hour_are_allowed_and_the_next_ends_the_watch(self) -> None:
+        now = time.time()
+        os.environ[automation.REEXEC_VARIABLE] = ",".join(
+            str(now - age) for age in (50, 40))
+        self.restarter("stuck", 700)
+        self.assertEqual(self.calls[-1][0], "exec")
+        times = self.calls[-1][3][automation.REEXEC_VARIABLE].split(",")
+        self.assertEqual(len(times), 3)
+        self.calls.clear()
+        os.environ[automation.REEXEC_VARIABLE] = ",".join(
+            str(now - age) for age in (50, 40, 30))
+        self.restarter("stuck", 700)
+        self.assertEqual(self.calls, [("leave", automation.EXIT_WATCH_STUCK)])
+        record = self.record()
+        self.assertEqual(record["state"], automation.WATCH_ERROR)
+        self.assertIn("did not help", record["detail"])
+        self.assertEqual(record["last_stuck"]["action"], "ended")
+
+    def test_starts_older_than_the_window_do_not_count(self) -> None:
+        now = time.time()
+        os.environ[automation.REEXEC_VARIABLE] = ",".join(
+            str(now - automation.WATCH_REEXEC_WINDOW - age) for age in (10, 20, 30, 40))
+        self.restarter("stuck", 700)
+        self.assertEqual(self.calls[-1][0], "exec")
+        self.assertEqual(
+            len(self.calls[-1][3][automation.REEXEC_VARIABLE].split(",")), 1)
+
+    def test_a_watch_told_to_end_ends_and_is_not_started_again(self) -> None:
+        self.restarter("stop", 75)
+        self.assertEqual(self.calls, [("leave", 0)])
+        record = self.record()
+        self.assertEqual(record["state"], automation.STOPPED)
+        self.assertEqual(record["last_stuck"]["action"], "ended")
+
+    def test_a_request_to_end_that_comes_before_the_start_ends_the_watch_instead(self) -> None:
+        # Rule: a SIGTERM that arrives while the watchdog prepares the start
+        # (what the watch releases) is not swallowed by the new image: the
+        # watch ends.
+        stop = threading.Event()
+        restarter = automation.Restarter(
+            self.options, self.watch, before_exec=stop.set,
+            execute=lambda *what: self.calls.append(("exec", *what)),
+            leave=lambda code: self.calls.append(("leave", code)), stop=stop)
+        restarter("stuck", 700)
+        self.assertEqual(self.calls, [("leave", 0)])
+        self.assertEqual(self.record()["state"], automation.STOPPED)
+        self.assertEqual(self.record()["last_stuck"]["action"], "ended")
+
+    def test_a_start_that_cannot_be_made_ends_the_watch(self) -> None:
+        def refuse(*what):
+            raise OSError("no such interpreter")
+        restarter = automation.Restarter(
+            self.options, self.watch, execute=refuse,
+            leave=lambda code: self.calls.append(("leave", code)))
+        restarter("stuck", 700)
+        self.assertEqual(self.calls, [("leave", automation.EXIT_WATCH_STUCK)])
+
+    def test_the_dump_names_the_file_being_opened(self) -> None:
+        # What a stack cannot say: the path the blocked thread was opening.
+        entered, release = threading.Event(), threading.Event()
+
+        def hold() -> None:
+            with automation.opening("/state/host.json"):
+                entered.set()
+                release.wait(10)
+        thread = threading.Thread(target=hold, daemon=True)
+        thread.start()
+        self.assertTrue(entered.wait(5))
+        try:
+            self.restarter("stuck", 700)
+        finally:
+            release.set()
+            thread.join(5)
+        self.assertTrue(any("files being opened or read" in message
+                            and "/state/host.json" in message
+                            for message in self.messages), self.messages)
+        self.assertEqual(automation.opening_text(), "")
+
+    def test_a_start_that_stalled_before_the_watch_existed_starts_again_without_a_record(self) -> None:
+        # Rule: taking the lock is the first file the watch opens, and a start
+        # that stalls there is acted on as a loop is: the stacks, a start again
+        # (the count carries over), and no record, which is the lock holder's.
+        before = self.record()
+        starting = automation.Restarter(
+            self.options, None, execute=lambda *what: self.calls.append(("exec", *what)),
+            leave=lambda code: self.calls.append(("leave", code)))
+        starting("stuck", 700)
+        self.assertEqual([call[0] for call in self.calls], ["exec"])
+        self.assertEqual(len(self.calls[0][3][automation.REEXEC_VARIABLE].split(",")), 1)
+        self.assertIn("STACKS", self.messages)
+        self.assertTrue(any("the start of the watch has not finished for 700 s" in message
+                            for message in self.messages), self.messages)
+        self.assertEqual(self.record(), before)
+        self.calls.clear()
+        os.environ[automation.REEXEC_VARIABLE] = ",".join(
+            str(time.time() - age) for age in (50, 40, 30))
+        starting("stuck", 700)
+        self.assertEqual(self.calls, [("leave", automation.EXIT_WATCH_STUCK)])
+        self.calls.clear()
+        starting("stop", 75)
+        self.assertEqual(self.calls, [("leave", 0)])
+        self.assertEqual(self.record(), before)
+
+
+class StartTests(unittest.TestCase):
+    """`watch` starts its watchdog before it opens anything in the state
+    directory."""
+
+    def test_the_watchdog_runs_before_the_lock_is_made_and_taken(self) -> None:
+        # Rule: a start that stalls opening the lock is as stuck as a loop, so
+        # the watchdog is already there when the lock is made and taken, and
+        # ends with the watch.
+        def watching() -> bool:
+            return any(thread.name == "watch-watchdog" and thread.is_alive()
+                       for thread in threading.enumerate())
+        seen: list = []
+
+        class Lock:
+            def __init__(self, options) -> None:
+                seen.append(("made", watching()))
+
+            def acquire(self) -> bool:
+                seen.append(("taken", watching()))
+                return False
+
+            def release(self) -> None:
+                seen.append(("released", None))
+
+        with tempfile.TemporaryDirectory() as state:
+            options = automation.parse(["--device", "synthetic", "--state-dir", state,
+                                        "watch", "--hours", "3"])
+            result: list = []
+            with mock.patch.object(automation, "WatchLock", Lock), \
+                    mock.patch.object(automation, "log", lambda message: None):
+                # A thread of its own: the signals are the main thread's.
+                runner = threading.Thread(target=lambda: result.append(
+                    automation.command_watch(options, threading.Event())))
+                runner.start()
+                runner.join(30)
+        self.assertEqual(result, [automation.EXIT_WATCH_LOCKED])
+        self.assertEqual(seen, [("made", True), ("taken", True), ("released", None)])
+        deadline = time.monotonic() + 5
+        while watching() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(watching())
+
+
+class StartingWatchTests(unittest.TestCase):
+    """The processes that run `watch` for a device and hold no lock."""
+
+    def setUp(self) -> None:
+        self.options = automation.parse(
+            ["--device", "dev-1", "--state-dir", "/state", "watch", "--hours", "3"])
+        self.began = time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(time.time() - 100))
+        self.holder: int | None = None
+        self.rows: list = []
+
+    def scan(self) -> list:
+        with mock.patch.object(automation, "watcher_pid", lambda options: self.holder), \
+                mock.patch.object(automation, "process_table", lambda **kw: self.rows), \
+                mock.patch.object(automation, "process_instance",
+                                  lambda pid: (self.began, "")):
+            return automation.starting_watches(self.options)
+
+    @staticmethod
+    def row(pid: int, command: str, stat: str = "S") -> tuple:
+        return (pid, pid, stat, command)
+
+    def test_a_watch_process_for_this_device_and_state_directory_is_listed_with_its_age(self) -> None:
+        script = f"/x/{SCRIPT.name}"
+        self.rows = [
+            self.row(11, f"python3 {script} --device dev-1 --state-dir /state watch --hours 3"),
+            self.row(12, f"python3 {script} --device dev-1 --state-dir /state status"),
+            self.row(13, f"python3 {script} --device dev-2 --state-dir /state watch"),
+            self.row(14, f"python3 {script} --device dev-1 --state-dir /other watch"),
+            self.row(15, "python3 /x/other.py --device dev-1 --state-dir /state watch"),
+            self.row(16, f"python3 {script} --device dev-1 --state-dir /state watch", "Z"),
+            self.row(17, f"python3 {script} --device dev-1 watch"),
+            self.row(18, f"sh -c python3 {script} --device dev-1 --state-dir /state watch"),
+            self.row(19, f"python3 {script} --device dev-1 --state-dir /state wait --label watch"),
+            self.row(20, f"python3 {script} --device=dev-1 --state-dir=/state/ watch"),
+            self.row(21, f"/bin/sh {script} --device dev-1 --state-dir /state watch"),
+            # macOS `ps` prints a framework interpreter as Python.app's Python.
+            self.row(22, "/x/Python.framework/Versions/3.9/Resources/Python.app/"
+                         f"Contents/MacOS/Python {script} --device dev-1 "
+                         "--state-dir /state watch"),
+            self.row(23, f"python3 {script} --device dev-1 --state-dir /state "
+                         "watch --detach"),
+            self.row(24, f"python3 {script} --device dev-1 --state-dir /state "
+                         "watch --print-launchd-job org.example.watch"),
+        ]
+        found = self.scan()
+        # `--flag=value` and a trailing slash are the same watch, and so is one
+        # that `ps` prints as a framework `Python`; a shell that holds the
+        # command line, `wait --label watch`, and the commands that start a
+        # watch or print its job and take no lock, are not one.
+        self.assertEqual(sorted(item["pid"] for item in found), [11, 20, 22])
+        self.assertAlmostEqual(found[0]["age_s"], 100, delta=5)
+
+    def test_the_process_that_holds_the_lock_and_the_caller_are_not_starting(self) -> None:
+        script = f"/x/{SCRIPT.name}"
+        self.holder = 21
+        self.rows = [
+            self.row(21, f"python3 {script} --device dev-1 --state-dir /state watch"),
+            self.row(os.getpid(), f"python3 {script} --device dev-1 --state-dir /state watch"),
+        ]
+        self.assertEqual(self.scan(), [])
+
+    def test_a_start_is_called_late_after_a_minute_and_not_before(self) -> None:
+        script = f"/x/{SCRIPT.name}"
+        self.rows = [self.row(
+            31, f"python3 {script} --device dev-1 --state-dir /state watch")]
+        with tempfile.TemporaryDirectory() as state:
+            options = automation.parse(["--device", "dev-1", "--state-dir", state,
+                                        "watch", "--hours", "3"])
+            self.rows = [self.row(
+                31, f"python3 {script} --device dev-1 --state-dir {state} watch")]
+            for age, late in ((30, False), (61, True)):
+                self.began = time.strftime("%a %b %d %H:%M:%S %Y",
+                                           time.localtime(time.time() - age))
+                with mock.patch.object(automation, "process_table", lambda **kw: self.rows), \
+                        mock.patch.object(automation, "process_instance",
+                                          lambda pid: (self.began, "")):
+                    summary = automation.watch_summary(options)
+                self.assertEqual("starting" in summary, late, summary)
+                self.assertEqual("not_started" in summary, late, summary)
+                self.assertFalse(summary["running"])
+
+
+class MonotonicStampTests(unittest.TestCase):
+    """What a command and `status` judge a watch by: the monotonic stamps, so
+    that a sleep of the Mac or a step of its clock is not a stuck watch."""
+
+    def setUp(self) -> None:
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.clock = ManualClock()
+        self.messages: list[str] = []
+        patcher = mock.patch.object(automation, "log", self.messages.append)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def options(self, *command: str):
+        return automation.parse(["--device", "00000000-0000000000000000",
+                                 "--state-dir", self.scratch.name, *command])
+
+    def record(self, **fields) -> None:
+        directory = Path(self.scratch.name) / "00000000-0000000000000000"
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "watch.json").write_text(json.dumps(fields))
+
+    def waited(self) -> float:
+        began = self.clock.monotonic()
+        with mock.patch.object(automation, "watcher_pid", lambda options: 1):
+            automation.wait_for_replacement(self.options("ping"), self.clock)
+        return self.clock.monotonic() - began
+
+    def test_the_record_writes_a_monotonic_companion_of_each_time(self) -> None:
+        options = self.options("watch")
+        record = automation.WatchRecord(options, self.clock)
+        now = self.clock.time()
+        record.update(turn_at=now, quiet_until=now + 100)
+        data = automation.read_watch_record(options)
+        self.assertEqual(data["turn_mono"], self.clock.monotonic())
+        self.assertEqual(data["quiet_mono"], self.clock.monotonic() + 100)
+        record.update(turn_at=now, quiet_until=0)
+        self.assertEqual(automation.read_watch_record(options)["quiet_mono"], 0)
+
+    def test_a_sleep_of_the_mac_during_a_replacement_does_not_let_a_command_through(self) -> None:
+        # Rule: the watch stamped its turn just before the Mac slept 130 s: the
+        # wall clock moved, the monotonic one did not, so the loop did not stop
+        # turning, and a command still waits for the replacement.
+        options = self.options("watch")
+        automation.WatchRecord(options, self.clock).update(
+            state=automation.RESTARTING, alive_at=0, turn_at=self.clock.time())
+        self.clock.suspend(130)
+        waited = self.waited()
+        self.assertGreaterEqual(waited, automation.WATCH_STUCK_AGE - 5)
+        self.assertEqual(len([m for m in self.messages if "without it" in m]), 1)
+
+    def test_a_forward_step_of_the_clock_is_not_a_stuck_watch_for_status(self) -> None:
+        options = self.options("watch")
+        lock = automation.WatchLock(options)
+        self.assertTrue(lock.acquire())
+        self.addCleanup(lock.release)
+        wall, mono = time.time(), time.monotonic()
+        self.record(state=automation.WATCHING, alive_at=wall, turn_at=wall - 500,
+                    turn_mono=mono - 5)
+        summary = automation.watch_summary(options)
+        self.assertNotIn("stuck", summary)
+        self.assertAlmostEqual(summary["turn_age_s"], 5, delta=2)
+        self.record(state=automation.WATCHING, alive_at=wall, turn_at=wall - 5,
+                    turn_mono=mono - 500)
+        self.assertIn("stuck", automation.watch_summary(options))
+
+    def test_a_stamp_larger_than_the_clock_is_of_another_boot_and_wall_time_judges(self) -> None:
+        now = self.clock.time()
+        self.record(state=automation.RESTARTING, alive_at=0, turn_at=now - 130,
+                    turn_mono=self.clock.monotonic() + 100000)
+        self.assertEqual(self.waited(), 0)
+        self.assertEqual(len([m for m in self.messages if "without it" in m]), 1)
+
+    def test_the_age_of_a_stamp_is_the_monotonic_one_of_this_boot_and_the_wall_one_otherwise(self) -> None:
+        # Rule: a stamp larger than the monotonic clock now was written before
+        # the Mac restarted: wall time ages it. One of this boot is aged on
+        # the monotonic clock, whatever the wall clock did meanwhile.
+        options = self.options("watch")
+        now, mono = self.clock.time(), self.clock.monotonic()
+        directory = Path(self.scratch.name) / "00000000-0000000000000000"
+        directory.mkdir(parents=True, exist_ok=True)
+        answered = directory / "answered.json"
+        answered.write_text(json.dumps({"time": now - 100, "mono": mono + 100000,
+                                        "nonce": "h"}))
+        self.assertAlmostEqual(automation.answer_age(options, "h", now, mono), 100, delta=1)
+        answered.write_text(json.dumps({"time": now - 5000, "mono": mono - 30,
+                                        "nonce": "h"}))
+        self.assertAlmostEqual(automation.answer_age(options, "h", now, mono), 30, delta=1)
+        self.assertIsNone(automation.answer_age(options, "other", now, mono))
+
+    def test_a_quiet_time_is_kept_on_the_monotonic_clock_too(self) -> None:
+        now = self.clock.time()
+        mono = self.clock.monotonic()
+        self.record(state=automation.RESTARTING, alive_at=0, turn_at=now - 600,
+                    turn_mono=mono - 600, quiet_until=now - 500,
+                    quiet_mono=mono + 500)
+        with self.assertRaises(automation.NoHost):
+            self.waited()
+        self.assertEqual([m for m in self.messages if "without it" in m], [])
+
+class StopBoundTests(unittest.TestCase):
+    """How long a watch told to end may take, and what is told launchd."""
+
+    def test_the_job_gives_a_watch_the_time_it_needs_to_end(self) -> None:
+        options = automation.parse(["--device", "synthetic", "--state-dir", "/state",
+                                    "watch"])
+        job = automation.launchd_job(options, "label")
+        self.assertEqual(job["ExitTimeOut"], automation.WATCH_END_WAIT)
+        self.assertGreaterEqual(job["ExitTimeOut"], automation.WATCH_STOP_BOUND)
+        self.assertEqual(automation.WATCH_STOP_BOUND,
+                         2 * automation.WATCH_DOG_POLL + automation.WATCH_STOP_GRACE
+                         + 3 * automation.WATCH_DOG_WRITE_WAIT)
+        self.assertLess(automation.WATCH_STOP_BOUND, automation.WATCH_END_WAIT)
+
+    def test_a_quiet_step_does_not_hold_off_the_end(self) -> None:
+        # Rule: told to end during a step that said it would be quiet for an
+        # hour, the watch has the grace from the request, not from the end of
+        # the quiet time; a loop that turns keeps what it had.
+        clock = ManualClock()
+        stamp = automation.LoopStamp(clock)
+        stop = threading.Event()
+        dog = automation.Watchdog(stamp, stop, lambda *what: None, grace=60)
+        stamp.quiet_for(automation.WATCH_PREFLIGHT_QUIET)
+        stop.set()
+        self.assertIsNone(dog.verdict())
+        clock.advance(59)
+        self.assertIsNone(dog.verdict())
+        clock.advance(2)
+        verdict = dog.verdict()
+        self.assertIsNotNone(verdict)
+        self.assertEqual(verdict[0], "stop")
+
+    def test_a_turn_after_the_request_does_not_extend_the_grace(self) -> None:
+        # Rule: the grace runs from the first poll that saw the request and
+        # from nothing else. The loop was stuck in a 50 s read when the
+        # request came; it returns, stamps its progress, and stalls again:
+        # the stamp is not a new start of the grace.
+        clock = ManualClock()
+        stamp = automation.LoopStamp(clock)
+        stop = threading.Event()
+        dog = automation.Watchdog(stamp, stop, lambda *what: None, grace=60)
+        stop.set()
+        self.assertIsNone(dog.verdict())
+        clock.advance(50)
+        stamp.touch()
+        self.assertIsNone(dog.verdict())
+        clock.advance(9)
+        self.assertIsNone(dog.verdict())
+        clock.advance(2)
+        verdict = dog.verdict()
+        self.assertIsNotNone(verdict)
+        self.assertEqual(verdict[0], "stop")
+        self.assertEqual(verdict[1], 61)
+
+
+class StopRaceTests(unittest.TestCase):
+    """A stop that arrives while the watchdog restarts the watch, and the time
+    a stop takes when nothing it touches returns."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.options = automation.parse(
+            ["--device", "synthetic", "--state-dir", self.tmp.name, "watch",
+             "--hours", "3"])
+        self.calls: list = []
+        environment = mock.patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop(automation.REEXEC_VARIABLE, None)
+        for name, value in (("log", lambda message: None),
+                            ("dump_stacks", lambda: None)):
+            patcher = mock.patch.object(automation, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.stop = threading.Event()
+        self.watch = automation.Watch(self.options, self.stop)
+
+    def test_a_request_during_the_flush_ends_the_watch_instead_of_the_start(self) -> None:
+        # Rule: the request comes in the 2 s the flush may take, after the
+        # check that follows the steps before it; the new image would never
+        # see it, so the watch ends and does not exec.
+        steps: list = []
+
+        class Flushing(automation.Restarter):
+            def bounded(inner, work, wait=None):
+                steps.append(wait)
+                if wait == 2:
+                    self.stop.set()
+                    return True
+                return super().bounded(work, wait)
+        restarter = Flushing(
+            self.options, self.watch,
+            execute=lambda *what: self.calls.append(("exec", *what)),
+            leave=lambda code: self.calls.append(("leave", code)), stop=self.stop)
+        restarter("stuck", 700)
+        self.assertIn(2, steps)
+        self.assertEqual(self.calls, [("leave", 0)])
+        record = automation.read_watch_record(self.options)
+        self.assertEqual(record["state"], automation.STOPPED)
+        self.assertEqual(record["last_stuck"]["action"], "ended")
+
+    def test_a_log_that_stalled_is_not_flushed_before_the_start(self) -> None:
+        # Rule: the report did not return, so the log is silent: the flush
+        # that follows would wait on the same file for its 2 s, and is not made.
+        steps: list = []
+
+        class Stalled(automation.Restarter):
+            def bounded(inner, work, wait=None):
+                steps.append(wait)
+                if len(steps) == 1:  # the report
+                    return False
+                return super().bounded(work, wait)
+        restarter = Stalled(
+            self.options, self.watch,
+            execute=lambda *what: self.calls.append(("exec", *what)),
+            leave=lambda code: self.calls.append(("leave", code)))
+        restarter("stuck", 700)
+        self.assertTrue(restarter.silent)
+        self.assertNotIn(2, steps)
+        self.assertEqual([call[0] for call in self.calls], ["exec"])
+
+    def end_time(self, report_takes: float, stalled: bool) -> float:
+        """Seconds from a request to end to the exit of a watch whose loop
+        never turns again, whose log and record never answer, on a watchdog
+        that polls a hair early (so that its second edge is the one the grace
+        falls on); the report takes `report_takes` and does return when
+        `stalled` is not set."""
+        clock = ManualClock()
+        stamp = automation.LoopStamp(clock)
+        left: list[float] = []
+
+        class Stalling(automation.Restarter):
+            def bounded(inner, work, wait=None):
+                budget = automation.WATCH_DOG_WRITE_WAIT if wait is None else wait
+                if inner.steps == 0 and not stalled:
+                    inner.steps += 1
+                    clock.advance(report_takes)
+                    return True
+                inner.steps += 1
+                clock.advance(budget)
+                return False
+        restarter = Stalling(
+            self.options, self.watch, clock=clock, stop=self.stop,
+            execute=lambda *what: self.calls.append(("exec", *what)),
+            leave=lambda code: left.append(clock.monotonic()))
+        restarter.steps = 0
+        dog = automation.Watchdog(stamp, self.stop, restarter)
+        began = clock.monotonic()
+        self.stop.set()
+        while True:
+            clock.advance(automation.WATCH_DOG_POLL - 0.001)
+            verdict = dog.verdict()
+            if verdict is not None:
+                break
+            self.assertLess(clock.monotonic() - began, 1000)
+        restarter(*verdict)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(len(left), 1)
+        return left[0] - began
+
+    def test_the_end_of_a_watch_whose_writes_all_stall_stays_under_the_job_bound(self) -> None:
+        # Rule: from the request to the exit, with the log and the record
+        # stalled for ever (and with a report that just returns and a notice
+        # and a record that stall), the watch is gone before launchd's
+        # ExitTimeOut and the wait of `stop --force`.
+        for report_takes, stalled in ((0, True), (automation.WATCH_DOG_WRITE_WAIT - 0.01, False)):
+            with self.subTest(stalled=stalled):
+                taken = self.end_time(report_takes, stalled)
+                self.assertLessEqual(taken, automation.WATCH_STOP_BOUND)
+                self.assertLess(taken, automation.WATCH_END_WAIT)
+
+
+class PromptSignalTests(unittest.TestCase):
+    """The pieces of the watch that a stalled start or a signal depends on."""
+
+    def test_the_wakeup_descriptor_is_set_before_the_handlers_and_unset_after_them(self) -> None:
+        # Rule: a signal that arrives once the handler is the empty one must
+        # find the descriptor to write to.
+        order: list = []
+        stop = threading.Event()
+        with mock.patch.object(
+                signal, "signal", lambda number, handler: order.append("handler")), \
+                mock.patch.object(
+                    signal, "set_wakeup_fd",
+                    lambda fd, **kw: order.append("descriptor") or -1):
+            interrupts = automation.Interrupts(stop)
+            interrupts.install()
+            interrupts.close()
+        self.assertEqual(order[0], "descriptor")
+        self.assertEqual(order[1:4], ["handler"] * 3)
+        self.assertEqual(order[4:7], ["handler"] * 3)
+        self.assertEqual(order[-1], "descriptor")
+
+    def test_every_open_of_the_state_directory_names_its_path_for_the_dump(self) -> None:
+        # Rule: the lock and the log of a launch show in the dump as the file
+        # being opened.
+        locks: list[str] = []
+        logs: list[str] = []
+        real_os, real_open = os.open, open
+
+        def spy_os(path, *args, **kwargs):
+            if str(path).endswith("watch.lock"):
+                locks.append(automation.opening_text())
+            return real_os(path, *args, **kwargs)
+
+        def spy_open(path, *args, **kwargs):
+            logs.append(automation.opening_text())
+            return real_open(path, *args, **kwargs)
+        with tempfile.TemporaryDirectory() as state:
+            options = automation.parse(["--device", "d", "--state-dir", state, "watch"])
+            lock = automation.WatchLock(options)
+            with mock.patch.object(os, "open", spy_os):
+                self.assertTrue(lock.acquire())
+                lock.release()
+            with mock.patch("builtins.open", spy_open):
+                with automation.open_logged(Path(state) / "x.log", "w"):
+                    pass
+        self.assertEqual(len(locks), 1)
+        self.assertIn("watch.lock", locks[0])
+        self.assertEqual(len(logs), 1)
+        self.assertIn("x.log", logs[0])
+        self.assertEqual(automation.opening_text(), "")
+
+    def test_a_breadcrumb_inside_a_breadcrumb_is_given_back(self) -> None:
+        with automation.opening("/outer"):
+            with automation.opening("/inner"):
+                self.assertIn("/inner", automation.opening_text())
+            self.assertIn("/outer", automation.opening_text())
+        self.assertEqual(automation.opening_text(), "")
+
+
+class SummaryTests(unittest.TestCase):
+    """`watch_summary` and the scan for a watch that cannot take its lock."""
+
+    def setUp(self) -> None:
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.options = automation.parse(
+            ["--device", "dev-1", "--state-dir", self.scratch.name, "watch"])
+
+    def test_a_lock_holder_of_pid_zero_is_a_running_watch(self) -> None:
+        # Rule: 0 is a watch that runs and cannot be named, not no watch: it
+        # is neither "not started" nor spared the stuck check.
+        now = time.time()
+        automation.write_json(automation.state_dir(self.options) / "watch.json",
+                              {"state": automation.WATCHING, "turn_at": now - 500,
+                               "alive_at": now - 500})
+        rows = [(55555, 55555, "S",
+                 f"python3 /x/{SCRIPT.name} --device dev-1 --state-dir "
+                 f"{self.scratch.name} watch")]
+        with mock.patch.object(automation, "watcher_pid", lambda o: 0), \
+                mock.patch.object(automation, "process_table", lambda **kw: rows), \
+                mock.patch.object(automation, "process_instance",
+                                  lambda pid: (time.strftime(
+                                      "%a %b %d %H:%M:%S %Y",
+                                      time.localtime(time.time() - 300)), "")):
+            summary = automation.watch_summary(self.options)
+        self.assertTrue(summary["running"])
+        self.assertNotIn("not_started", summary)
+        self.assertNotIn("starting", summary)
+        self.assertIn("stuck", summary)
+
+    def test_only_this_users_processes_are_asked_for(self) -> None:
+        asked: list[dict] = []
+
+        def table(**keywords):
+            asked.append(keywords)
+            return []
+        with mock.patch.object(automation, "process_table", table):
+            automation.starting_watches(self.options)
+        self.assertEqual(asked, [{"own_user": True}])
+
+    def test_the_table_of_this_users_processes_is_asked_of_ps_by_user_id(self) -> None:
+        commands: list = []
+
+        def fake_run(command, **keywords):
+            commands.append(command)
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+        with mock.patch.object(subprocess, "run", fake_run):
+            automation.process_table(own_user=True)
+            automation.process_table()
+        self.assertEqual(commands[0][1:3], ["-U", str(os.getuid())])
+        self.assertEqual(commands[1][1], "-ax")
+
+
+class SafeLogTests(unittest.TestCase):
+    """A log on the volume that is stuck does not hold back the watchdog."""
+
+    def test_nothing_a_stalled_log_does_holds_back_the_end_or_the_start(self) -> None:
+        # Rule: the notice, the stacks and the flush go to the log in a helper
+        # that is left behind: a log that blocks (a full pipe, a stalled
+        # volume) does not stop the watchdog from leaving or starting again.
+        release = threading.Event()
+        calls: list = []
+        done = threading.Event()
+
+        def blocked(*arguments, **keywords):
+            release.wait(30)
+        with tempfile.TemporaryDirectory() as state, \
+                mock.patch.object(automation, "log", blocked), \
+                mock.patch.object(automation, "dump_stacks", blocked), \
+                mock.patch.object(automation, "WATCH_DOG_WRITE_WAIT", 0.3):
+            options = automation.parse(["--device", "synthetic", "--state-dir", state,
+                                        "watch"])
+            for kind in ("stop", "stuck"):
+                done.clear()
+                calls.clear()
+                restarter = automation.Restarter(
+                    options, None, before_exec=blocked,
+                    execute=lambda *what: (calls.append("exec"), done.set()),
+                    leave=lambda code: (calls.append(("leave", code)), done.set()))
+                runner = threading.Thread(target=restarter, args=(kind, 700),
+                                          daemon=True)
+                runner.start()
+                self.assertTrue(done.wait(10), f"{kind} is held back by the log")
+                self.assertEqual(calls, [("leave", 0)] if kind == "stop" else ["exec"])
+            release.set()
+            time.sleep(0.3)  # the helpers left behind finish while the patches hold
+
+
+class SafeOpenTests(unittest.TestCase):
+    """An open that cannot wait for ever: a path another process replaced with
+    a FIFO or a link is not opened."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.directory = Path(self.tmp.name)
+
+    def finishes(self, work, seconds: float = 5):
+        """The value `work` returns, or fails when it is still blocked after
+        `seconds` (the thread is a daemon that a FIFO's writer releases)."""
+        result: list = []
+        errors: list = []
+
+        def run() -> None:
+            try:
+                result.append(work())
+            except BaseException as error:  # the test says what went wrong
+                errors.append(error)
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        thread.join(seconds)
+        self.assertFalse(thread.is_alive(), "blocked in an open")
+        if errors:
+            raise errors[0]
+        return result[0] if result else None
+
+    def release(self, path: Path) -> None:
+        """Opens the FIFO's other end so that a reader blocked on it ends."""
+        try:
+            descriptor = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError:
+            return
+        os.close(descriptor)
+
+    def test_a_record_that_is_a_fifo_is_not_waited_on(self) -> None:
+        path = self.directory / "host.json"
+        os.mkfifo(path)
+        self.addCleanup(self.release, path)
+        self.assertEqual(self.finishes(lambda: automation.read_json(path)), {})
+
+    def test_a_log_that_is_a_fifo_is_not_waited_on(self) -> None:
+        path = self.directory / "host.log"
+        os.mkfifo(path)
+        self.addCleanup(self.release, path)
+        scan = automation.LogScan(str(path))
+        self.finishes(scan.read)
+        self.assertEqual(scan.offset, 0)
+
+    def test_a_link_is_not_followed(self) -> None:
+        target = self.directory / "target.json"
+        target.write_text(json.dumps({"nonce": "n"}))
+        link = self.directory / "host.json"
+        link.symlink_to(target)
+        self.assertEqual(automation.read_json(link), {})
+        self.assertEqual(automation.read_json(target), {"nonce": "n"})
+
+    def test_a_lock_file_that_is_a_fifo_is_not_waited_on(self) -> None:
+        options = automation.parse(
+            ["--device", "d", "--state-dir", str(self.directory), "status"])
+        directory = automation.state_dir(options)
+        os.mkfifo(directory / "watch.lock")
+        self.addCleanup(self.release, directory / "watch.lock")
+        self.assertIsNone(self.finishes(lambda: automation.watcher_pid(options)))
+
+    def test_a_record_is_written_over_what_is_in_the_way_of_its_temporary_file(self) -> None:
+        path = self.directory / "watch.json"
+
+        def write() -> bool:
+            name = f"{path.name}.{os.getpid()}.{threading.get_ident()}"
+            os.mkfifo(self.directory / name)
+            automation.write_json(path, {"state": "watching"})
+            return True
+        self.assertTrue(self.finishes(write))
+        self.assertEqual(json.loads(path.read_text()), {"state": "watching"})
+        self.assertEqual(list(self.directory.glob("watch.json.*")), [])
+
+    def test_a_reply_is_read_whole_and_a_log_from_where_it_was_left(self) -> None:
+        path = self.directory / "x.log"
+        path.write_bytes(b"abc\ndef\n")
+        self.assertEqual(automation.read_file(path), b"abc\ndef\n")
+        self.assertEqual(automation.read_file(path, 4), b"def\n")
+        with self.assertRaises(FileNotFoundError):
+            automation.read_file(self.directory / "missing")
+
+    def test_what_is_being_read_is_named_for_the_dump(self) -> None:
+        seen: list[str] = []
+        path = self.directory / "x.json"
+        path.write_text("{}")
+        real = automation.open_regular
+
+        def spy(*args, **kwargs):
+            seen.append(automation.opening_text())
+            return real(*args, **kwargs)
+        with mock.patch.object(automation, "open_regular", spy):
+            automation.read_json(path)
+        self.assertIn(str(path), seen[0])
+        self.assertEqual(automation.opening_text(), "")
+
+
+class AnswerTests(WatchTestCase):
+    """`status` says `serving` by the heartbeat, as without a watch, and shows
+    when a command was last answered as a plain fact."""
+
+    def status(self) -> tuple[int, dict]:
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown):
+            code = automation.command_status(self.options("status"))
+        return code, json.loads(shown.getvalue())
+
+    def follow(self, nonce: str, turned: float | None = None) -> None:
+        """A running watch (it holds the lock) that follows `nonce`, whose
+        loop last turned at `turned` (now by default)."""
+        options = self.options("watch")
+        lock = automation.WatchLock(options)
+        self.assertTrue(lock.acquire())
+        self.addCleanup(lock.release)
+        now = time.time()
+        turned = now if turned is None else turned
+        automation.WatchRecord(options).update(
+            state=automation.WATCHING, host=nonce, alive_at=now, turn_at=turned,
+            turn_mono=time.monotonic() - (now - turned))
+
+    def test_an_idle_healthy_pair_is_serving_however_long_ago_a_command_was_answered(self) -> None:
+        # Rule: nothing asks a host that no command asks: four hours without
+        # an answer, with a watch that follows the host and a heartbeat that
+        # beats, is serving, and `status` says how long ago the last command
+        # was answered, which is a fact and no verdict.
+        host = self.start_host()
+        self.follow(host.nonce)
+        code, summary = self.status()
+        self.assertEqual(code, 0, summary)
+        self.assertTrue(summary["serving"])
+        self.assertNotIn("last_answer_age_s", summary)
+        automation.record_answer(self.options("status"), host.nonce,
+                                 time.time() - 4 * 3600,
+                                 time.monotonic() - 4 * 3600)
+        code, summary = self.status()
+        self.assertEqual(code, 0, summary)
+        self.assertTrue(summary["serving"])
+        self.assertAlmostEqual(summary["last_answer_age_s"], 4 * 3600, delta=10)
+        self.assertNotIn("stuck", summary["watch"])
+
+    def test_a_stuck_watch_is_reported_stuck_and_the_heartbeat_still_says_serving(self) -> None:
+        host = self.start_host()
+        self.follow(host.nonce, turned=time.time() - 500)
+        code, summary = self.status()
+        self.assertEqual(code, 0, summary)
+        self.assertTrue(summary["serving"])
+        self.assertIn("has not turned for", summary["watch"]["stuck"])
+        self.assertGreater(summary["watch"]["turn_age_s"], 400)
+
+    def test_a_dead_heartbeat_is_not_serving(self) -> None:
+        self.tune(HEARTBEAT_STALE=3)
+        host = self.start_host()
+        self.follow(host.nonce)
+        automation.record_answer(self.options("status"), host.nonce)
+        self.device.control(host.nonce, "die")
+        self.device.wait(lambda: host.process.poll() is not None, 15,
+                         "the host ended")
+        self.device.wait(lambda: self.status()[0] == automation.EXIT_NO_HOST, 20,
+                         "the heartbeat is dead")
+        code, summary = self.status()
+        self.assertFalse(summary["serving"])
+        self.assertIn("reason", summary)
+
+    def test_the_answer_of_another_host_says_nothing_of_this_one(self) -> None:
+        host = self.start_host()
+        automation.record_answer(self.options("status"), "another-host")
+        code, summary = self.status()
+        self.assertEqual(code, 0, summary)
+        self.assertNotIn("last_answer_age_s", summary)
+
+    def test_every_reply_records_its_time_and_the_host_that_gave_it(self) -> None:
+        host = self.start_host()
+        before = time.time()
+        automation.send(self.options("ping"), {"op": "ping"}, 20)
+        answer = automation.read_json(automation.answered_path(self.options("status")))
+        self.assertEqual(answer["nonce"], host.nonce)
+        self.assertGreaterEqual(answer["time"], before)
+        self.assertLess(answer["time"], time.time() + 1)
+        code, summary = self.status()
+        self.assertLess(summary["last_answer_age_s"], 10)
+
+    def test_a_command_that_got_no_reply_records_no_answer(self) -> None:
+        host = self.start_host()
+        self.device.control(host.nonce, "mute")
+        self.device.wait(lambda: self.device.heartbeat()["time"] > time.time() - 1,
+                         5, "the host beats")
+        with self.assertRaises(automation.NoHost):
+            # A wait of 1 s and the 30 s that every send has on top, on a
+            # clock that costs no time.
+            automation.send(self.options("ping"), {"op": "ping"}, 1, FastClock())
+        self.assertFalse(automation.answered_path(self.options("status")).exists())
+
+
+class LookAgainTests(WatchTestCase):
+    """A replacement whose verdict does not stand leaves the record saying so
+    only while it runs."""
+
+    def test_a_replacement_that_looks_again_leaves_the_record_watching(self) -> None:
+        # Rule: a replacement whose verdict did not stand ends in AGAIN on a
+        # host the watch still follows: the record goes back to `watching`
+        # (it said `restarting`, and a command waits for a replacement that
+        # does not run), and nothing is started or ended.
+        self.tune(HEARTBEAT_STALE=30)
+        first = self.watch_over_host()
+        turned_down: list[int] = []
+        forced: list[int] = []
+        real_recheck = automation.Watch.recheck
+        real_check = automation.HostObserver.check
+
+        def recheck(watch, verdict):
+            if not turned_down:
+                turned_down.append(1)
+                return "the heartbeat advanced"
+            return real_recheck(watch, verdict)
+
+        def check(observer):
+            reason = real_check(observer)
+            if reason is None and not forced:
+                forced.append(1)
+                return "forced for the test"
+            return reason
+        self.patch(automation.Watch, "recheck", recheck)
+        self.patch(automation.HostObserver, "check", check)
+        self.device.wait(lambda: turned_down, 30, "the replacement looked again")
+        self.wait_record(state=automation.WATCHING)
+        self.progress(3)
+        self.assertEqual(self.record()["state"], automation.WATCHING)
+        self.assertEqual(self.record()["host"], first)
+        self.invoked(1)
+
+    def test_the_record_never_stays_restarting_in_a_turn_where_nothing_is_replaced(self) -> None:
+        # Rule: at the top of a turn no replacement runs; a record that still
+        # says `restarting` for a host the watch follows says `watching`.
+        watch = automation.Watch(self.options("watch"), threading.Event())
+        watch.adopted = True
+        watch.record.update(state=automation.RESTARTING, detail="x")
+        watch.settle_record()
+        self.assertEqual(watch.record.data["state"], automation.WATCHING)
+        self.assertEqual(automation.read_watch_record(self.options("status"))["state"],
+                         automation.WATCHING)
+        watch.adopted = False
+        watch.record.update(state=automation.RESTARTING)
+        watch.settle_record()
+        self.assertEqual(watch.record.data["state"], automation.RESTARTING)
+
+
+class StampTests(WatchTestCase):
+    """The watch's record is stamped through the waits of a replacement too, so
+    that a watch that waits is told from one that stopped."""
+
+    def stamps(self, count: int, seconds: float = 30) -> list[float]:
+        """Waits until the record's stamp has moved `count` times; returns them."""
+        seen: list[float] = []
+
+        def moved() -> bool:
+            stamp = self.record().get("turn_at")
+            if stamp is not None and (not seen or stamp != seen[-1]):
+                seen.append(stamp)
+            return len(seen) > count
+        self.device.wait(moved, seconds, "the watch stamps its record")
+        return seen
+
+    def test_a_watch_that_waits_for_a_host_another_start_is_bringing_up_keeps_stamping(self) -> None:
+        # Rule: the wait for a host a `start` is still bringing up is a wait of
+        # the loop, and stamps the record.
+        self.tune(HEARTBEAT_STALE=30, WATCH_TURN_EVERY=0.2)
+        self.device.scenarios([{"kind": "serve", "hold": True}])
+        launch = automation.launch_host(
+            self.options("start", "--hours", "1", *self.reports()))
+        self.launches.append(launch)
+        self.device.wait(lambda: self.device.invocations(), 30, "the host starts")
+        self.run_watch()
+        self.wait_record(state=automation.STARTING)
+        self.stamps(3)
+        self.assertEqual(self.record()["state"], automation.STARTING)
+
+    def test_a_watch_that_waits_for_its_replacement_keeps_stamping(self) -> None:
+        # Rule: the wait for the replacement to serve stamps the record, and
+        # the watch is not taken for a stuck one while it waits.
+        self.tune(WATCH_TURN_EVERY=0.2, WATCH_RUNNER_WAIT=60)
+        self.device.scenarios([{"kind": "serve"}, {"kind": "serve", "hold": True}])
+        first = self.watch_over_host()
+        self.device.control(first, "die")
+        self.wait_record(state=automation.RESTARTING)
+        self.device.wait(lambda: len(self.device.invocations()) == 2, 15,
+                         "the replacement starts")
+        self.stamps(3)
+        self.assertEqual(self.record()["state"], automation.RESTARTING)
+        self.assertIsNone(automation.watch_stuck(self.record(), time.time()))
+
+
+def log_holds(data: bytes):
+    """A log that holds `data`, whatever file the scan names."""
+    return mock.patch.object(
+        automation, "read_file", lambda path, offset=0: data[offset:])
+
+
 class LogSignalTests(unittest.TestCase):
     """The lines of xcodebuild's own log the watch reads, as it prints them."""
 
@@ -4020,8 +5251,7 @@ class LogSignalTests(unittest.TestCase):
     def scan(self, *lines: str, pid: int | None = None):
         """What the watch reads of a log; with `pid`, what the supervisor of the
         xcodebuild that has it reads."""
-        with mock.patch("builtins.open", mock.mock_open(
-                read_data=("\n".join(lines) + "\n").encode())):
+        with log_holds(("\n".join(lines) + "\n").encode()):
             scan = automation.LogScan("log", xcodebuild_pid=pid)
             scan.read()
         return scan
@@ -4170,9 +5400,9 @@ class LogSignalTests(unittest.TestCase):
                          "\t Executed 10 tests, with 0 failures (0 unexpected)")
         self.assertEqual(scan.relaunches, ["restarted"])
         # A line that is not yet complete is not taken.
-        with mock.patch("builtins.open", mock.mock_open(read_data=(
-                "\n".join((self.RUNNER, self.RUNNER, *self.INITIALIZED[3:7]))
-                + "\n\t Executed 0 te").encode())):
+        with log_holds(
+                ("\n".join((self.RUNNER, self.RUNNER, *self.INITIALIZED[3:7]))
+                 + "\n\t Executed 0 te").encode()):
             scan = automation.LogScan("log")
             scan.read()
         self.assertEqual(scan.relaunches, ["restarted"])
@@ -4321,8 +5551,7 @@ class LogSignalTests(unittest.TestCase):
                 scan = self.scan(text + header, *rest, pid=self.XCODEBUILD)
                 self.assertIsNone(scan.connection_lost)
         # A carriage return that ends a line, as a terminal's does, is a newline's.
-        with mock.patch("builtins.open", mock.mock_open(read_data=(
-                "\r\n".join(self.LOST) + "\r\n").encode())):
+        with log_holds(("\r\n".join(self.LOST) + "\r\n").encode()):
             scan = automation.LogScan("log", xcodebuild_pid=self.XCODEBUILD)
             scan.read()
         self.assertEqual(scan.connection_lost, "10:34:52")
@@ -4384,8 +5613,7 @@ class LogSignalTests(unittest.TestCase):
         self.assertIn("status 65", scan.describe())
 
     def test_a_line_is_taken_once_it_is_complete(self) -> None:
-        with mock.patch("builtins.open", mock.mock_open(
-                read_data=(self.RUNNER + "\n" + self.RUNNER[:30]).encode())):
+        with log_holds((self.RUNNER + "\n" + self.RUNNER[:30]).encode()):
             scan = automation.LogScan("log")
             scan.read()
         self.assertEqual(scan.runner_up, 1)

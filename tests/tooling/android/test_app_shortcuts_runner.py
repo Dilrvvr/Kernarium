@@ -574,15 +574,13 @@ class Fixture(unittest.TestCase):
                                   stderr=subprocess.DEVNULL, check=False).returncode
         if probe_ok not in (0, 1):
             raise unittest.SkipTest("keytool does not run")
-        cls.scratch = pathlib.Path(tempfile.mkdtemp(prefix="uml-appshort-test-"))
+        scratch = tempfile.TemporaryDirectory(prefix="uml-appshort-test-")
+        cls.addClassCleanup(scratch.cleanup)
+        cls.scratch = pathlib.Path(scratch.name)
         keystore = cls.scratch / "family.p12"
         for variant in (*probe.VARIANTS, *probe.SUCCESSORS):
             cls.apks[variant] = probe.build_apk(cls.scratch / f"{variant}.apk", variant, keystore=keystore)
         cls.caller = probe.build_caller_apk(cls.scratch / "caller.apk", keystore=cls.scratch / "caller.p12")
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        shutil.rmtree(cls.scratch, ignore_errors=True)
 
     def build(self, destination: pathlib.Path, variant: str, keystore=None) -> pathlib.Path:
         shutil.copy(self.apks[variant], destination)
@@ -1011,13 +1009,14 @@ class Steps(Fixture):
         report = runner.Report()
         options = types_namespace()
         with contextlib.redirect_stdout(io.StringIO()), \
+                tempfile.TemporaryDirectory(prefix="uml-appshort-run-") as private, \
                 unittest.mock.patch.object(runner.time, "sleep", lambda seconds: None), \
                 unittest.mock.patch.object(runner, "LAUNCH_SECONDS", 0.5), \
                 unittest.mock.patch.object(runner, "CALLER_SECONDS", 0.5), \
                 unittest.mock.patch.object(runner, "open_guest", lambda options, adb, private: (image, lambda: None)), \
                 unittest.mock.patch.object(runner.probe, "build_apk", self.build), \
                 unittest.mock.patch.object(runner.probe, "build_caller_apk", self.build_caller):
-            runner.run(options, "adb", pathlib.Path(tempfile.mkdtemp(prefix="uml-appshort-run-")), report)
+            runner.run(options, "adb", pathlib.Path(private), report)
         self.image = image
         return {name: status for name, status, _ in report.rows}
 
@@ -1039,13 +1038,14 @@ class Steps(Fixture):
                 image.deviation = deviation
                 report = runner.Report()
                 with contextlib.redirect_stdout(io.StringIO()), \
+                        tempfile.TemporaryDirectory(prefix="uml-appshort-run-") as private, \
                         unittest.mock.patch.object(runner.time, "sleep", lambda seconds: None), \
                         unittest.mock.patch.object(runner, "LAUNCH_SECONDS", 0.5), \
                         unittest.mock.patch.object(runner, "CALLER_SECONDS", 0.5), \
                         unittest.mock.patch.object(runner, "open_guest", lambda options, adb, private: (image, lambda: None)), \
                         unittest.mock.patch.object(runner.probe, "build_apk", self.build), \
                         unittest.mock.patch.object(runner.probe, "build_caller_apk", self.build_caller):
-                    runner.run(types_namespace(), "adb", pathlib.Path(tempfile.mkdtemp(prefix="uml-appshort-run-")), report)
+                    runner.run(types_namespace(), "adb", pathlib.Path(private), report)
                 details = {name: (status, detail) for name, status, detail in report.rows}
                 status, detail = details["the command writes nothing and is denied nothing"]
                 self.assertEqual("PASS", status, detail)

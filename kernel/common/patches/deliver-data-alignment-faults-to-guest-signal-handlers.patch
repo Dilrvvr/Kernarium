@@ -10,7 +10,7 @@ Subject: [PATCH] deliver data-alignment faults to guest signal handlers
  3 files changed, 30 insertions(+), 8 deletions(-)
 
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 6afff7419224aeea55b36a62d15803f1099959fc..d0b15a1c077737bfc9c88b7bbadd8fe7132f07b1 100644
+index aa300a51ccd82673bac14278ad35f78cd81641df..87b9a1dbcf77871bd0f31ce4533c7958bbe3fdb0 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -23,8 +23,8 @@
@@ -33,7 +33,7 @@ index 6afff7419224aeea55b36a62d15803f1099959fc..d0b15a1c077737bfc9c88b7bbadd8fe7
  /* Linux asm-generic/siginfo.h ABI value.  This host-side file includes
   * Darwin's signal.h, where the guest-only SEGV_CPERR name is unavailable. */
  #define DARWIN_GUEST_SEGV_CPERR 10
-@@ -553,6 +555,24 @@ void userspace(struct uml_pt_regs *registers)
+@@ -570,6 +572,24 @@ void userspace(struct uml_pt_regs *registers)
  			registers->is_user = 0;
  			break;
  		}
@@ -58,7 +58,7 @@ index 6afff7419224aeea55b36a62d15803f1099959fc..d0b15a1c077737bfc9c88b7bbadd8fe7
  		case DARWIN_UML_EVENT_PC_ALIGNMENT:
  		{
  			siginfo_t signal_info = { 0 };
-@@ -564,13 +584,13 @@ void userspace(struct uml_pt_regs *registers)
+@@ -581,13 +601,13 @@ void userspace(struct uml_pt_regs *registers)
  			registers->faultinfo.error_code = 0;
  			registers->faultinfo.cr2 = UPT_IP(registers);
  			registers->faultinfo.trap_no = 0;

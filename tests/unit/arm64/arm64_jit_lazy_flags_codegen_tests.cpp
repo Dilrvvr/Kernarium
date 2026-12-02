@@ -231,7 +231,10 @@ void compare_memory_select_keeps_flags_on_both_tlb_paths() {
                                  return word == 0xd63f'0200U;
                                }),
           "returning TLB miss call leaked into the hot memory path");
-  require(std::ranges::count(memory_path, 0xca01'0042U) == 1,
+  /* eor x2, x2, x8, lsr #page_shift */
+  constexpr std::uint32_t tag_difference =
+      0xca40'0042U | (DARWIN_UML_GUEST_PAGE_SHIFT << 10U) | (8U << 16U);
+  require(std::ranges::count(memory_path, tag_difference) == 1,
           "hot TLB tag matching is not one EOR/CBNZ sequence");
   require(std::ranges::count_if(memory_path, is_tlb_tag_data_pair_load) == 1,
           "hot TLB way does not load its tag and backing delta as one pair");
@@ -245,7 +248,7 @@ void compare_memory_select_keeps_flags_on_both_tlb_paths() {
   const auto cold =
       std::span<const std::uint32_t>{compiled.words}.subspan(
           compiled.hot_words);
-  require(std::ranges::count(cold, 0xca01'0042U) == 0 &&
+  require(std::ranges::count(cold, tag_difference) == 0 &&
               std::ranges::count_if(cold, is_tlb_tag_data_pair_load) == 0,
           "the deferred path holds a TLB probe of its own");
   std::size_t returning_miss_calls = 0;

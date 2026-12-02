@@ -48,10 +48,17 @@ struct HomeView: View {
                 }
             }
             .background(Color(.systemGroupedBackground))
+            // The control under the JIT status comes and goes with the wait:
+            // the rows below it slide instead of jumping.
+            .animation(reduceMotion ? nil : .default, value: model.jitTurnOnOffered)
             .navigationTitle("Andarium")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
+                    #if FEEDBACK_MAIL
+                    HomeToolbarMenu()
+                    #else
                     HomeInfoButton()
+                    #endif
                 }
             }
             // Looks for a newer version of Andarium a few seconds after Home
@@ -68,10 +75,11 @@ struct HomeView: View {
                 case .resize: ResizeSheet()
                 case .system: SystemSheet()
                 case .resolution: ResolutionSheet()
+                case .screenArea: ScreenAreaSheet()
                 case .info: InfoSheet(page: hints.infoPage)
                 case .snapshots: SnapshotsSheet()
                 case .whatsNew:
-                    WhatsNewSheet(releases: model.whatsNew.announced)
+                    WhatsNewSheet(opening: model.whatsNew)
                         .modifier(ZoomFrom(id: Self.ribbonID, namespace: whatsNewZoom, enabled: !reduceMotion))
                 case .appUpdate:
                     if let notice = model.appUpdate {
@@ -82,10 +90,15 @@ struct HomeView: View {
             .environment(model)
             .foldSheet(model)
         }
+        #if FEEDBACK_MAIL
+        .sendFeedbackSheet(model)
+        #endif
         .microphoneAccessAlert()
         .locationAccessAlert()
         .cameraAccessAlert()
+        .bluetoothAccessAlert()
         .rootWarningAlert()
+        .rootSafeStartAlert()
         .alert("Erase virtual machine?", isPresented: $model.confirmingErase) {
             Button("Erase virtual machine", role: .destructive) { model.erase() }
             Button("Cancel", role: .cancel) {}
@@ -213,11 +226,12 @@ struct HomeView: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// Performance (120 Hz, AOT where the build carries it, and JIT), right below
-    /// Virtual machine.
+    /// Performance (120 Hz and JIT), right below Virtual machine, and Background
+    /// (what Android does when Andarium is left) below it.
     @ViewBuilder
     private var developmentSections: some View {
         HomePerformanceSection()
+        BackgroundSection()
     }
 
     /// Capabilities, Root and Backup: what the guest may use.
@@ -245,6 +259,9 @@ struct HomeView: View {
                 text: DeviceRequirement.explanation(deviceName: model.host.name)
             )
         }
+        // It explains the memory row of Virtual machine just below, so it
+        // comes right after the chip card.
+        EntitlementNoticeCard()
         if let restored = model.restoredSnapshot {
             NoticeCard(
                 symbol: "clock.arrow.circlepath", color: .accentColor,
@@ -271,11 +288,7 @@ struct HomeView: View {
             NoticeCard(
                 symbol: "exclamationmark.triangle.fill", color: .orange,
                 title: MemoryWarning.title,
-                text: MemoryWarning.explanation(
-                    memoryMiB: guest.memoryMiB,
-                    safeMiB: model.host.memory.safeMemoryMiB(vCPUs: guest.cores),
-                    deviceName: model.host.name
-                )
+                text: MemoryWarning.explanation(safeMiB: model.host.memory.safeMemoryMiB(vCPUs: guest.cores))
             )
         }
         if let denial = model.networkDenialShowing {
@@ -297,10 +310,22 @@ struct HomeView: View {
             NoticeCard(
                 symbol: "arrow.down.circle.fill", color: .accentColor,
                 title: String(localized: "System image updated"),
-                text: String(localized: "Andarium system image is updated to \(ReleaseLabel.revision(of: release)). The next start finishes the update and takes a little longer.")
+                text: String(localized: "Updated to \(ReleaseLabel.revision(of: release)). The next start takes a little longer to finish it.")
             )
-        case .unfinishedUpdate(let release, let canRetry, let canRestore):
-            UnfinishedUpdateCard(release: release, canRetry: canRetry, canRestore: canRestore)
+            // A guest that boots Magisk is told once to take a snapshot first.
+            if model.rootUpdateNoticeIsShown(to: release) {
+                NoticeCard(
+                    symbol: RootRow.symbol, color: .orange,
+                    title: RootWords.updateTitle, text: RootWords.updateText,
+                    action: NoticeAction(
+                        label: RootWords.takeSnapshot, identifier: "root-update-take-snapshot",
+                        perform: { model.takeSnapshotBeforeRootedUpdate() }),
+                    onClose: { withAnimation { model.closeRootUpdateNotice(for: release) } }
+                )
+                .accessibilityIdentifier("home-root-update-notice")
+            }
+        case .unfinishedUpdate(_, let canRetry, let canRestore):
+            UnfinishedUpdateCard(canRetry: canRetry, canRestore: canRestore)
         case .blocked(let reason):
             NoticeCard(
                 symbol: "exclamationmark.triangle.fill", color: .orange,
@@ -433,15 +458,19 @@ struct IconTile: View {
     }
 
     private let glyph: Glyph
+    private let glyphSize: CGFloat
     let color: Color
 
     init(symbol: String, color: Color = .accentColor) {
         glyph = .symbol(symbol)
+        glyphSize = 16
         self.color = color
     }
 
-    init(asset: String, color: Color = .accentColor) {
+    /// `glyphSize` is the side of the square the image is fitted in.
+    init(asset: String, glyphSize: CGFloat = 16, color: Color = .accentColor) {
         glyph = .asset(asset)
+        self.glyphSize = glyphSize
         self.color = color
     }
 
@@ -463,7 +492,7 @@ struct IconTile: View {
             Image(name)
                 .resizable()
                 .scaledToFit()
-                .frame(width: 16, height: 16)
+                .frame(width: glyphSize, height: glyphSize)
                 .foregroundStyle(.white)
         }
     }
@@ -498,6 +527,11 @@ struct WelcomeView: View {
                 )
                 .frame(maxWidth: 400)
                 .padding(.top, 20)
+            }
+            if model.entitlementNoticeShowing != nil {
+                EntitlementNoticeCard()
+                    .frame(maxWidth: 400)
+                    .padding(.top, 20)
             }
             Button {
                 model.sheet = .create
@@ -544,6 +578,8 @@ struct NoticeCard: View {
     var action: NoticeAction?
     /// A second button beside the first (`RootNoticeCard`).
     var secondAction: NoticeAction?
+    /// A third one, for the paused card that offers a safe start.
+    var thirdAction: NoticeAction?
     /// What VoiceOver says for the close button.
     var closeLabel = String(localized: "Dismiss")
     var onClose: (() -> Void)?
@@ -556,12 +592,25 @@ struct NoticeCard: View {
                 .frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
+                // A short place (the cover of a folding phone) never cuts the title short.
                 Text(title.keepingTogether).font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(text.keepingTogether)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if let action, let secondAction {
+                if let action, let secondAction, let thirdAction {
+                    // Three buttons share a line while all fit, and stack otherwise.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            actionButton(action); actionButton(secondAction); actionButton(thirdAction)
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            actionButton(action); actionButton(secondAction); actionButton(thirdAction)
+                        }
+                    }
+                    .padding(.top, 8)
+                } else if let action, let secondAction {
                     // Two buttons share a line while both fit, and stack otherwise.
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) { actionButton(action); actionButton(secondAction) }
@@ -600,7 +649,6 @@ struct NoticeCard: View {
 /// button, Restore, puts the data back to what the update started from.
 struct UnfinishedUpdateCard: View {
     @Environment(AppModel.self) private var model
-    let release: String
     let canRetry: Bool
     let canRestore: Bool
 
@@ -618,14 +666,21 @@ struct UnfinishedUpdateCard: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if safeStartOffered {
+                        Text(RootWords.unfinishedSafe)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .accessibilityElement(children: .combine)
             }
-            if canRestore {
-                Button("Restore") { Task { await model.restoreUpdate() } }
-                    .buttonStyle(.glass)
-                    .controlSize(.regular)
-                    .accessibilityIdentifier("home-update-restore")
+            if safeStartOffered || canRestore {
+                // Two buttons share a line while both fit, and stack otherwise.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { safeStartButton; restoreButton }
+                    VStack(alignment: .leading, spacing: 8) { safeStartButton; restoreButton }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -633,17 +688,40 @@ struct UnfinishedUpdateCard: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 22))
     }
 
+    /// "Start in safe mode" rides on this card only when no Root card is up
+    /// (which carries it) and the update can be tried again.
+    private var safeStartOffered: Bool {
+        canRetry && model.rootSafeStartOffered && model.rootAttention == nil
+    }
+
+    @ViewBuilder private var safeStartButton: some View {
+        if safeStartOffered {
+            Button(RootWords.safeStart) { model.askSafeStart() }
+                .buttonStyle(.glass)
+                .controlSize(.regular)
+                .accessibilityIdentifier("home-update-safe-start")
+        }
+    }
+
+    @ViewBuilder private var restoreButton: some View {
+        if canRestore {
+            Button("Restore") { Task { await model.restoreUpdate() } }
+                .buttonStyle(.glass)
+                .controlSize(.regular)
+                .accessibilityIdentifier("home-update-restore")
+        }
+    }
+
     private var text: String {
-        let revision = ReleaseLabel.revision(of: release)
-        return switch (canRetry, canRestore) {
+        switch (canRetry, canRestore) {
         case (true, true):
-            String(localized: "The update to \(revision) did not finish. Update and start tries it again, or Restore puts back your data from before the update.")
+            String(localized: "Restore puts back your data from before the update.")
         case (true, false):
-            String(localized: "The update to \(revision) did not finish. Update and start tries it again, or erase the virtual machine to start over.")
+            String(localized: "Update and start tries again, or erase the virtual machine to start over.")
         case (false, true):
-            String(localized: "This app version carries a different release than the update that did not finish. Restore puts back your data from before it, or erase the virtual machine to start over.")
+            String(localized: "This app version can’t finish it. Restore puts back your data from before the update, or erase the virtual machine to start over.")
         case (false, false):
-            String(localized: "The update to \(revision) did not finish, and nothing from before it is left to put back. Erase the virtual machine to start over.")
+            String(localized: "No data from before the update is left to restore. Erase the virtual machine to start over.")
         }
     }
 }

@@ -18,7 +18,7 @@ uml_add_integration_test(NAME apple-audio-interruption
         --sink-directory ${PROJECT_SOURCE_DIR}/darwin/device/audio
         --include-directory ${PROJECT_SOURCE_DIR}/darwin
         --deployment-target 27.0
-    LABELS audio TIMEOUT 840)
+    LABELS audio TIMEOUT 1560)
 set_tests_properties(apple-audio-interruption PROPERTIES SKIP_RETURN_CODE 77)
 uml_add_integration_test(NAME apple-audio-interruption-ios26
     COMMAND ${Python3_EXECUTABLE}
@@ -27,5 +27,5 @@ uml_add_integration_test(NAME apple-audio-interruption-ios26
         --include-directory ${PROJECT_SOURCE_DIR}/darwin
         --deployment-target 26.0 --runtime-major 26
         --legacy-session-notifications
-    LABELS audio TIMEOUT 840)
+    LABELS audio TIMEOUT 1560)
 set_tests_properties(apple-audio-interruption-ios26 PROPERTIES SKIP_RETURN_CODE 77)

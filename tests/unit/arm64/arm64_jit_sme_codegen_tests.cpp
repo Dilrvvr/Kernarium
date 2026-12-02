@@ -224,7 +224,8 @@ void check_translation(const jit_test::CompiledCode &code, std::uint8_t mode,
   std::size_t enters = 0;
   /* Translated code after a helper would run outside streaming mode with
    * the guest's state spilled, so every helper must be terminal: the next
-   * call after it is the epilogue's leave. */
+   * call after it is the epilogue's leave, in line or at the branch to
+   * it. */
   bool after_helper = false;
   for (std::size_t index = 0; index < code.executable_words; ++index) {
     const auto word = code.words[index];
@@ -265,6 +266,20 @@ void check_translation(const jit_test::CompiledCode &code, std::uint8_t mode,
       require(index >= 7U && code.words[index - 5U] == blr_x16);
       require(callee(code, index - 5U) == Callee::leave);
       require(code.words[index - 7U] == reload_cpu);
+    }
+    if (streaming && after_helper && (word & 0xfc00'0000U) == 0x1400'0000U) {
+      /* An exit after the first branches to the translation's one
+       * epilogue, which begins with that same reload and leave. */
+      const auto displacement =
+          static_cast<std::int32_t>(word << 6U) >> 6;
+      const auto epilogue = static_cast<std::size_t>(
+          static_cast<std::ptrdiff_t>(index) + displacement);
+      require(epilogue + 2U < code.executable_words &&
+              code.words[epilogue] == reload_cpu &&
+              code.words[epilogue + 2U] == blr_x16 &&
+              callee(code, epilogue + 2U) == Callee::leave);
+      after_helper = false;
+      continue;
     }
     if (word != blr_x16)
       continue;

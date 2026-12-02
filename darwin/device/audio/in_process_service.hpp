@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "audio_background.hpp"
 #include "in_process_vhost_user_service.hpp"
 #include "microphone_switch.hpp"
 
@@ -22,6 +23,10 @@ struct ServiceOptions final {
     /* The user's Microphone setting. Without one the guest records silence
      * and the product never touches the microphone. */
     std::shared_ptr<MicrophoneSwitch> microphone;
+    /* The mode of the output in the background and the channel that reports
+     * the guest's sound (audio_background.hpp). Without one the output has
+     * only its foreground behaviour and reports nothing. */
+    std::shared_ptr<AudioBackground> background;
 };
 
 [[nodiscard]] std::unique_ptr<uml::gpu::InProcessVhostUserService>

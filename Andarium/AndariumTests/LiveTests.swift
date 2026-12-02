@@ -74,6 +74,21 @@ struct ConsoleSinkTests {
         }
     }
 
+    private nonisolated final class Count: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var n: Int { lock.withLock { value } }
+        func bump() { lock.withLock { value += 1 } }
+    }
+
+    /// What happened, in the order it was reported.
+    private nonisolated final class Order: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seen: [String] = []
+        var events: [String] { lock.withLock { seen } }
+        func add(_ event: String) { lock.withLock { seen.append(event) } }
+    }
+
     @Test func milestonesArriveFromAnyThreadInOrder() async {
         let collector = Collector()
         let sink = ConsoleSink { collector.add($0, $1, $2) }
@@ -92,6 +107,78 @@ struct ConsoleSinkTests {
         #expect(collector.recoveryStarts == 1)
         sink.feed(Data("init: processing action (sys.boot_completed=1) from (/x:1)\n".utf8))
         #expect(collector.bootCompletions == 1 && collector.recoveryStarts == 1)
+    }
+
+    @Test func initsRecordOfAnAcceptedShutdownIsHeardOnceHoweverTheConsoleSplitsIt() {
+        let collector = Collector()
+        let down = Count()
+        let sink = ConsoleSink(report: { collector.add($0, $1, $2) }, goingDown: { down.bump() })
+        sink.feed(Data("init: processing action (sys.boot_completed=1) from (/x:1)\n".utf8))
+        sink.feed(Data("libbinder: Shutdown prevented by forcePersist override flag.\n".utf8))
+        #expect(down.n == 0, "no other line is a power-off")
+        // init receives the request before it has judged it: that is not yet Android going down.
+        sink.feed(Data("[  127.889770][   T84] init: Received sys.powerctl='shutdown,' from pid: 571 (system_server)\n".utf8))
+        #expect(down.n == 0, "a request init may still refuse is no power-off")
+        sink.feed(Data("[  127.890463][    T1] init: Clear action queue and start sh".utf8))
+        #expect(down.n == 0, "a line is read when it is complete")
+        sink.feed(Data("utdown trigger\n".utf8))
+        #expect(down.n == 1)
+        #expect(collector.bootCompletions == 1, "and the power-off is no boot completion")
+    }
+
+    @Test func aPowerRequestThatInitRefusesIsNoPowerOff() {
+        let down = Count()
+        let sink = ConsoleSink(report: { _, _, _ in }, goingDown: { down.bump() })
+        sink.feed(Data("""
+            [  127.889770][   T84] init: Received sys.powerctl='reboot,userspace' from pid: 571 (sh)
+            [  127.889900][   T84] init: Unable to set property 'sys.powerctl' from uid:2000 gid:2000 pid:571: \
+            Userspace reboot is deprecated.
+
+            """.utf8))
+        #expect(down.n == 0)
+    }
+
+    /// What a read of the console reports of two lines: the completion of Android's boot, and init's record of a
+    /// shutdown. The sink hands them on in the order of their lines, in one read or in two.
+    @Test func completionAndGoingDownAreHandedOnInTheOrderOfTheirLines() {
+        let completion = "[   22.9][    T1] init: processing action (sys.boot_completed=1) from (/x:1)\n"
+        let record = "[  127.9][    T1] init: Clear action queue and start shutdown trigger\n"
+        let cases: [(lines: [String], expected: [String])] = [
+            ([completion, record], ["up", "down"]),
+            ([record, completion], ["down", "up"]),
+        ]
+        for (lines, expected) in cases {
+            for oneRead in [true, false] {
+                let order = Order()
+                let sink = ConsoleSink(
+                    report: { _, completed, _ in if completed { order.add("up") } },
+                    goingDown: { order.add("down") })
+                if oneRead {
+                    sink.feed(Data(lines.joined().utf8))
+                } else {
+                    for line in lines { sink.feed(Data(line.utf8)) }
+                }
+                #expect(order.events == expected, "\(expected) in \(oneRead ? "one read" : "two")")
+            }
+        }
+    }
+
+    @Test func theMilestonesAroundAGoingDownAreHandedOnWithTheLinesTheyCameWith() {
+        // The boot's milestones before the record are reported before it, those after it after, and a chunk with
+        // none of them reports nothing more.
+        let order = Order()
+        let sink = ConsoleSink(
+            report: { milestones, completed, _ in order.add("report \(milestones.count) \(completed ? "up" : "-")") },
+            goingDown: { order.add("down") })
+        sink.feed(Data("""
+            [    0.0] Linux version 6.18.54 (clang)
+            [    0.6][    T1] init: init first stage started!
+            [  127.9][    T1] init: Clear action queue and start shutdown trigger
+            [  128.0][    T1] init: Entering shutdown mode
+            [  129.0] Linux version 6.18.54 (clang)
+
+            """.utf8))
+        #expect(order.events == ["report 2 -", "down", "report 1 -"])
     }
 }
 

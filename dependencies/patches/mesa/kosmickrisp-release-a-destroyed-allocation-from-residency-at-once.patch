@@ -164,7 +164,7 @@ index d595b8a606cdcd547dd3c8b75fc9e40aedfd27d9..ed0a65c9d0fa19e8a439d473f052b2d6
           if (recording)
              kk_completed_recording_unref(recording);
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 6ae1f164327f924a1675ac28d68dfc0453c071ea..34a1c315eb79ed07db4d1ef8d620c2fe0c920545 100644
+index ac065196b3c6d9094c1f3f029346001888c8c60b..07a6ddc1cc762571c2d37e6cc60a9d64c6317f9e 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -1083,6 +1083,43 @@ if with_tests

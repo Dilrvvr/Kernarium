@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 /* What tells one installation of the Android guest from another: the serial
- * number and eth0's hardware address, their formats, the file that keeps them
- * beside the data disk, and when a start keeps, makes or replaces it. Every
- * value here is synthetic; no test states a value of a real installation. */
+ * number and eth0's hardware address, the Bluetooth controller's address and
+ * salt, their formats, the files that keep them beside the data disk (the
+ * identity file, which every earlier build also reads and which a start never
+ * changes for the Bluetooth values, and the Bluetooth file bound to it), and
+ * when a start keeps, makes or replaces them. Every value here is synthetic; no
+ * test states a value of a real installation. */
 
 #include "android_boot.hpp"
 #include "android_identity.hpp"
@@ -29,8 +32,12 @@
 #include <utility>
 #include <vector>
 
+#include <csignal>
 #include <fcntl.h>
+#include <functional>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace {
@@ -43,6 +50,24 @@ using uml::testing::requireThrows;
 constexpr std::string_view goodContent{
 	"{\n  \"ethernet_mac\": \"02:aa:bb:cc:dd:ee\",\n  \"schema\": 1,\n"
 	"  \"serialno\": \"0123456789abcdef\"\n}\n"};
+
+/* The two values of the Bluetooth identity the tests use, and the Bluetooth
+ * file that holds them for the installation of goodContent. */
+constexpr android::MacAddress goodBluetoothAddress{
+	0x06, 0x11, 0x22, 0x33, 0x44, 0x55};
+constexpr std::string_view goodSaltText{
+	"00112233445566778899aabbccddeeff"
+	"ffeeddccbbaa99887766554433221100"};
+constexpr std::string_view goodBluetoothContent{
+	"{\n  \"bluetooth_address\": \"06:11:22:33:44:55\",\n"
+	"  \"bluetooth_salt\": "
+	"\"00112233445566778899aabbccddeeffffeeddccbbaa99887766554433221100\",\n"
+	"  \"schema\": 1,\n  \"serialno\": \"0123456789abcdef\"\n}\n"};
+
+android::BluetoothIdentity goodBluetooth()
+{
+	return {goodBluetoothAddress, *android::parseBluetoothSalt(goodSaltText)};
+}
 
 void writeText(const fs::path &path, std::string_view text)
 {
@@ -719,6 +744,1077 @@ void testTwoStartsOfOneInstallation(const fs::path &directory, const fs::path &f
 			"the disk was not made exactly once");
 		require(android::readIdentityFile(installation / "identity.json") ==
 			one.identity.identity);
+		require(one.identity.bluetooth && one.identity.bluetooth == two.identity.bluetooth,
+			"two starts of one installation have different Bluetooth values");
+		require(android::readBluetoothFile(installation / "identity.json.bluetooth",
+						   *one.identity.identity.serial) ==
+			one.identity.bluetooth);
+	}
+}
+
+/* The names in `directory`, sorted. */
+std::vector<std::string> namesIn(const fs::path &directory)
+{
+	std::vector<std::string> names;
+	for (const auto &entry : fs::directory_iterator{directory})
+		names.push_back(entry.path().filename().string());
+	std::sort(names.begin(), names.end());
+	return names;
+}
+
+/* The names in `directory` that belong to an installation's identity. */
+std::vector<std::string> identityNamesIn(const fs::path &directory)
+{
+	auto names = namesIn(directory);
+	std::erase_if(names, [](const std::string &name) { return !name.starts_with("identity"); });
+	return names;
+}
+
+std::string replaced(std::string text, std::string_view from, std::string_view to)
+{
+	const auto at = text.find(from);
+	require(at != std::string::npos, "the text to replace is not there");
+	text.replace(at, from.size(), to);
+	return text;
+}
+
+void testBluetoothFormat()
+{
+	using android::MacAddress;
+	require(android::validBluetoothAddress(goodBluetoothAddress));
+	require(android::validBluetoothAddress(MacAddress{0xfe, 0xff, 0xff, 0xff, 0xff, 0xff}));
+	require(android::validBluetoothAddress(MacAddress{0x02, 0, 0, 0, 0, 1}));
+	/* The user network's default and the router's addresses are no concern of
+	 * a Bluetooth controller. */
+	require(android::validBluetoothAddress(android::defaultEthernetMac));
+	require(android::validBluetoothAddress(MacAddress{0x52, 0x55, 0x0a, 0x00, 0x02, 0x02}));
+	require(!android::validBluetoothAddress(MacAddress{0x02, 0, 0, 0, 0, 0}));
+	for (const std::uint8_t first : {0x00, 0x01, 0x03, 0x04, 0x07, 0xf1, 0xff})
+		require(!android::validBluetoothAddress(MacAddress{first, 0xaa, 0xbb, 0xcc, 0xdd, 0xee}),
+			"a Bluetooth address that is not locally administered unicast is taken");
+
+	android::BluetoothSalt salt{};
+	require(!android::validBluetoothSalt(salt), "an all-zero salt is taken");
+	salt[31] = 1;
+	require(android::validBluetoothSalt(salt));
+	salt = {};
+	salt[0] = 0x80;
+	require(android::validBluetoothSalt(salt));
+
+	const auto parsed = android::parseBluetoothSalt(goodSaltText);
+	require(parsed && android::formatBluetoothSalt(*parsed) == goodSaltText);
+	require((*parsed)[0] == 0x00 && (*parsed)[1] == 0x11 && (*parsed)[31] == 0x00 &&
+		(*parsed)[16] == 0xff);
+	std::string upper{goodSaltText};
+	for (auto &character : upper)
+		if (character >= 'a' && character <= 'f')
+			character = static_cast<char>(character - 'a' + 'A');
+	require(android::parseBluetoothSalt(upper) == parsed, "either case of the digits");
+	for (const std::string &bad :
+	     {std::string{}, std::string{goodSaltText.substr(1)},
+	      std::string{goodSaltText} + "0", std::string{goodSaltText.substr(0, 32)},
+	      std::string(64, 'g'), std::string(63, '0') + "x",
+	      std::string{" "} + std::string{goodSaltText.substr(1)},
+	      std::string{goodSaltText.substr(0, 62)} + "\n0"})
+		require(!android::parseBluetoothSalt(bad), "a salt text is taken: " + bad);
+	/* A valid text of zeros parses (it is a salt) and is then not valid. */
+	const auto zero = android::parseBluetoothSalt(std::string(64, '0'));
+	require(zero && !android::validBluetoothSalt(*zero));
+}
+
+/* Generated Bluetooth values have the shape the design fixes, and the bits
+ * come from the source. */
+void testBluetoothGeneration()
+{
+	/* The address from the first six bytes (the two low bits of the first are
+	 * set: locally administered, unicast), the salt from the next 32. */
+	std::vector<std::uint8_t> bytes{0xf1, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5};
+	for (std::uint8_t index = 0; index < 32; ++index)
+		bytes.push_back(static_cast<std::uint8_t>(0x40 + index));
+	auto made = android::generateBluetoothIdentity(scripted(bytes));
+	require((made.address == android::MacAddress{0xf2, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5}));
+	require(made.salt[0] == 0x40 && made.salt[31] == 0x5f);
+
+	/* An address of the platform's "no address" is asked for again, and so is
+	 * a salt of zeros. */
+	std::vector<std::uint8_t> again{0x02, 0, 0, 0, 0, 0, 0x0a, 9, 9, 9, 9, 9};
+	for (int index = 0; index < 32; ++index)
+		again.push_back(0);
+	for (std::uint8_t index = 0; index < 32; ++index)
+		again.push_back(static_cast<std::uint8_t>(index + 1));
+	made = android::generateBluetoothIdentity(scripted(again));
+	require((made.address == android::MacAddress{0x0a, 9, 9, 9, 9, 9}));
+	require(made.salt[0] == 1 && made.salt[31] == 32);
+
+	/* A source that never gives a usable address, or only zeros for the salt,
+	 * is an error, not a loop. */
+	requireThrows<std::runtime_error>([] {
+		(void)android::generateBluetoothIdentity(scripted({0}));
+	});
+	auto onlyZeroSalt = [calls = 0](std::span<std::uint8_t> out) mutable {
+		const bool salt = out.size() == 32U;
+		for (std::size_t index = 0; index < out.size(); ++index)
+			out[index] = salt ? 0 : static_cast<std::uint8_t>(index + 1 + calls);
+		if (!salt)
+			++calls;
+	};
+	requireThrows<std::runtime_error>(
+		[&] { (void)android::generateBluetoothIdentity(onlyZeroSalt); });
+
+	/* generateIdentity stays what it was: the serial number and the address of
+	 * eth0, with no Bluetooth value among them. */
+	const auto identity = android::generateIdentity(scripted({
+		0x00, 0x11, 0x22, 0x33, 0xaa, 0xbb, 0xcc, 0xdd,
+		0xff, 0x01, 0x02, 0x03, 0x04, 0x05}));
+	require(identity.serial == "00112233aabbccdd");
+	require((identity.ethernetMac == android::MacAddress{0xfe, 0x01, 0x02, 0x03, 0x04, 0x05}));
+
+	/* With the system's source every value is well formed and no two of a
+	 * thousand are alike (46 address bits, 256 salt bits). */
+	std::set<std::string> addresses;
+	std::set<std::string> salts;
+	for (int index = 0; index < 1000; ++index) {
+		const auto values = android::generateBluetoothIdentity(android::systemRandom);
+		require(android::validBluetoothAddress(values.address));
+		require((values.address[0] & 0x03U) == 0x02U);
+		require(android::validBluetoothSalt(values.salt));
+		addresses.insert(android::formatMac(values.address));
+		salts.insert(android::formatBluetoothSalt(values.salt));
+	}
+	require(addresses.size() == 1000U && salts.size() == 1000U);
+}
+
+/* The Bluetooth file: its layout, and that anything that is not a valid file
+ * made for the installation's serial number is absent, never an error. */
+void testBluetoothFile(const fs::path &directory)
+{
+	const auto file = directory / "identity.json.bluetooth";
+	const std::string serial{"0123456789abcdef"};
+	require(android::bluetoothFile(directory / "identity.json") == file);
+	/* The path comes from the identity file's own: another name has a Bluetooth
+	 * file of its own beside it, and none is another's. */
+	require(android::bluetoothFile(directory / "A.json") == directory / "A.json.bluetooth");
+	require(android::bluetoothFile(directory / "B.json") == directory / "B.json.bluetooth");
+	require(android::bluetoothFile(directory / "identity.json.bluetooth") ==
+		directory / "identity.json.bluetooth.bluetooth");
+	/* It starts with the identity file's name: what removes the identity by
+	 * that prefix removes it. */
+	require(file.filename().string().starts_with(android::identityFileName));
+	require(!android::readBluetoothFile(file, serial));
+
+	android::writeBluetoothFile(file, serial, goodBluetooth());
+	require(readText(file) == goodBluetoothContent);
+	struct stat details {};
+	require(stat(file.c_str(), &details) == 0 && (details.st_mode & 0777U) == 0600U);
+	require(android::readBluetoothFile(file, serial) == goodBluetooth());
+	require(namesIn(directory) == std::vector<std::string>{"identity.json.bluetooth"},
+		"a write left a file behind");
+	/* Made for one serial number, absent for any other, exactly. */
+	for (const std::string_view other :
+	     {"fedcba9876543210", "0123456789ABCDEF", "0123456789abcde", "0123456789abcdef0", ""})
+		require(!android::readBluetoothFile(file, other), "another serial number's file is used");
+
+	/* Written again over itself, with the values and the serial it is given. */
+	const android::BluetoothIdentity other{
+		android::MacAddress{0x0e, 1, 2, 3, 4, 5},
+		*android::parseBluetoothSalt(std::string(63, '0') + "1")};
+	android::writeBluetoothFile(file, "fedcba9876543210", other);
+	require(android::readBluetoothFile(file, "fedcba9876543210") == other);
+	require(!android::readBluetoothFile(file, serial));
+	android::writeBluetoothFile(file, serial, goodBluetooth());
+
+	/* Values and a serial number that are no values are refused, and the file
+	 * is not touched. */
+	const auto zeroSalt = android::BluetoothIdentity{goodBluetoothAddress, {}};
+	const auto noAddress = android::BluetoothIdentity{
+		android::MacAddress{0x02, 0, 0, 0, 0, 0}, goodBluetooth().salt};
+	const auto multicast = android::BluetoothIdentity{
+		android::MacAddress{0x07, 1, 2, 3, 4, 5}, goodBluetooth().salt};
+	for (const auto &values : {zeroSalt, noAddress, multicast})
+		requireThrows<std::invalid_argument>(
+			[&] { android::writeBluetoothFile(file, serial, values); });
+	for (const std::string_view bad : {"", "unknown", "abc def", "abcde"})
+		requireThrows<std::invalid_argument>(
+			[&] { android::writeBluetoothFile(file, bad, goodBluetooth()); });
+	require(readText(file) == goodBluetoothContent);
+	require(namesIn(directory) == std::vector<std::string>{"identity.json.bluetooth"});
+
+	/* Another order of the members and other spacing are read. */
+	writeText(file,
+		  "{\"serialno\":\"0123456789abcdef\",\"bluetooth_salt\":\"" +
+			  std::string{goodSaltText} +
+			  "\",\"schema\":1,\"bluetooth_address\":\"06:11:22:33:44:55\"}");
+	require(android::readBluetoothFile(file, serial) == goodBluetooth());
+	/* Either case of the digits. */
+	writeText(file, replaced(replaced(std::string{goodBluetoothContent}, "06:11:22:33:44:55",
+					  "06:11:22:33:44:5A"), "aabbcc", "AABBCC"));
+	const auto uppercased = android::readBluetoothFile(file, serial);
+	require(uppercased && uppercased->address[5] == 0x5a && uppercased->salt[10] == 0xaa && uppercased->salt[11] == 0xbb);
+
+	/* Anything else is absent: damaged, of another schema or shape, or with
+	 * values that are none. */
+	const std::string good{goodBluetoothContent};
+	const std::string zeros(64, '0');
+	const std::vector<std::string> damaged{
+		"", "{", "[]", "null", good.substr(0, good.size() - 3), good + "{}",
+		good.substr(0, good.find('}')) + ",\n  \"extra\": 1\n}\n",
+		replaced(good, "\"schema\": 1", "\"schema\": 2"),
+		replaced(good, "\"schema\": 1", "\"schema\": 0"),
+		replaced(good, "\"schema\": 1", "\"schema\": \"1\""),
+		replaced(good, "  \"schema\": 1,\n", ""),
+		replaced(good, "  \"bluetooth_salt\": \"" + std::string{goodSaltText} + "\",\n", ""),
+		replaced(good, "\"bluetooth_address\"", "\"bluetooth_salt\""),
+		replaced(good, "\"serialno\": \"0123456789abcdef\"", "\"serialno\": 123456"),
+		replaced(good, "\"06:11:22:33:44:55\"", "5"),
+		replaced(good, "06:11:22:33:44:55", "02:00:00:00:00:00"),
+		replaced(good, "06:11:22:33:44:55", "07:11:22:33:44:55"),
+		replaced(good, "06:11:22:33:44:55", "06:11:22:33:44"),
+		replaced(good, "06:11:22:33:44:55", "06-11-22-33-44-55"),
+		replaced(good, goodSaltText, zeros),
+		replaced(good, goodSaltText, zeros.substr(1)),
+		replaced(good, goodSaltText, std::string{goodSaltText} + "0"),
+		replaced(good, goodSaltText, std::string(64, 'g')),
+		replaced(good, "\"0011", "\"\\u0011"),
+		good + std::string(5000, ' ')};
+	for (const auto &text : damaged) {
+		writeText(file, text);
+		require(!android::readBluetoothFile(file, serial),
+			"a file that is not a valid one was used: " + text.substr(0, 60));
+	}
+
+	/* A link, a directory and a pipe are not read through, and a pipe with no
+	 * writer does not block. */
+	fs::remove(file);
+	writeText(directory / "target", good);
+	fs::create_symlink(directory / "target", file);
+	require(!android::readBluetoothFile(file, serial), "a link was read through");
+	fs::remove(file);
+	fs::create_directory(file);
+	require(!android::readBluetoothFile(file, serial));
+	fs::remove(file);
+	require(mkfifo(file.c_str(), 0600) == 0);
+	require(!android::readBluetoothFile(file, serial));
+	fs::remove(file);
+
+	/* A file that exists and cannot be read is the system's error: it is not
+	 * a file to replace. */
+	writeText(file, good);
+	require(chmod(file.c_str(), 0) == 0);
+	if (geteuid() != 0)
+		requireThrows<std::system_error>(
+			[&] { (void)android::readBluetoothFile(file, serial); });
+	require(chmod(file.c_str(), 0600) == 0);
+	require(android::readBluetoothFile(file, serial) == goodBluetooth());
+
+	/* A write that cannot happen is the system's error and leaves nothing. */
+	requireThrows<std::system_error>([&] {
+		android::writeBluetoothFile(directory / "nowhere" / "identity.json.bluetooth",
+					    serial, goodBluetooth());
+	});
+	require(namesIn(directory) ==
+		(std::vector<std::string>{"identity.json.bluetooth", "target"}));
+}
+
+/* What a start does with the Bluetooth values, and that none of it changes the
+ * identity file or the serial number and the address of eth0. */
+void testBluetoothResolution(const fs::path &directory)
+{
+	using android::BluetoothOutcome;
+	using android::IdentityOutcome;
+	const auto file = directory / "identity.json";
+	const auto sibling = directory / "identity.json.bluetooth";
+	const android::InstallationIdentity existing{
+		"0123456789abcdef", android::MacAddress{0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee}};
+	const auto lockless = [&] {
+		return std::vector<std::string>{"identity.json", "identity.json.bluetooth",
+						"identity.lock"};
+	};
+
+	/* An installation of the build before: its identity file stays as it is,
+	 * byte for byte, and the Bluetooth values come in a file of their own. */
+	writeText(file, goodContent);
+	const auto first = resolve({.file = file});
+	require(first.outcome == IdentityOutcome::kept && first.identity == existing,
+		"the identity of an existing installation changed");
+	require(first.bluetoothOutcome == BluetoothOutcome::created && first.bluetooth);
+	require(android::validBluetoothAddress(first.bluetooth->address) &&
+		android::validBluetoothSalt(first.bluetooth->salt));
+	require(readText(file) == goodContent, "the identity file was rewritten");
+	require(android::readBluetoothFile(sibling, "0123456789abcdef") == first.bluetooth);
+	require(identityNamesIn(directory) == lockless());
+	struct stat details {};
+	require(stat(sibling.c_str(), &details) == 0 && (details.st_mode & 0777U) == 0600U);
+
+	/* The next starts keep both, and write neither. */
+	const auto siblingBytes = readText(sibling);
+	for (int index = 0; index < 3; ++index) {
+		const auto again = resolve({.file = file});
+		require(again.outcome == IdentityOutcome::kept && again.identity == existing);
+		require(again.bluetoothOutcome == BluetoothOutcome::kept &&
+			again.bluetooth == first.bluetooth);
+		require(readText(file) == goodContent && readText(sibling) == siblingBytes);
+	}
+
+	/* A Bluetooth file made for another serial number, a damaged one and an
+	 * absent one are made again; the identity is the file's all the same. */
+	const std::vector<std::function<void()>> losses{
+		[&] { writeText(sibling, replaced(std::string{goodBluetoothContent},
+						 "0123456789abcdef", "fedcba9876543210")); },
+		[&] { writeText(sibling, "{"); },
+		[&] { fs::remove(sibling); },
+		[&] { fs::remove(sibling); fs::create_directory(sibling); fs::remove(sibling); }};
+	android::BluetoothIdentity previous = *first.bluetooth;
+	for (const auto &lose : losses) {
+		lose();
+		const auto made = resolve({.file = file});
+		require(made.outcome == IdentityOutcome::kept && made.identity == existing);
+		require(made.bluetoothOutcome == BluetoothOutcome::created && made.bluetooth &&
+			*made.bluetooth != previous);
+		require(readText(file) == goodContent);
+		require(android::readBluetoothFile(sibling, "0123456789abcdef") == made.bluetooth);
+		require(identityNamesIn(directory) == lockless());
+		previous = *made.bluetooth;
+	}
+
+	/* A start that states values touches neither file and has no Bluetooth
+	 * values; a start with no file has none either. */
+	fs::remove(sibling);
+	const auto stated = resolve({.file = file, .stated = {"abcdef123456", std::nullopt}});
+	require(stated.outcome == IdentityOutcome::stated && !stated.bluetooth &&
+		stated.bluetoothOutcome == BluetoothOutcome::none);
+	require(!fs::exists(sibling) && readText(file) == goodContent);
+	const auto fixed = android::resolveIdentity({});
+	require(fixed.outcome == IdentityOutcome::fixed && !fixed.bluetooth &&
+		fixed.bluetoothOutcome == BluetoothOutcome::none);
+
+	/* A new identity, whether the file is absent, is not valid or the data disk
+	 * is new, has Bluetooth values of its own, written for it: those of the
+	 * identity before are not carried over. */
+	android::BluetoothIdentity before = previous;
+	std::string identityBefore = goodContent.data();
+	for (int how = 0; how < 3; ++how) {
+		android::writeBluetoothFile(sibling, "0123456789abcdef", before);
+		android::IdentityRequest request{.file = file};
+		if (how == 0)
+			fs::remove(file);
+		else if (how == 1)
+			writeText(file, "{\"schema\": 2}");
+		else
+			request.diskCreated = true;
+		const auto made = resolve(request);
+		require(made.outcome == (how == 1 ? IdentityOutcome::replaced : IdentityOutcome::created));
+		require(made.identity.serial != "0123456789abcdef" && made.identity.serial &&
+			made.identity.ethernetMac);
+		require(android::readIdentityFile(file) == made.identity);
+		require(made.bluetoothOutcome == BluetoothOutcome::created && made.bluetooth &&
+			*made.bluetooth != before);
+		require(android::readBluetoothFile(sibling, *made.identity.serial) == made.bluetooth);
+		require(!android::readBluetoothFile(sibling, "0123456789abcdef"));
+		/* The next start keeps what was made. */
+		const auto next = resolve({.file = file});
+		require(next.outcome == IdentityOutcome::kept && next.identity == made.identity &&
+			next.bluetoothOutcome == BluetoothOutcome::kept &&
+			next.bluetooth == made.bluetooth);
+		before = *made.bluetooth;
+		writeText(file, goodContent);
+	}
+
+	/* A random source that gives no Bluetooth values leaves the start without
+	 * them, and the identity as it is. */
+	fs::remove(sibling);
+	const auto none = resolve({.file = file, .random = scripted({0})});
+	require(none.outcome == IdentityOutcome::kept && none.identity == existing);
+	require(none.bluetoothOutcome == BluetoothOutcome::none && !none.bluetooth);
+	require(readText(file) == goodContent && !fs::exists(sibling));
+
+	/* A Bluetooth file that cannot be written does not fail the start, and
+	 * never touches the identity: this start has values it does not keep. */
+	if (geteuid() != 0) {
+		const auto locked = directory / "locked";
+		fs::create_directory(locked);
+		writeText(locked / "identity.json", goodContent);
+		{
+			const auto held = android::acquireInstallationLock(locked / "identity.json");
+			require(held.has_value());
+		}
+		require(chmod(locked.c_str(), 0555) == 0);
+		const auto unsaved = resolve({.file = locked / "identity.json"});
+		require(chmod(locked.c_str(), 0755) == 0);
+		require(unsaved.outcome == IdentityOutcome::kept && unsaved.identity == existing,
+			"an unwritable Bluetooth file changed the identity");
+		require(unsaved.bluetoothOutcome == BluetoothOutcome::unsaved && unsaved.bluetooth &&
+			android::validBluetoothAddress(unsaved.bluetooth->address));
+		require(readText(locked / "identity.json") == goodContent);
+		require(namesIn(locked) ==
+			(std::vector<std::string>{"identity.json", "identity.lock"}));
+	}
+	/* The same where the name is taken by a directory: the rename fails after
+	 * the temporary file was written, and nothing is left. */
+	fs::remove(sibling);
+	fs::create_directory(sibling);
+	const auto taken = resolve({.file = file});
+	require(taken.outcome == IdentityOutcome::kept && taken.identity == existing &&
+		taken.bluetoothOutcome == BluetoothOutcome::unsaved && taken.bluetooth);
+	require(readText(file) == goodContent);
+	require(identityNamesIn(directory) == lockless() && fs::is_directory(sibling));
+	fs::remove(sibling);
+
+	/* A Bluetooth file that exists and cannot be read is not replaced. */
+	if (geteuid() != 0) {
+		android::writeBluetoothFile(sibling, "0123456789abcdef", goodBluetooth());
+		require(chmod(sibling.c_str(), 0) == 0);
+		const auto unread = resolve({.file = file});
+		require(chmod(sibling.c_str(), 0600) == 0);
+		require(unread.outcome == IdentityOutcome::kept && unread.identity == existing &&
+			unread.bluetoothOutcome == BluetoothOutcome::unsaved && unread.bluetooth &&
+			*unread.bluetooth != goodBluetooth());
+		require(readText(sibling) == goodBluetoothContent, "an unreadable file was replaced");
+	}
+
+	/* An identity that is not kept has no installation to bind values to: the
+	 * start takes values it does not keep, and writes no Bluetooth file. */
+	const auto nowhere = directory / "nowhere" / "identity.json";
+	const auto nowhereStart = resolve({.file = nowhere});
+	require(nowhereStart.outcome == IdentityOutcome::unsaved && nowhereStart.bluetooth &&
+		nowhereStart.bluetoothOutcome == BluetoothOutcome::unsaved);
+	require(!fs::exists(nowhere.parent_path()));
+	const auto unlocked = directory / "unlocked";
+	fs::create_directory(unlocked);
+	writeText(unlocked / "identity.json", goodContent);
+	const auto withoutLock = android::resolveIdentity({.file = unlocked / "identity.json"});
+	require(withoutLock.outcome == IdentityOutcome::unsaved &&
+		withoutLock.bluetoothOutcome == BluetoothOutcome::unsaved && withoutLock.bluetooth);
+	require(namesIn(unlocked) == std::vector<std::string>{"identity.json"});
+	writeText(file, goodContent);
+	fs::remove(sibling);
+	require(chmod(file.c_str(), 0) == 0);
+	const auto unreadIdentity = resolve({.file = file});
+	require(chmod(file.c_str(), 0600) == 0);
+	require(unreadIdentity.outcome == IdentityOutcome::unsaved &&
+		unreadIdentity.bluetoothOutcome == BluetoothOutcome::unsaved && unreadIdentity.bluetooth);
+	require(!fs::exists(sibling) && readText(file) == goodContent);
+}
+
+/* A name at the Bluetooth file's path that the host did not make is not the
+ * host's to replace: a link, a directory, a pipe, a file past the bound. The
+ * start has values it does not keep, and the thing at the name, the identity
+ * file and the directory are as they were. */
+void testBluetoothNameThatIsNotTheHostsToReplace(const fs::path &directory)
+{
+	using android::BluetoothOutcome;
+	using android::IdentityOutcome;
+	const auto file = directory / "identity.json";
+	const auto sibling = directory / "identity.json.bluetooth";
+	const auto outside = directory / "outside.img";
+	const std::string pattern(8192, 'x');
+
+	/* The rule itself. */
+	require(android::bluetoothFileMayBeWritten(sibling), "an absent name is the host's");
+	writeText(sibling, std::string(4096, ' '));
+	require(android::bluetoothFileMayBeWritten(sibling), "a file at the bound is the host's");
+	writeText(sibling, std::string(4097, ' '));
+	require(!android::bluetoothFileMayBeWritten(sibling), "a file past the bound is not");
+	fs::remove(sibling);
+	writeText(outside, "target");
+	fs::create_symlink(outside, sibling);
+	require(!android::bluetoothFileMayBeWritten(sibling), "a link is not");
+	fs::remove(sibling);
+	fs::create_symlink(directory / "nowhere", sibling);
+	require(!android::bluetoothFileMayBeWritten(sibling), "a dangling link is not");
+	fs::remove(sibling);
+	fs::create_directory(sibling);
+	require(!android::bluetoothFileMayBeWritten(sibling), "a directory is not");
+	fs::remove(sibling);
+	require(mkfifo(sibling.c_str(), 0600) == 0);
+	require(!android::bluetoothFileMayBeWritten(sibling), "a pipe is not");
+	fs::remove(sibling);
+
+	/* A start that finds each of them. */
+	const std::vector<std::pair<std::string, std::function<void()>>> cases{
+		{"a valid file past the bound",
+		 [&] { writeText(sibling, std::string{goodBluetoothContent} + std::string(5000, ' ')); }},
+		{"a large disk image",
+		 [&] {
+			 writeText(sibling, "disk");
+			 require(truncate(sibling.c_str(), 64 * 1024 * 1024) == 0);
+		 }},
+		{"a link to a file of the person's", [&] { fs::create_symlink(outside, sibling); }},
+		{"a link to a valid Bluetooth file",
+		 [&] {
+			 writeText(outside, goodBluetoothContent);
+			 fs::create_symlink(outside, sibling);
+		 }},
+		{"a dangling link", [&] { fs::create_symlink(directory / "nowhere", sibling); }},
+		{"a directory", [&] { fs::create_directory(sibling); }},
+		{"a pipe with no writer", [&] { require(mkfifo(sibling.c_str(), 0600) == 0); }},
+	};
+	for (const auto &[name, make] : cases) {
+		std::error_code ignored;
+		fs::remove_all(sibling, ignored);
+		writeText(file, goodContent);
+		const android::InstallationIdentity existing{
+			"0123456789abcdef",
+			android::MacAddress{0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee}};
+		writeText(outside, "target");
+		make();
+		const auto type = fs::symlink_status(sibling).type();
+		const bool regular = type == fs::file_type::regular;
+		const auto size = regular ? fs::file_size(sibling) : std::uintmax_t{0};
+		const auto bytes = regular && size <= 8192 ? readText(sibling) : std::string{};
+		const auto target = fs::is_symlink(sibling) ? fs::read_symlink(sibling) : fs::path{};
+		const auto outsideBefore = readText(outside);
+		for (int start = 0; start < 2; ++start) {
+			const auto resolved = resolve({.file = file});
+			require(resolved.outcome == IdentityOutcome::kept && resolved.identity == existing,
+				name + ": the identity changed");
+			require(resolved.bluetoothOutcome == BluetoothOutcome::unsaved && resolved.bluetooth &&
+					android::validBluetoothAddress(resolved.bluetooth->address) &&
+					android::validBluetoothSalt(resolved.bluetooth->salt),
+				name + ": the start has no usable values of its own");
+			require(readText(file) == goodContent, name + ": the identity file changed");
+			require(fs::symlink_status(sibling).type() == type, name + ": the name was replaced");
+			if (regular) {
+				require(fs::file_size(sibling) == size, name + ": the file changed size");
+				require(size > 8192 || readText(sibling) == bytes, name + ": the file changed");
+			}
+			if (!target.empty())
+				require(fs::read_symlink(sibling) == target, name + ": the link changed");
+			require(readText(outside) == outsideBefore, name + ": a file behind the link was written");
+			for (const auto &entry : fs::directory_iterator{directory})
+				require(entry.path().filename().string().find(".tmp-") == std::string::npos,
+					name + ": a temporary file was left");
+		}
+	}
+}
+
+/* The identity file and its Bluetooth file are never a disk of the start, and
+ * two identity files in one directory have a Bluetooth file each. */
+void testIdentityNamesNeverClashWithDisks(const fs::path &directory, const fs::path &fixture)
+{
+	const auto layout =
+		android::readLayout(fixture / "release" / android::releaseLayout);
+	const auto file = directory / "identity.json";
+	const auto sibling = directory / "identity.json.bluetooth";
+
+	/* The rule. */
+	const std::vector<fs::path> nothing;
+	android::rejectIdentityNameClash(file, nothing);
+	android::rejectIdentityNameClash(file, std::vector<fs::path>{directory / "data.img", fs::path{}});
+	fs::create_directory(directory / "sub");
+	for (const fs::path &disk : {sibling, file, directory / "." / "identity.json.bluetooth",
+				     directory / "sub" / ".." / "identity.json"}) {
+		requireThrows<std::invalid_argument>([&] {
+			android::rejectIdentityNameClash(file, std::vector<fs::path>{disk});
+		});
+	}
+	/* A primary named as the lock, or as a disk. */
+	requireThrows<std::invalid_argument>([&] {
+		android::rejectIdentityNameClash(directory / "identity.lock", nothing);
+	});
+	/* A link or a hard link to a disk is the disk. */
+	writeText(directory / "disk.img", "disk image");
+	fs::create_symlink(directory / "disk.img", sibling);
+	requireThrows<std::invalid_argument>([&] {
+		android::rejectIdentityNameClash(file, std::vector<fs::path>{directory / "disk.img"});
+	});
+	fs::remove(sibling);
+	fs::create_hard_link(directory / "disk.img", sibling);
+	requireThrows<std::invalid_argument>([&] {
+		android::rejectIdentityNameClash(file, std::vector<fs::path>{directory / "disk.img"});
+	});
+	fs::remove(sibling);
+	fs::create_hard_link(directory / "disk.img", file);
+	requireThrows<std::invalid_argument>([&] {
+		android::rejectIdentityNameClash(file, std::vector<fs::path>{directory / "disk.img"});
+	});
+	fs::remove(file);
+
+	/* A data disk named as the Bluetooth file is refused before anything is
+	 * touched: a disk the person selected, 8 MiB here, keeps its size and
+	 * content, and no lock, identity or Bluetooth file is made. */
+	const auto chosen = directory / "chosen";
+	fs::create_directory(chosen);
+	const auto disk = chosen / "identity.json.bluetooth";
+	writeText(disk, "a disk the person selected");
+	require(truncate(disk.c_str(), 8 * 1024 * 1024) == 0);
+	const auto diskBytes = readText(disk);
+	requireThrows<std::invalid_argument>([&] {
+		(void)android::prepareInstallation(layout, disk, 0, {.file = chosen / "identity.json"});
+	});
+	require(readText(disk) == diskBytes && fs::file_size(disk) == 8U * 1024U * 1024U,
+		"a disk selected by name was replaced");
+	require(namesIn(chosen) == std::vector<std::string>{"identity.json.bluetooth"},
+		"a refused start left a file");
+	/* The same for the data disk named as the identity file, for a system disk
+	 * or root image named as either file, and for a primary named as the lock. */
+	const auto asIdentity = directory / "as-identity";
+	fs::create_directory(asIdentity);
+	writeText(asIdentity / "identity.json", "a disk");
+	requireThrows<std::invalid_argument>([&] {
+		(void)android::prepareInstallation(layout, asIdentity / "identity.json", 0,
+						   {.file = asIdentity / "identity.json"});
+	});
+	require(readText(asIdentity / "identity.json") == "a disk");
+	const auto images = directory / "images";
+	fs::create_directory(images);
+	for (const char *name : {"identity.json", "identity.json.bluetooth"}) {
+		writeText(images / name, "an image");
+		requireThrows<std::invalid_argument>([&] {
+			(void)android::prepareInstallation(
+				layout, images / "data.img", 0,
+				{.file = images / "identity.json", .images = {images / name}});
+		});
+		require(readText(images / name) == "an image" && !fs::exists(images / "data.img") &&
+				!fs::exists(images / "identity.lock"),
+			"a refused start touched the directory");
+		fs::remove(images / name);
+	}
+	/* A start that states values has no file and so no name to clash. */
+	const auto statedDirectory = directory / "stated";
+	fs::create_directory(statedDirectory);
+	const auto statedDisk = android::prepareInstallation(
+		layout, statedDirectory / "identity.json.bluetooth", 0,
+		{.file = statedDirectory / "identity.json", .stated = {"abcdef123456", std::nullopt}});
+	require(statedDisk.identity.outcome == android::IdentityOutcome::stated);
+
+	/* Two identity files in one directory: each has its own Bluetooth file, and
+	 * starting A, B and A again leaves each as it was. */
+	const auto pair = directory / "pair";
+	fs::create_directory(pair);
+	const auto startOf = [&](const char *name) {
+		return resolve({.file = pair / name});
+	};
+	const auto a1 = startOf("A.json");
+	const auto b1 = startOf("B.json");
+	const auto a2 = startOf("A.json");
+	const auto b2 = startOf("B.json");
+	require(a1.bluetooth && b1.bluetooth && a1.bluetooth != b1.bluetooth && a1.identity != b1.identity);
+	require(a2.bluetooth == a1.bluetooth && b2.bluetooth == b1.bluetooth &&
+		a2.bluetoothOutcome == android::BluetoothOutcome::kept &&
+		b2.bluetoothOutcome == android::BluetoothOutcome::kept,
+		"two identity files in a directory rotate each other's Bluetooth values");
+	require(android::readBluetoothFile(pair / "A.json.bluetooth", *a1.identity.serial) == a1.bluetooth);
+	require(android::readBluetoothFile(pair / "B.json.bluetooth", *b1.identity.serial) == b1.bluetooth);
+}
+
+/* A valid primary identity file that stands at an installation's Bluetooth
+ * file's name (another installation's, made by a start that the next rule now
+ * refuses) is never replaced: the start has values it does not keep. */
+void testAnotherInstallationsPrimaryIsNotReplaced(const fs::path &directory,
+						  const fs::path &fixture)
+{
+	const auto layout =
+		android::readLayout(fixture / "release" / android::releaseLayout);
+	const android::InstallationIdentity other{
+		"0123456789abcdef", android::MacAddress{0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee}};
+
+	/* B's primary is A's Bluetooth file's name; A starts, in either state. */
+	const auto standing = directory / "standing";
+	fs::create_directory(standing);
+	writeText(standing / "A.json.bluetooth", goodContent);
+	require(android::readIdentityFile(standing / "A.json.bluetooth") == other);
+	require(!android::bluetoothFileMayBeWritten(standing / "A.json.bluetooth"),
+		"another installation's primary is the host's to replace");
+	writeText(directory / "not-an-identity", "[1, 2]");
+	require(android::bluetoothFileMayBeWritten(directory / "not-an-identity"),
+		"a file that is no identity file is not the host's to replace");
+	fs::remove(directory / "not-an-identity");
+	for (const bool aExists : {false, true}) {
+		if (aExists)
+			require(fs::exists(standing / "A.json"));
+		for (int start = 0; start < 2; ++start) {
+			const auto a = android::prepareInstallation(
+				layout, standing / "a-data.img", 0, {.file = standing / "A.json"});
+			require(a.identity.bluetooth &&
+					a.identity.bluetoothOutcome == android::BluetoothOutcome::unsaved,
+				"A kept values at the name of another installation's primary");
+			require(readText(standing / "A.json.bluetooth") == goodContent,
+				"another installation's primary was replaced");
+			require(android::readIdentityFile(standing / "A.json.bluetooth") == other);
+		}
+	}
+	require(namesIn(standing) == std::vector<std::string>{"A.json", "A.json.bluetooth", "a-data.img",
+							      "identity.lock"},
+		"a start left or removed a file");
+
+}
+
+/* The primary of an installation is never named as a Bluetooth file: a start
+ * whose identity file's name ends in `.bluetooth` is refused before anything is
+ * touched, in either order of two installations that share a directory. */
+void testAPrimaryNamedAsABluetoothFileIsRefused(const fs::path &directory, const fs::path &fixture)
+{
+	const auto layout =
+		android::readLayout(fixture / "release" / android::releaseLayout);
+	const std::vector<fs::path> nothing;
+	for (const char *name : {"A.json.bluetooth", "identity.json.bluetooth", "x.bluetooth.bluetooth"}) {
+		requireThrows<std::invalid_argument>([&] {
+			android::rejectIdentityNameClash(directory / name, nothing);
+		});
+	}
+	android::rejectIdentityNameClash(directory / "bluetooth", nothing);
+	android::rejectIdentityNameClash(directory / "A.bluetooth.json", nothing);
+	const auto refused = directory / "refused";
+	fs::create_directory(refused);
+	requireThrows<std::invalid_argument>([&] {
+		(void)android::prepareInstallation(layout, refused / "data.img", 0,
+						   {.file = refused / "A.json.bluetooth"});
+	});
+	require(namesIn(refused).empty(), "a refused start touched the directory");
+
+	/* The other order: A has started, and B's primary is A's Bluetooth file. */
+	const auto ordered = directory / "ordered";
+	fs::create_directory(ordered);
+	const auto a = android::prepareInstallation(layout, ordered / "a-data.img", 0,
+						    {.file = ordered / "A.json"});
+	require(a.identity.bluetoothOutcome == android::BluetoothOutcome::created);
+	const auto bluetoothBytes = readText(ordered / "A.json.bluetooth");
+	requireThrows<std::invalid_argument>([&] {
+		(void)android::prepareInstallation(layout, ordered / "b-data.img", 0,
+						   {.file = ordered / "A.json.bluetooth"});
+	});
+	require(readText(ordered / "A.json.bluetooth") == bluetoothBytes &&
+			!fs::exists(ordered / "b-data.img"),
+		"B's refused start changed A's Bluetooth file");
+	const auto again = android::prepareInstallation(layout, ordered / "a-data.img", 0,
+							{.file = ordered / "A.json"});
+	require(again.identity.bluetoothOutcome == android::BluetoothOutcome::kept &&
+		again.identity.bluetooth == a.identity.bluetooth);
+}
+
+/* Two names are one name when they lead to one place, whether or not the file
+ * exists: a file that is not there yet reached through a link to its directory
+ * is the same file as the one reached through the directory itself. */
+void testAnAbsentFileThroughTwoDirectoryNames(const fs::path &directory, const fs::path &fixture)
+{
+	const auto layout =
+		android::readLayout(fixture / "release" / android::releaseLayout);
+	const auto real = directory / "real";
+	const auto alias = directory / "alias";
+	fs::create_directory(real);
+	fs::create_directory_symlink(real, alias);
+
+	/* The start: the data disk is the absent real/identity.json, the primary
+	 * alias/identity.json. Nothing is made before the refusal. */
+	requireThrows<std::invalid_argument>([&] {
+		(void)android::prepareInstallation(layout, real / "identity.json", 0,
+						   {.file = alias / "identity.json"});
+	});
+	require(namesIn(real).empty(), "a refused start made a disk or a file");
+	/* The data disk through the alias, the primary through the directory. */
+	requireThrows<std::invalid_argument>([&] {
+		(void)android::prepareInstallation(layout, alias / "identity.json", 0,
+						   {.file = real / "identity.json"});
+	});
+	require(namesIn(real).empty(), "a refused start made a disk or a file");
+
+	/* The rule, for the identity file, its Bluetooth file and the images. */
+	fs::create_directory(real / "sub");
+	for (const auto &[file, image] : std::vector<std::pair<fs::path, fs::path>>{
+		     {alias / "identity.json", real / "identity.json"},
+		     {real / "identity.json", alias / "identity.json"},
+		     {alias / "identity.json", real / "identity.json.bluetooth"},
+		     {real / "identity.json", alias / "identity.json.bluetooth"},
+		     {alias / "x.json", real / "x.json.bluetooth"},
+		     {directory / "alias" / "sub" / ".." / "identity.json", real / "identity.json"},
+		     {alias / "identity.json", directory / "real" / "." / "identity.json"}}) {
+		requireThrows<std::invalid_argument>([&] {
+			android::rejectIdentityNameClash(file, std::vector<fs::path>{image});
+		});
+	}
+	/* The lock is a name too. */
+	requireThrows<std::invalid_argument>([&] {
+		android::rejectIdentityNameClash(alias / "identity.lock",
+						 std::vector<fs::path>{real / "disk.img"});
+	});
+
+	/* Different files in the two directories stay different. */
+	const auto elsewhere = directory / "elsewhere";
+	fs::create_directory(elsewhere);
+	android::rejectIdentityNameClash(alias / "identity.json",
+					 std::vector<fs::path>{elsewhere / "identity.json", real / "data.img"});
+	const auto started = android::prepareInstallation(layout, elsewhere / "data.img", 0,
+							  {.file = alias / "identity.json"});
+	require(started.identity.outcome == android::IdentityOutcome::created);
+	require(fs::exists(real / "identity.json") && fs::exists(real / "identity.json.bluetooth") &&
+		!fs::exists(elsewhere / "identity.json"));
+}
+
+/* A `..` behind a link is followed where the link leads, not folded away in the
+ * name: with `plain/link` leading to `other/child`, `plain/link/../usable.img`
+ * is `other/usable.img`, a file of its own beside `plain/usable.img`. */
+void testADotDotBehindALinkIsNotFolded(const fs::path &directory, const fs::path &fixture)
+{
+	const auto layout =
+		android::readLayout(fixture / "release" / android::releaseLayout);
+	const auto plain = directory / "plain";
+	const auto other = directory / "other";
+	fs::create_directory(plain);
+	fs::create_directories(other / "child");
+	fs::create_directory_symlink(other / "child", plain / "link");
+	const auto spelled = plain / "link" / ".." / "usable.img";
+	const auto disk = plain / "usable.img";
+
+	/* Distinct files: the rule accepts, and a start makes the disk where it
+	 * stands and the identity where the kernel puts it. */
+	android::rejectIdentityNameClash(spelled, std::vector<fs::path>{disk});
+	android::rejectIdentityNameClash(disk, std::vector<fs::path>{spelled});
+	android::rejectIdentityNameClash(spelled, std::vector<fs::path>{plain / "usable.img.bluetooth"});
+	const auto started = android::prepareInstallation(layout, disk, 0, {.file = spelled});
+	require(started.identity.outcome == android::IdentityOutcome::created &&
+		started.identity.bluetoothOutcome == android::BluetoothOutcome::created);
+	require(fs::exists(disk) && !fs::exists(plain / "usable.img.bluetooth") &&
+			!fs::exists(plain / "identity.lock"),
+		"the start wrote beside the disk");
+	require(android::readIdentityFile(other / "usable.img") == started.identity.identity);
+	require(fs::exists(other / "usable.img.bluetooth") && fs::exists(other / "identity.lock"));
+
+	/* The same file reached the same way is still the same file. */
+	requireThrows<std::invalid_argument>([&] {
+		android::rejectIdentityNameClash(spelled, std::vector<fs::path>{other / "usable.img"});
+	});
+	requireThrows<std::invalid_argument>([&] {
+		android::rejectIdentityNameClash(other / "usable.img", std::vector<fs::path>{spelled});
+	});
+	requireThrows<std::invalid_argument>([&] {
+		android::rejectIdentityNameClash(spelled, std::vector<fs::path>{
+								  other / "usable.img.bluetooth"});
+	});
+}
+
+/* The reader of the build before the Bluetooth values, reduced to its rules:
+ * the identity file holds exactly three members, a schema of 1, a serial
+ * number and an address of eth0, all valid. The build never opens another file
+ * of the installation. */
+std::optional<android::InstallationIdentity> earlierBuildReads(const fs::path &file)
+{
+	if (!fs::exists(file))
+		return std::nullopt;
+	const auto text = readText(file);
+	std::size_t members = 0;
+	for (auto at = text.find("\":"); at != std::string::npos; at = text.find("\":", at + 1))
+		++members;
+	const auto valueOf = [&](std::string_view key) -> std::optional<std::string> {
+		const auto at = text.find("\"" + std::string{key} + "\": ");
+		if (at == std::string::npos)
+			return std::nullopt;
+		const auto begin = at + key.size() + 4U;
+		if (text[begin] == '"')
+			return text.substr(begin + 1U, text.find('"', begin + 1U) - begin - 1U);
+		return text.substr(begin, text.find_first_of(",\n}", begin) - begin);
+	};
+	const auto schema = valueOf("schema");
+	const auto serial = valueOf("serialno");
+	const auto mac = valueOf("ethernet_mac");
+	if (members != 3U || !schema || *schema != "1" || !serial || !mac)
+		return std::nullopt;
+	const auto address = android::parseMac(*mac);
+	if (!android::validSerial(*serial) || !address || !android::validEthernetMac(*address))
+		return std::nullopt;
+	return android::InstallationIdentity{*serial, *address};
+}
+
+/* What the build before did at a start: it kept the identity it read, and
+ * for a file it did not read it made a new identity over it. */
+android::InstallationIdentity earlierBuildStarts(const fs::path &file)
+{
+	if (auto kept = earlierBuildReads(file))
+		return *kept;
+	const auto fresh = android::generateIdentity(android::systemRandom);
+	android::writeIdentityFile(file, fresh);
+	return fresh;
+}
+
+/* An installation that this build starts, the build before starts, and this
+ * build starts again keeps its serial number and the address of eth0 (and its
+ * Bluetooth values, which the earlier build does not know). */
+void testEarlierBuildsInTheMiddle(const fs::path &directory)
+{
+	using android::BluetoothOutcome;
+	using android::IdentityOutcome;
+	const auto file = directory / "identity.json";
+	const auto sibling = directory / "identity.json.bluetooth";
+
+	/* The model of the earlier build reads what it wrote, and refuses a file
+	 * with more members, as it did. */
+	writeText(file, goodContent);
+	require(earlierBuildReads(file) ==
+		(android::InstallationIdentity{"0123456789abcdef",
+					       android::MacAddress{0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee}}));
+	writeText(file, replaced(replaced(std::string{goodContent}, "\"schema\": 1,", "\"schema\": 2,"),
+				 "\"ethernet_mac\"",
+				 "\"bluetooth_address\": \"06:11:22:33:44:55\",\n  \"ethernet_mac\""));
+	require(!earlierBuildReads(file));
+	fs::remove(file);
+
+	/* New installation: this build, the earlier one, this one. */
+	const auto made = resolve({.file = file});
+	require(made.outcome == IdentityOutcome::created && made.bluetooth);
+	const auto bytes = readText(file);
+	require(earlierBuildReads(file) == made.identity,
+		"the earlier build does not read the file this build wrote");
+	require(earlierBuildStarts(file) == made.identity && readText(file) == bytes);
+	const auto siblingBytes = readText(sibling);
+	const auto later = resolve({.file = file});
+	require(later.outcome == IdentityOutcome::kept && later.identity == made.identity);
+	require(later.bluetoothOutcome == BluetoothOutcome::kept &&
+		later.bluetooth == made.bluetooth);
+	require(readText(file) == bytes && readText(sibling) == siblingBytes);
+
+	/* An installation of the earlier build: this one, then the earlier one
+	 * again, then this one. */
+	writeText(file, goodContent);
+	fs::remove(sibling);
+	const auto upgraded = resolve({.file = file});
+	require(upgraded.outcome == IdentityOutcome::kept && upgraded.bluetooth);
+	const auto serial = *upgraded.identity.serial;
+	require(earlierBuildStarts(file) == upgraded.identity && readText(file) == goodContent);
+	const auto third = resolve({.file = file});
+	require(third.identity == upgraded.identity && third.bluetooth == upgraded.bluetooth &&
+		third.bluetoothOutcome == BluetoothOutcome::kept);
+
+	/* An earlier build that makes a new identity over the file (it does for one
+	 * it cannot read) ends the installation the Bluetooth file was made for:
+	 * this build keeps the new identity and makes Bluetooth values for it. */
+	android::writeIdentityFile(file, android::generateIdentity(android::systemRandom));
+	const auto replacedByEarlier = android::readIdentityFile(file);
+	require(replacedByEarlier && replacedByEarlier->serial != serial);
+	const auto fourth = resolve({.file = file});
+	require(fourth.outcome == IdentityOutcome::kept && fourth.identity == *replacedByEarlier);
+	require(fourth.bluetoothOutcome == BluetoothOutcome::created && fourth.bluetooth &&
+		fourth.bluetooth != third.bluetooth);
+	require(android::readBluetoothFile(sibling, *fourth.identity.serial) == fourth.bluetooth);
+}
+
+/* Runs `body` in a child process that may write no file of more than `limit`
+ * bytes (a write past it is cut short and then fails with EFBIG), and returns
+ * the child's exit status. */
+int inChildWithFileLimit(rlim_t limit, const std::function<int()> &body)
+{
+	const pid_t child = fork();
+	require(child >= 0, "cannot fork");
+	if (child == 0) {
+		std::signal(SIGXFSZ, SIG_IGN);
+		const rlimit bound{limit, limit};
+		int status = 90;
+		if (setrlimit(RLIMIT_FSIZE, &bound) == 0) {
+			try {
+				status = body();
+			} catch (...) {
+				status = 91;
+			}
+		}
+		_exit(status);
+	}
+	int status = 0;
+	require(waitpid(child, &status, 0) == child);
+	require(WIFEXITED(status));
+	return WEXITSTATUS(status);
+}
+
+/* A write of the Bluetooth file that is cut short part way leaves the identity
+ * file byte for byte as it was, and the start usable. */
+void testBluetoothWriteCutShort(const fs::path &directory)
+{
+	using android::BluetoothOutcome;
+	using android::IdentityOutcome;
+	const auto file = directory / "identity.json";
+	writeText(file, goodContent);
+	{
+		/* The lock file exists, so the child's limit does not matter to it. */
+		const auto held = android::acquireInstallationLock(file);
+		require(held.has_value());
+	}
+	const auto status = inChildWithFileLimit(64, [&]() -> int {
+		const auto held = android::acquireInstallationLock(file);
+		if (!held)
+			return 1;
+		const auto resolved = android::resolveIdentity({.file = file, .lock = &*held});
+		if (resolved.outcome != IdentityOutcome::kept ||
+		    resolved.identity.serial != "0123456789abcdef")
+			return 2;
+		if (resolved.bluetoothOutcome != BluetoothOutcome::unsaved || !resolved.bluetooth ||
+		    !android::validBluetoothAddress(resolved.bluetooth->address) ||
+		    !android::validBluetoothSalt(resolved.bluetooth->salt))
+			return 3;
+		return 0;
+	});
+	require(status == 0, "the start did not go on after a cut-short write: " + std::to_string(status));
+	require(readText(file) == goodContent, "a cut-short write changed the identity file");
+	require(namesIn(directory) == (std::vector<std::string>{"identity.json", "identity.lock"}),
+		"a cut-short write left a file behind");
+
+	/* The same start without the limit makes the Bluetooth file. */
+	const auto made = resolve({.file = file});
+	require(made.outcome == IdentityOutcome::kept && made.bluetoothOutcome == BluetoothOutcome::created);
+	require(readText(file) == goodContent);
+
+	/* A limit that cuts the new identity's own write short is the existing
+	 * case (an identity that is not kept), and no Bluetooth value is kept for
+	 * it either. */
+	fs::remove(file);
+	fs::remove(directory / "identity.json.bluetooth");
+	const auto cut = inChildWithFileLimit(64, [&]() -> int {
+		const auto held = android::acquireInstallationLock(file);
+		if (!held)
+			return 1;
+		const auto resolved = android::resolveIdentity({.file = file, .lock = &*held});
+		return resolved.outcome == IdentityOutcome::unsaved &&
+				       resolved.bluetoothOutcome == BluetoothOutcome::unsaved &&
+				       resolved.bluetooth ? 0 : 2;
+	});
+	require(cut == 0);
+	require(namesIn(directory) == std::vector<std::string>{"identity.lock"});
+}
+
+/* Two starts of one installation at once converge on one Bluetooth file. */
+void testTwoStartsOfOneBluetoothFile(const fs::path &directory)
+{
+	using android::BluetoothOutcome;
+	for (int round = 0; round < 12; ++round) {
+		const auto installation = directory / ("round-" + std::to_string(round));
+		fs::create_directory(installation);
+		const auto file = installation / "identity.json";
+		if (round % 2 == 0)
+			writeText(file, goodContent);
+		android::ResolvedIdentity one;
+		android::ResolvedIdentity two;
+		std::atomic<bool> go{false};
+		const auto start = [&](android::ResolvedIdentity &result, std::uint8_t base) {
+			return [&, base] {
+				while (!go)
+					std::this_thread::yield();
+				auto held = android::acquireInstallationLock(file);
+				require(held.has_value());
+				result = android::resolveIdentity(
+					{.file = file,
+					 .random = [base](std::span<std::uint8_t> out) {
+						 for (std::size_t index = 0; index < out.size(); ++index)
+							 out[index] = static_cast<std::uint8_t>(base + index * 3U);
+					 },
+					 .lock = &*held});
+			};
+		};
+		std::thread a{start(one, 0x10)};
+		std::thread b{start(two, 0x80)};
+		go = true;
+		a.join();
+		b.join();
+		require(one.identity == two.identity, "two starts have different identities");
+		require(one.bluetooth && one.bluetooth == two.bluetooth,
+			"two starts have different Bluetooth values");
+		require((one.bluetoothOutcome == BluetoothOutcome::created) !=
+				(two.bluetoothOutcome == BluetoothOutcome::created),
+			"the Bluetooth file was not made exactly once");
+		require(one.bluetoothOutcome != BluetoothOutcome::unsaved &&
+			two.bluetoothOutcome != BluetoothOutcome::unsaved);
+		require(android::readBluetoothFile(android::bluetoothFile(file),
+						   *one.identity.serial) == one.bluetooth);
+		if (round % 2 == 0)
+			require(readText(file) == goodContent);
+		require(namesIn(installation) == (std::vector<std::string>{
+							  "identity.json", "identity.json.bluetooth",
+							  "identity.lock"}));
 	}
 }
 
@@ -747,6 +1843,19 @@ int main(int argc, char *argv[])
 	testReadSafety(fresh("read-safety"));
 	testTwoCreators(fresh("two-creators"));
 	testWritersDoNotCollide(fresh("writers"));
+	testBluetoothFormat();
+	testBluetoothGeneration();
+	testBluetoothFile(fresh("bluetooth-file"));
+	testBluetoothResolution(fresh("bluetooth-resolution"));
+	testBluetoothNameThatIsNotTheHostsToReplace(fresh("bluetooth-foreign-name"));
+	testIdentityNamesNeverClashWithDisks(fresh("identity-names"), fixtureRoot);
+	testAnotherInstallationsPrimaryIsNotReplaced(fresh("identity-of-another"), fixtureRoot);
+	testAPrimaryNamedAsABluetoothFileIsRefused(fresh("identity-bluetooth-name"), fixtureRoot);
+	testAnAbsentFileThroughTwoDirectoryNames(fresh("identity-aliases"), fixtureRoot);
+	testADotDotBehindALinkIsNotFolded(fresh("identity-dot-dot"), fixtureRoot);
+	testEarlierBuildsInTheMiddle(fresh("earlier-builds"));
+	testBluetoothWriteCutShort(fresh("bluetooth-cut-short"));
+	testTwoStartsOfOneBluetoothFile(fresh("bluetooth-two-starts"));
 	testPrepareInstallation(fresh("prepare"), fixtureRoot);
 	testTwoStartsOfOneInstallation(fresh("two-starts"), fixtureRoot);
 	return 0;

@@ -522,6 +522,20 @@ namespace detail {
 		| (n << 5) | t;
 }
 
+/* The pair forms over two W registers, one doubleword access that is
+ * single-copy atomic when aligned to eight: LDXP and LDAXP, STXP and STLXP. */
+[[nodiscard]] constexpr std::uint32_t ldxp_w(unsigned t, unsigned t2,
+	unsigned n, bool acquire = false) noexcept
+{
+	return 0x887f'0000U | (acquire ? 0x8000U : 0U) | (t2 << 10) | (n << 5) | t;
+}
+[[nodiscard]] constexpr std::uint32_t stxp_w(unsigned s, unsigned t,
+	unsigned t2, unsigned n, bool release = false) noexcept
+{
+	return 0x8820'0000U | (s << 16) | (release ? 0x8000U : 0U) | (t2 << 10) |
+		(n << 5) | t;
+}
+
 /* Load-acquire and store-release (size as above). */
 [[nodiscard]] constexpr std::uint32_t ldar(unsigned size, unsigned t,
 	unsigned n) noexcept

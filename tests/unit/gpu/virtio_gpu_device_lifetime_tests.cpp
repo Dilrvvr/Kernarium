@@ -30,6 +30,7 @@
 #include <unordered_set>
 #include <unistd.h>
 #include <utility>
+#include <vector>
 
 namespace uml::gpu::testing {
 namespace {
@@ -386,6 +387,21 @@ public:
         std::uint32_t,
         const VirglRenderer::Box&,
         std::uint64_t) noexcept override
+    {
+        if (reject(Operation::transfer))
+            return EIO;
+        ++transferCount;
+        return 0;
+    }
+
+    [[nodiscard]] int transferResourceFromBytes(
+        std::uint32_t,
+        std::uint32_t,
+        std::uint32_t,
+        std::uint32_t,
+        std::uint32_t,
+        const VirglRenderer::Box&,
+        std::span<const std::uint8_t>) noexcept override
     {
         if (reject(Operation::transfer))
             return EIO;
@@ -3865,6 +3881,244 @@ void heldAndCompletedFencesShareTheQueueCapacity()
     require(!fences.full());
 }
 
+/* The poll of the held fences backs off while every one of them stays busy,
+ * and the 15 s windows of the escape count on the clock, not on the polls:
+ * the first window ends at the first poll at or after the deadline, which is
+ * never more than the longest interval late. */
+void theFencePollBacksOffAndTheWindowsFollowTheClock()
+{
+    DeferredFences fences;
+    const auto start = DeferredFences::Clock::now();
+    auto now = start;
+    const auto busy = [](const DeferredFence&) { return EBUSY; };
+    protocol::GpuControlHeader header {};
+    header.contextId = 5;
+    require(fences.nextPollMicroseconds() == 100);
+    fences.defer(1, header, {}, {.contextId = 5}, now);
+    require(fences.nextPollMicroseconds() == 100);
+
+    /* Each window is 15,000 polls of a millisecond at the most. */
+    constexpr unsigned pollBound = 20000;
+    std::vector<std::intptr_t> intervals;
+    unsigned polls = 0;
+    const auto poll = [&] {
+        require(++polls <= 2 * pollBound, "the windows did not end");
+        if (intervals.size() < 8)
+            intervals.push_back(fences.nextPollMicroseconds());
+        now += std::chrono::microseconds(fences.nextPollMicroseconds());
+        fences.retire(now, busy);
+    };
+    for (unsigned count = 0; count < 8; ++count)
+        poll();
+    require(intervals ==
+        (std::vector<std::intptr_t> {100, 200, 400, 800, 1000, 1000, 1000, 1000}));
+    for (const auto interval : intervals)
+        require(interval <= 1000, "an interval is longer than a millisecond");
+
+    while (!fences.orderingRelaxed())
+        poll();
+    const auto firstWindow = now - start;
+    require(firstWindow >= DeferredFences::maximumFenceWait &&
+                firstWindow < DeferredFences::maximumFenceWait +
+                    std::chrono::milliseconds(1) +
+                    std::chrono::microseconds(1),
+            "the first window did not end at its deadline");
+    DeferredFences::Completion completion;
+    require(!fences.takeCompletion(completion));
+    const auto released = now;
+    while (fences.takeCompletion(completion) == false)
+        poll();
+    const auto secondWindow = now - released;
+    require(completion.requestId == 1);
+    require(secondWindow >= DeferredFences::maximumFenceWait &&
+                secondWindow < DeferredFences::maximumFenceWait +
+                    std::chrono::milliseconds(1) +
+                    std::chrono::microseconds(1),
+            "the second window did not end at its deadline");
+    require(fences.empty());
+    require(fences.nextPollMicroseconds() == 100);
+}
+
+/* A command the device holds starts the poll over at its first interval, since
+ * its fence is the newest and most likely to retire soon; so does a
+ * retirement while others stay held, and a context whose held commands the
+ * device completes. A context with nothing held changes nothing. */
+void theFencePollStartsOverWhenTheFencesMove()
+{
+    DeferredFences fences;
+    const auto now = DeferredFences::Clock::now();
+    protocol::GpuControlHeader header {};
+    const auto busy = [](const DeferredFence&) { return EBUSY; };
+    const auto backOff = [&] {
+        for (unsigned count = 0; count < 6; ++count)
+            fences.retire(now, busy);
+        require(fences.nextPollMicroseconds() == 1000);
+    };
+    const auto hold = [&](std::uint32_t contextId, std::uint64_t requestId) {
+        header.contextId = contextId;
+        fences.defer(requestId, header, {}, {.contextId = contextId}, now);
+    };
+
+    hold(5, 1);
+    backOff();
+    hold(6, 2);
+    require(fences.nextPollMicroseconds() == 100);
+    fences.retire(now, busy);
+    require(fences.nextPollMicroseconds() == 200);
+
+    backOff();
+    /* One of the two fences retires and the other stays held. */
+    fences.retire(now, [](const DeferredFence& fence) {
+        return fence.contextId == 5 ? 0 : EBUSY;
+    });
+    require(!fences.empty());
+    require(fences.nextPollMicroseconds() == 100);
+    fences.retire(now, busy);
+    require(fences.nextPollMicroseconds() == 200);
+
+    backOff();
+    fences.forgetContext(9);
+    require(fences.nextPollMicroseconds() == 1000);
+    fences.forgetContext(6);
+    require(fences.empty());
+    require(fences.nextPollMicroseconds() == 100);
+
+    hold(5, 3);
+    backOff();
+    fences.clear();
+    require(fences.nextPollMicroseconds() == 100);
+
+    hold(5, 4);
+    backOff();
+    fences.retire(now, [](const DeferredFence&) { return 0; });
+    require(fences.empty());
+    require(fences.nextPollMicroseconds() == 100);
+}
+
+/* A look at the held fences is due once the first interval has passed since
+ * the last look, or since the first fence was held, so the device can look
+ * before it runs a command that would delay the tick. A look that finds every
+ * fence busy leaves the intervals where the tick's backing off put them; one
+ * that retires a fence starts them over. */
+void aLookIsDueOnceTheFirstIntervalHasPassed()
+{
+    using std::chrono::microseconds;
+    DeferredFences fences;
+    const auto start = DeferredFences::Clock::now();
+    const auto busy = [](const DeferredFence&) { return EBUSY; };
+    require(!fences.lookDue(start + std::chrono::seconds(1)),
+            "a look is due with nothing held");
+
+    protocol::GpuControlHeader header {};
+    header.contextId = 5;
+    fences.defer(1, header, {}, {.contextId = 5}, start);
+    require(!fences.lookDue(start));
+    require(!fences.lookDue(start + microseconds(99)));
+    require(fences.lookDue(start + microseconds(100)));
+    /* Another held fence does not start the interval of the first over. */
+    header.contextId = 6;
+    fences.defer(2, header, {}, {.contextId = 6}, start + microseconds(90));
+    require(fences.lookDue(start + microseconds(100)));
+
+    require(!fences.retire(start + microseconds(150), busy, false));
+    require(!fences.lookDue(start + microseconds(249)));
+    require(fences.lookDue(start + microseconds(250)));
+    require(fences.nextPollMicroseconds() == 100,
+            "a look before a command backed the tick's intervals off");
+    require(!fences.retire(start + microseconds(300), busy));
+    require(fences.nextPollMicroseconds() == 200);
+    require(!fences.retire(start + microseconds(700), busy));
+    require(fences.nextPollMicroseconds() == 400);
+
+    /* One fence retires: the intervals start over, whatever asked. */
+    require(fences.retire(
+        start + microseconds(1000),
+        [](const DeferredFence& fence) {
+            return fence.contextId == 5 ? 0 : EBUSY;
+        },
+        false));
+    require(!fences.empty());
+    require(fences.nextPollMicroseconds() == 100);
+    require(fences.hasCompletion());
+    DeferredFences::Completion completion;
+    require(fences.takeCompletion(completion) && completion.requestId == 1);
+    require(!fences.hasCompletion());
+
+    fences.clear();
+    require(!fences.lookDue(start + std::chrono::seconds(1)));
+}
+
+/* The device keeps the deadline of its poll timer itself. A request to look
+ * within the first interval brings a tick that is due later than that forward
+ * to it, and leaves a tick that is due sooner, or already due, where it is:
+ * arming a timer again restarts it, so no run of requests may be able to put
+ * the tick off. */
+void theFencePollDeadlineOnlyMovesTowardsNow()
+{
+    using std::chrono::microseconds;
+    FencePollDeadline deadline;
+    const auto start = DeferredFences::Clock::now();
+    const auto program = [](std::intptr_t) {};
+    require(deadline.needsBringingForward(start), "an unarmed timer is due");
+
+    deadline.arm(start, 1000, program);
+    require(deadline.deadline() == start + microseconds(1000));
+    require(deadline.needsBringingForward(start + microseconds(10)));
+    require(deadline.needsBringingForward(start + microseconds(899)));
+    require(!deadline.needsBringingForward(start + microseconds(900)),
+            "a tick due within the first interval was brought forward");
+    require(!deadline.needsBringingForward(start + microseconds(2000)),
+            "a tick that is already due was put off");
+
+    deadline.disarmed();
+    require(!deadline.deadline());
+    require(deadline.needsBringingForward(start));
+
+    /* A command every 30 us for a millisecond, the first of which brings the
+     * tick forward: the tick stays where that left it. */
+    deadline.arm(start, 1000, program);
+    std::optional<DeferredFences::Clock::time_point> first;
+    unsigned arms = 0;
+    for (auto now = start + microseconds(30); now < start + microseconds(1000);
+         now += microseconds(30)) {
+        if (deadline.needsBringingForward(now)) {
+            deadline.arm(now, 100, program);
+            ++arms;
+            if (!first)
+                first = *deadline.deadline();
+        }
+        require(*deadline.deadline() <= *first,
+                "a command put the tick off");
+    }
+    require(*first == start + microseconds(130));
+    require(arms == 1, "the tick was armed again while it was due sooner");
+}
+
+/* The deadline is stamped before the timer is programmed, so a thread that
+ * is descheduled between the two leaves a stamp that is earlier than the
+ * kernel's deadline, never later: a tick that is due is then never taken for
+ * one that is not, and arming the timer again cannot cancel it. */
+void aTimerIsStampedBeforeItIsProgrammed()
+{
+    using std::chrono::microseconds;
+    FencePollDeadline deadline;
+    const auto start = DeferredFences::Clock::now();
+    std::optional<DeferredFences::Clock::time_point> stampedWhenProgrammed;
+    std::intptr_t programmed = 0;
+    deadline.arm(start, 1000, [&](std::intptr_t interval) {
+        stampedWhenProgrammed = deadline.deadline();
+        programmed = interval;
+    });
+    require(programmed == 1000);
+    require(stampedWhenProgrammed == start + microseconds(1000),
+            "the timer was programmed before its deadline was stamped");
+
+    /* The thread was held up for the whole interval between the stamp and
+     * the program: the tick is taken for one that is due, and is left. */
+    require(!deadline.needsBringingForward(start + microseconds(1000)),
+            "a due tick was taken for one that is not");
+}
+
 /* The server arms its fence timer after the device has run a command, so
  * arming must not be able to fail for want of kernel memory: the timer's knote
  * is added once with the queue, and arming, firing and cancelling only modify
@@ -3906,6 +4160,23 @@ void theFenceTimerKeepsItsKnote()
     require(knoteExists(), "cancelling the fence timer removed its knote");
     armFenceTimer(queue.get());
     require(fires(2000));
+
+    /* An interval is the least a timer waits, and arming a timer that is
+     * armed again restarts it with the new one. */
+    for (const auto microseconds : fencePollSchedule) {
+        const auto before = std::chrono::steady_clock::now();
+        armFenceTimer(queue.get(), microseconds);
+        require(fires(2000));
+        const auto waited = std::chrono::duration_cast<
+            std::chrono::duration<double, std::micro>>(
+            std::chrono::steady_clock::now() - before);
+        require(waited.count() >= static_cast<double>(microseconds) * 0.9,
+                "the fence timer fired before its interval");
+    }
+    armFenceTimer(queue.get(), 1000);
+    armFenceTimer(queue.get(), 100);
+    require(fires(2000));
+    require(!fires(5));
 }
 
 /* Each deferrable command, on a ring the server has not held a command for:
@@ -4089,6 +4360,11 @@ int main()
     aDestroyedContextsHeldFencesComplete();
     aReusedContextIdStartsWithALiveRing();
     heldAndCompletedFencesShareTheQueueCapacity();
+    theFencePollBacksOffAndTheWindowsFollowTheClock();
+    theFencePollStartsOverWhenTheFencesMove();
+    aLookIsDueOnceTheFirstIntervalHasPassed();
+    theFencePollDeadlineOnlyMovesTowardsNow();
+    aTimerIsStampedBeforeItIsProgrammed();
     deferredCommandsAllocateBeforeTheDeviceCommits();
     theFenceTimerKeepsItsKnote();
     resetRetiresEachExternalOwnerExactlyOnce();

@@ -32,14 +32,16 @@ struct LowSpaceOverlay: View {
                 }
                 Text(SpacePauseWords.detail(pause).keepingTogether)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .noticeLineColor()
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("space-pause-detail")
                 buttons
             }
             .padding(20)
             .frame(maxWidth: sizeClass == .regular ? 520 : 380)
-            .glassEffect(.regular, in: .rect(cornerRadius: 26))
+            // The card over the session, on the notices' opaque backing: glass
+            // would show whatever Android draws behind it.
+            .noticeBacking(.rect(cornerRadius: 26))
             .padding(24)
             .onCardHalf()
         }
@@ -67,21 +69,21 @@ struct LowSpaceOverlay: View {
             case .paused:
                 HStack(spacing: 10) {
                     Spacer()
-                    Button("Shut down", action: shutDown)
+                    Button(action: shutDown) { Text("Shut down").noticeButtonWords() }
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("space-pause-shutdown")
                     Button("Resume", action: resume)
-                        .buttonStyle(.borderedProminent)
+                        .noticePrimaryButton()
                         .accessibilityIdentifier("space-pause-resume")
                 }
             case .notPaused:
                 HStack(spacing: 10) {
                     Spacer()
-                    Button("Check again", action: checkAgain)
+                    Button(action: checkAgain) { Text("Check again").noticeButtonWords() }
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("space-pause-check-again")
                     Button("Shut down", action: shutDown)
-                        .buttonStyle(.borderedProminent)
+                        .noticePrimaryButton()
                         .accessibilityIdentifier("space-pause-shutdown")
                 }
             }

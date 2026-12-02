@@ -191,7 +191,7 @@ struct StartSpaceTests {
         #expect(shortage.neededBytes == RunSpace.startReserveBytes)
         #expect(StartSpace.title == "Not enough free space")
         #expect(shortage.message(device: "iPad")
-            == "Starting needs 1.5 GiB free for the guest's own writes. This iPad has 900 MiB free.")
+            == "Starting needs 1.5 GiB free; this iPad has 900 MiB.")
     }
 
     @Test func theFirstStartOfAnAndroidGuestNeedsMore() throws {

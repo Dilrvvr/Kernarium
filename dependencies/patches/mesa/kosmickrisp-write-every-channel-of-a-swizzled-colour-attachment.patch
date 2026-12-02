@@ -251,7 +251,7 @@ index 9f0cd9139b883bc7e3332fff669f08347b3694ff..138de17daa7a8769e539537b27a22048
  
  bool kk_nir_lower_vs_multiview(nir_shader *nir, uint32_t view_mask);
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 5bda031ed06c824e570e8cc18ddb94d6d0ea7b80..0fa84eb69971ae2cdb2cd7bd3f1c85d5e56f9834 100644
+index ca9fa7e504f9905a734872cefdeeef4ac1adc52b..8cf078e72b985c1e8f4a98cd06d930e615602fd3 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -98,6 +98,7 @@ kk_files = files(
@@ -262,7 +262,7 @@ index 5bda031ed06c824e570e8cc18ddb94d6d0ea7b80..0fa84eb69971ae2cdb2cd7bd3f1c85d5
    'kk_nir_lower_descriptors.c',
    'kk_nir_lower_multiview.c',
    'kk_nir_lower_null_images.c',
-@@ -1063,6 +1064,26 @@ if with_tests
+@@ -1072,6 +1073,26 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  

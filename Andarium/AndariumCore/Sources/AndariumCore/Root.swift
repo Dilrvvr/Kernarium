@@ -119,6 +119,11 @@ public struct RootState: Equatable, Codable, Sendable {
     /// place or a process that ended before the runtime began cannot make
     /// stale.
     public var startRooted = false
+    /// The start that is being handed to the runtime is the person's "Start in
+    /// safe mode": a start with root that asks the runtime for the one-shot
+    /// safe-mode argument. Never saved, like `startRooted`, so that no later
+    /// start repeats it.
+    public var startSafe = false
     /// What Home owes the person, if anything.
     public var attention: Attention?
     /// The version code the application itself put the Magisk app in at, in
@@ -160,6 +165,19 @@ public struct RootState: Equatable, Codable, Sendable {
 
     public var appInstall: AppInstall?
 
+    /// The last start with root found the Magisk app absent and
+    /// `RootInstallRule` kept it out: the person removed it, or hid it with
+    /// Magisk's own "Hide the Magisk app", or removed Magisk's environment with
+    /// its Uninstall. Home then offers to put the app back. An install, a
+    /// start that finds the app, a change of the switch and a replaced data
+    /// disk clear it.
+    public var appAbsentKept = false
+
+    /// The release the person closed the rooted update notice for (Home's
+    /// "Root is on" card under "System image updated"): the card stays away
+    /// for that update, a restored copy of it included.
+    public var updateNoticeClosed: String?
+
     public init() {}
 
     /// Starts are without root while a failed start waits for the person.
@@ -170,6 +188,7 @@ public struct RootState: Equatable, Codable, Sendable {
     public mutating func setOn(_ on: Bool) {
         self.on = on
         attention = nil
+        appAbsentKept = false
         if !on {
             appVersionCode = nil
             appInstall = nil
@@ -184,6 +203,16 @@ public struct RootState: Equatable, Codable, Sendable {
         appVersionCode = nil
         appEverHandled = false
         appInstall = nil
+        appAbsentKept = false
+    }
+
+    /// "Reinstall" beside the Magisk app row: what the application remembers of
+    /// the app is forgotten, so that the next start with root puts it in
+    /// (`RootInstallRule`), and the row goes. The switch stays.
+    public mutating func forgetApp() {
+        appVersionCode = nil
+        appInstall = nil
+        appAbsentKept = false
     }
 
     /// What a Magisk app step that began earlier learned of the app, added to
@@ -206,7 +235,7 @@ public struct RootState: Equatable, Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case on, attention, appVersionCode, appEverHandled, appInstall
+        case on, attention, appVersionCode, appEverHandled, appInstall, appAbsentKept, updateNoticeClosed
     }
 
     public init(from decoder: Decoder) throws {
@@ -216,6 +245,8 @@ public struct RootState: Equatable, Codable, Sendable {
         appVersionCode = try values.decodeIfPresent(Int.self, forKey: .appVersionCode)
         appEverHandled = try values.decodeIfPresent(Bool.self, forKey: .appEverHandled) ?? false
         appInstall = try? values.decodeIfPresent(AppInstall.self, forKey: .appInstall)
+        appAbsentKept = (try? values.decodeIfPresent(Bool.self, forKey: .appAbsentKept)) ?? false
+        updateNoticeClosed = try? values.decodeIfPresent(String.self, forKey: .updateNoticeClosed)
     }
 }
 

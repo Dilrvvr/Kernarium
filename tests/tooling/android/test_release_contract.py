@@ -29,6 +29,156 @@ def expect_failure(function, label: str) -> None:
     fail(f"release contract accepted {label}")
 
 
+def check_display_edges_property(android_root: Path) -> None:
+    """publish-release.py takes the display edges version from the image's own system_ext properties:
+    none for an image that sets none (r29 and earlier, or no system_ext file), the digit it sets
+    otherwise, and a refusal for anything else."""
+    import importlib.util  # noqa: PLC0415
+    import io  # noqa: PLC0415
+    import zipfile  # noqa: PLC0415
+
+    specification = importlib.util.spec_from_file_location(
+        "publish_release", android_root / "tools/publish-release.py")
+    module = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(module)
+
+    def archive(members: dict[str, str]) -> "zipfile.ZipFile":
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as target:
+            for name, text in members.items():
+                target.writestr(name, text)
+        return zipfile.ZipFile(io.BytesIO(stream.getvalue()))
+
+    # The build installs the system_ext properties at system_ext/etc/build.prop, which the target files carry as
+    # SYSTEM_EXT/etc/build.prop (the pinned build's sysprop.mk); a file at any other name is not read.
+    properties = "SYSTEM_EXT/etc/build.prop"
+    helper = "SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk"
+    if module.display_edges_version(archive({"SYSTEM/build.prop": "ro.build.id=X\n"})) is not None:
+        fail("an image with no system_ext properties records a display edges version")
+    if module.display_edges_version(archive({properties: "ro.other=1\n"})) is not None:
+        fail("an image whose system_ext properties omit the helper's records a display edges version")
+    if module.display_edges_version(archive({"SYSTEM_EXT/build.prop": "ro.kernarium.display_edges=1\n"})) is not None:
+        fail("the publisher reads a system_ext property file that the build does not install")
+    for text, version in (("1", 1), ("9", 9)):
+        found = module.display_edges_version(
+            archive({properties: f"ro.other=1\nro.kernarium.display_edges={text}\n", helper: "apk"}))
+        if found != version:
+            fail(f"display edges version {text} was read as {found}")
+    for text in ("0", "10", "", "x", "1 ", "01", "-1"):
+        expect_failure(
+            lambda text=text: module.display_edges_version(
+                archive({properties: f"ro.kernarium.display_edges={text}\n"})),
+            f"the image property {text!r}")
+    # An image that carries the helper and names no version is not published without one.
+    expect_failure(lambda: module.display_edges_version(archive({helper: "apk"})),
+                   "an image with the helper and no system_ext properties")
+    expect_failure(lambda: module.display_edges_version(archive({helper: "apk", properties: "ro.other=1\n"})),
+                   "an image with the helper and properties that omit its version")
+
+
+def check_display_edges_boot_property(android_root: Path) -> None:
+    """publish-release.py names the boot option "edges" from the image's own system_ext properties: only where
+    ro.kernarium.display_edges_boot is 1, and never for an image without the helper."""
+    import importlib.util  # noqa: PLC0415
+    import io  # noqa: PLC0415
+    import zipfile  # noqa: PLC0415
+
+    specification = importlib.util.spec_from_file_location(
+        "publish_release", android_root / "tools/publish-release.py")
+    module = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(module)
+
+    def archive(members: dict[str, str]) -> "zipfile.ZipFile":
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as target:
+            for name, text in members.items():
+                target.writestr(name, text)
+        return zipfile.ZipFile(io.BytesIO(stream.getvalue()))
+
+    properties = "SYSTEM_EXT/etc/build.prop"
+    if module.display_edges_boot(archive({"SYSTEM/build.prop": "ro.build.id=X\n"}), None):
+        fail("an image with no system_ext properties names the boot option edges")
+    if module.display_edges_boot(archive({properties: "ro.kernarium.display_edges=1\n"}), 1):
+        fail("an image that does not set the boot property names the boot option edges")
+    if module.display_edges_boot(archive({"SYSTEM_EXT/build.prop": "ro.kernarium.display_edges_boot=1\n"}), 1):
+        fail("the publisher reads a system_ext property file that the build does not install")
+    if not module.display_edges_boot(
+            archive({properties: "ro.kernarium.display_edges=1\nro.kernarium.display_edges_boot=1\n"}), 1):
+        fail("an image that sets the boot property does not name the boot option edges")
+    for text in ("0", "2", "", "x", "1 ", "01", "-1", "true"):
+        expect_failure(
+            lambda text=text: module.display_edges_boot(
+                archive({properties: f"ro.kernarium.display_edges_boot={text}\n"}), 1),
+            f"the image property {text!r}")
+    expect_failure(
+        lambda: module.display_edges_boot(archive({properties: "ro.kernarium.display_edges_boot=1\n"}), None),
+        "an image that takes the boot shape and carries no helper")
+    # What the manifest names: the option comes with the others, in the order the release_common table gives.
+    from_release = importlib.util.spec_from_file_location("release_common", android_root / "tools/release_common.py")
+    common = importlib.util.module_from_spec(from_release)
+    from_release.loader.exec_module(common)
+    if common.boot_options_of(["SYSTEM/build.prop"], {"ro.kernarium.display_edges_boot": "1"}) != ["edges"]:
+        fail("the boot property alone does not name edges")
+    if common.boot_options_of(["SYSTEM/build.prop"], {"ro.kernarium.display_edges_boot": "0"}) != []:
+        fail("a boot property that is not 1 names a boot option")
+    if common.boot_options_of(["SYSTEM_EXT/etc/init/kernarium_safe_mode.rc"],
+                              {"ro.kernarium.display_edges_boot": "1"}) != ["safe_mode", "edges"]:
+        fail("the boot options are not in the table's order")
+
+
+def check_media_bridge_property(android_root: Path) -> None:
+    """publish-release.py takes the media bridge version from the image's own system_ext properties,
+    as it does the display edges version: none for an image that sets none (r29 and earlier), the digit
+    it sets otherwise, and a refusal for anything else or for the tool without a version."""
+    import importlib.util  # noqa: PLC0415
+    import io  # noqa: PLC0415
+    import zipfile  # noqa: PLC0415
+
+    specification = importlib.util.spec_from_file_location(
+        "publish_release_media", android_root / "tools/publish-release.py")
+    module = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(module)
+
+    def archive(members: dict[str, str]) -> "zipfile.ZipFile":
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as target:
+            for name, text in members.items():
+                target.writestr(name, text)
+        return zipfile.ZipFile(io.BytesIO(stream.getvalue()))
+
+    properties = "SYSTEM_EXT/etc/build.prop"
+    tool = "SYSTEM_EXT/bin/kernarium_media"
+    # r29 and the images before the tool: no system_ext properties, or the display edges one only.
+    if module.media_bridge_version(archive({"SYSTEM/build.prop": "ro.build.id=X\n"})) is not None:
+        fail("an image with no system_ext properties records a media bridge version")
+    if module.media_bridge_version(archive({properties: "ro.kernarium.display_edges=1\n"})) is not None:
+        fail("an image whose system_ext properties omit the tool's records a media bridge version")
+    if module.media_bridge_version(archive({
+            "SYSTEM_EXT/build.prop": "ro.kernarium.media_bridge=1\n"})) is not None:
+        fail("the publisher reads a system_ext property file that the build does not install")
+    for text, version in (("1", 1), ("9", 9)):
+        found = module.media_bridge_version(
+            archive({properties: f"ro.other=1\nro.kernarium.media_bridge={text}\n", tool: "script"}))
+        if found != version:
+            fail(f"media bridge version {text} was read as {found}")
+    for text in ("0", "10", "", "x", "1 ", "01", "-1"):
+        expect_failure(
+            lambda text=text: module.media_bridge_version(
+                archive({properties: f"ro.kernarium.media_bridge={text}\n"})),
+            f"the image property {text!r}")
+    expect_failure(lambda: module.media_bridge_version(archive({tool: "script"})),
+                   "an image with the tool and no system_ext properties")
+    expect_failure(lambda: module.media_bridge_version(archive({tool: "script", properties: "ro.other=1\n"})),
+                   "an image with the tool and properties that omit its version")
+    # The two versions are independent: an image with one and not the other records only that one.
+    both = archive({properties: "ro.kernarium.display_edges=1\nro.kernarium.media_bridge=1\n"})
+    if module.display_edges_version(both) != 1 or module.media_bridge_version(both) != 1:
+        fail("an image with both properties does not record both versions")
+    only_edges = archive({properties: "ro.kernarium.display_edges=1\n"})
+    if module.display_edges_version(only_edges) != 1 or module.media_bridge_version(only_edges) is not None:
+        fail("an image with only the display edges property records a media bridge version")
+
+
 def embedded_artifact_check(root: Path):
     """scripts/check-embedded-artifacts.py as a module: the one place that
     decides what a difference between an accepted release's input trees and
@@ -596,7 +746,121 @@ def main() -> None:
                 lambda: verify_release(release_root, android_root, semantic=False),
                 label,
             )
+        # The display edges version is optional too: a release published before
+        # the helper (r29 and earlier) records none and still verifies, and one
+        # that records it names a protocol version from 1 to 9.
+        manifest = copy.deepcopy(original)
+        manifest["android"].pop("display_edges", None)
+        manifest_path.write_text(json.dumps(manifest))
+        verify_release(release_root, android_root, semantic=False)
+        for version in (1, 9):
+            manifest = copy.deepcopy(original)
+            manifest["android"]["display_edges"] = version
+            manifest_path.write_text(json.dumps(manifest))
+            verify_release(release_root, android_root, semantic=False)
+        for value, label in (
+            (0, "display edges version 0"),
+            (10, "display edges version 10"),
+            (-1, "a negative display edges version"),
+            (True, "a boolean display edges version"),
+            (1.0, "a fractional display edges version"),
+            ("1", "a textual display edges version"),
+            ([1], "a list as the display edges version"),
+            (None, "a null display edges version"),
+        ):
+            manifest = copy.deepcopy(original)
+            manifest["android"]["display_edges"] = value
+            manifest_path.write_text(json.dumps(manifest))
+            expect_failure(
+                lambda: verify_release(release_root, android_root, semantic=False),
+                label,
+            )
         manifest_path.write_text(json.dumps(original))
+        # The boot options are optional too: a release without them verifies, and one that names
+        # safe_mode (the image carries the init file for it) does, with or without the ABI list.
+        manifest = copy.deepcopy(original)
+        manifest["android"]["boot_options"] = ["safe_mode"]
+        manifest_path.write_text(json.dumps(manifest))
+        verify_release(release_root, android_root, semantic=False)
+        # "bluetooth" is a boot option too (the image carries the HAL for it), alone or with the other.
+        for options in (["bluetooth"], ["safe_mode", "bluetooth"], ["edges"], ["safe_mode", "bluetooth", "edges"]):
+            manifest["android"]["boot_options"] = options
+            manifest_path.write_text(json.dumps(manifest))
+            verify_release(release_root, android_root, semantic=False)
+        manifest["android"]["boot_options"] = ["safe_mode"]
+        del manifest["android"]["abi_list"]
+        manifest_path.write_text(json.dumps(manifest))
+        verify_release(release_root, android_root, semantic=False)
+        for value, label in (
+            ([], "an empty boot option list"),
+            ("safe_mode", "a textual boot option list"),
+            (["safe_mode", "safe_mode"], "a repeated boot option"),
+            (["bluetooth", "bluetooth"], "a repeated Bluetooth boot option"),
+            (["Bluetooth"], "the Bluetooth boot option with a capital"),
+            (["bluetooth_le"], "a Bluetooth option no verifier knows"),
+            (["safe_mode", 7], "a numeric boot option"),
+            (["Safe_Mode"], "a boot option with capitals"),
+            (["something_new"], "a boot option no verifier knows"),
+            (["safe_mode", "something_new"], "a known boot option beside an unknown one"),
+            ({"safe_mode": True}, "an object of boot options"),
+            (None, "a null boot option list"),
+        ):
+            manifest = copy.deepcopy(original)
+            manifest["android"]["boot_options"] = value
+            manifest_path.write_text(json.dumps(manifest))
+            expect_failure(
+                lambda: verify_release(release_root, android_root, semantic=False),
+                label,
+            )
+        # The media bridge version is optional too, and independent of the display edges one: a release published
+        # before the reader tool (r29 and earlier) records none and still verifies; one that records it names a
+        # protocol version from 1 to 9, with or without the display edges version.
+        manifest = copy.deepcopy(original)
+        manifest["android"].pop("media_bridge", None)
+        manifest_path.write_text(json.dumps(manifest))
+        verify_release(release_root, android_root, semantic=False)
+        # The accepted release r29 records neither the display edges nor the media bridge version.
+        manifest["android"].pop("display_edges", None)
+        manifest_path.write_text(json.dumps(manifest))
+        verify_release(release_root, android_root, semantic=False)
+        for version in (1, 9):
+            manifest = copy.deepcopy(original)
+            manifest["android"]["media_bridge"] = version
+            manifest_path.write_text(json.dumps(manifest))
+            verify_release(release_root, android_root, semantic=False)
+            manifest["android"].pop("display_edges", None)
+            manifest_path.write_text(json.dumps(manifest))
+            verify_release(release_root, android_root, semantic=False)
+        for value, label in (
+            (0, "media bridge version 0"),
+            (10, "media bridge version 10"),
+            (-1, "a negative media bridge version"),
+            (True, "a boolean media bridge version"),
+            (1.0, "a fractional media bridge version"),
+            ("1", "a textual media bridge version"),
+            ([1], "a list as the media bridge version"),
+            (None, "a null media bridge version"),
+        ):
+            manifest = copy.deepcopy(original)
+            manifest["android"]["media_bridge"] = value
+            manifest_path.write_text(json.dumps(manifest))
+            expect_failure(
+                lambda: verify_release(release_root, android_root, semantic=False),
+                label,
+            )
+        manifest_path.write_text(json.dumps(original))
+        # An unknown key of the section is still refused: the optional keys are the four.
+        manifest = copy.deepcopy(original)
+        manifest["android"]["boot_option"] = ["safe_mode"]
+        manifest_path.write_text(json.dumps(manifest))
+        expect_failure(
+            lambda: verify_release(release_root, android_root, semantic=False),
+            "a misspelled boot options key",
+        )
+        manifest_path.write_text(json.dumps(original))
+        check_display_edges_property(android_root)
+        check_display_edges_boot_property(android_root)
+        check_media_bridge_property(android_root)
         manifest = copy.deepcopy(original)
         manifest["source"]["aosp_tag"] = "android-0.0.0_r0"
         manifest_path.write_text(json.dumps(manifest))

@@ -818,7 +818,7 @@ index 4817cc67bcc102a09ada72ff4f43402de31c33d2..f817df5a6789d8e388e7b4c8878e7cf1
  /* A Metal render pipeline trimmed to the colour attachments a render pass
   * bound.  Only VK_EXT_dynamic_rendering_unused_attachments can bind fewer
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 8115891beabed10c20187f64cf37d6ab9398c63a..a56c9d68c7c245d896c999cc7e378c56584e295d 100644
+index 0115bd86975f8a3873c20ada3be4d2ed3f6f801a..90a8d4024a19e822f21bff821e6f0f2f1511f15c 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -95,6 +95,8 @@ kk_files = files(
@@ -856,7 +856,7 @@ index 8115891beabed10c20187f64cf37d6ab9398c63a..a56c9d68c7c245d896c999cc7e378c56
      ]
        kk_metal_test_sources = []
        foreach source : kk_metal_test[1]
-@@ -671,6 +684,7 @@ if with_tests
+@@ -672,6 +685,7 @@ if with_tests
      ['queue_error', ['kk_queue_error.c'], [idep_mtl_bridge]],
      ['image_extent', ['kk_image_extent.c']],
      ['linear_layout', []],

@@ -13,7 +13,7 @@ struct GuestLayer: View {
     @State private var coversScreen = false
 
     var body: some View {
-        let plan = model.sessionPlan
+        let area = model.guestArea
         ZStack {
             // Home states the resolution the guest will get, which is this
             // display's size at the choice, so the display's size is read
@@ -22,16 +22,20 @@ struct GuestLayer: View {
             if showsGuest {
                 // On a display that folds the plan places the guest in window
                 // coordinates: the whole safe area, or the upper half while the
-                // device stands. The view keeps its place in the tree whatever
-                // the display, so a reading that arrives late never replaces
-                // it; on any other display the frame and the offset are none.
+                // device stands; on any other display the screen area's
+                // rectangle does, once the rule gives the guest more than the
+                // safe area (`AppModel.guestArea`). The view keeps its place in
+                // the tree whatever the display, so a reading that arrives late
+                // never replaces it; while neither places the guest the frame
+                // and the offset are none.
                 GeometryReader { geo in
                     let centre = CGPoint(x: geo.frame(in: .global).midX, y: geo.frame(in: .global).midY)
                     ZStack {
                         Color.black.ignoresSafeArea()
                         display
-                            .frame(width: plan?.guest.width, height: plan?.guest.height)
-                            .offset(x: plan.map { $0.guest.midX - centre.x } ?? 0, y: plan.map { $0.guest.midY - centre.y } ?? 0)
+                            .frame(width: area?.width, height: area?.height)
+                            .background { pictureInPictureAnchor }
+                            .offset(x: area.map { $0.midX - centre.x } ?? 0, y: area.map { $0.midY - centre.y } ?? 0)
                             // In a window, iPadOS draws its window controls over the
                             // top-left corner of the content, which would cover the
                             // guest's status bar; the system knows where they are. A
@@ -40,11 +44,23 @@ struct GuestLayer: View {
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
                 }
-                .ignoresSafeArea(plan == nil ? [] : .all)
+                .ignoresSafeArea(area == nil ? [] : .all)
             }
         }
         .background {
             SceneCoverageReader { coversScreen = $0 }
+        }
+    }
+
+    /// Holds the layer of the Picture in Picture window in the view hierarchy,
+    /// behind the guest's display: iOS starts the window on its own only for a
+    /// layer that is on screen.
+    @ViewBuilder
+    private var pictureInPictureAnchor: some View {
+        if let runtime = model.driver as? LiveRuntime {
+            GuestPictureInPictureAnchor(window: runtime.background.window)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 

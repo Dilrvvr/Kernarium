@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# The Bluetooth HAL exists only on a device whose host offers Bluetooth: the
+# host passes androidboot.kernarium.bluetooth=1 (ro.boot.kernarium.bluetooth)
+# when its Bluetooth switch is on, SystemConfig (route p0007) then reads the
+# feature declarations of the kernarium_bluetooth permission directory, and
+# this file starts the service. Without the property no process runs and
+# Android sees no adapter. kernarium_bluetooth.rc sets the stack up for Low
+# Energy GATT alone for the same boot.
+service vendor.bluetooth-andarium /vendor/bin/hw/android.hardware.bluetooth-service.andarium
+    interface aidl android.hardware.bluetooth.IBluetoothHci/default
+    class hal
+    user bluetooth
+    group bluetooth
+    disabled
+
+on boot && property:ro.boot.kernarium.bluetooth=1
+    enable vendor.bluetooth-andarium
+    start vendor.bluetooth-andarium

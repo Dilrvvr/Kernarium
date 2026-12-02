@@ -374,7 +374,7 @@ struct GuestFilesGuestTests {
             note("turning USB debugging off: adbd \(adbdBefore) -> \(await adbdPid())")
             if case let .failed(reason) = transfer.items[0].state {
                 note("the import under the restart failed: \(reason)")
-                #expect(reason.contains("debugging service restarted"), "the failure is told in AdbFailure's words: \(reason)")
+                #expect(reason.contains("connection to Android was reset"), "the failure is told in AdbFailure's words: \(reason)")
                 var attempts = 0
                 while transfer.stage != .finished, attempts < 6 {
                     attempts += 1

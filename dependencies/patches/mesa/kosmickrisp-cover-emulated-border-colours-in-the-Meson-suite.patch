@@ -24,10 +24,10 @@ border-colour topic itself.
  create mode 100644 src/kosmickrisp/vulkan/tests/test_custom_border_lowering.c
 
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 7da4c78ea345ac71d1d4318633c69563caecefda..fba8ae283dc86e6832c30a7c1326b1030c0b4d4e 100644
+index fa6e01ecc604d2e57979beeed3a5b9836f947e0d..e2d044cbf252aea98d390df5ce30131a061f4a43 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -696,6 +696,28 @@ if with_tests
+@@ -705,6 +705,28 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  

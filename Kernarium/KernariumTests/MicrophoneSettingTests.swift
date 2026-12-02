@@ -108,7 +108,7 @@ struct MicrophoneSettingTests {
         #expect(microphone.isOn)
         #expect(
             MicrophoneSetting.explanation(isOn: true, access: .denied)
-                .contains("not allowed")
+                .contains("doesn\u{2019}t allow")
         )
     }
 
@@ -177,24 +177,22 @@ struct MicrophoneSettingTests {
     func theExplanationSaysEverythingForEachState() {
         #expect(
             MicrophoneSetting.explanation(isOn: false, access: .granted) ==
-                "Off. Programs in the guest record silence, and Kernarium " +
-                "does not use the microphone. This applies at once."
+                "The guest records silence. This applies at once."
         )
         #expect(
             MicrophoneSetting.explanation(isOn: true, access: .granted) ==
-                "On. Programs in the guest can record from this device's " +
-                "microphone, and iOS shows its recording indicator while " +
-                "they do. This applies at once."
+                "The guest can record, and iOS shows its recording " +
+                "indicator while it does. This applies at once."
         )
         #expect(
             MicrophoneSetting.explanation(isOn: true, access: .notAsked) ==
-                "Waiting for your answer to iOS's request for microphone " +
-                "access. Until then the guest records silence."
+                "Waiting for your answer to iOS. Until then the guest " +
+                "records silence."
         )
         #expect(
             MicrophoneSetting.explanation(isOn: true, access: .denied) ==
-                "iOS has not allowed Kernarium to use the microphone, so the " +
-                "guest records silence. Allow it for Kernarium in Settings."
+                "iOS doesn\u{2019}t allow it, so the guest records " +
+                "silence. Allow it for Kernarium in Settings."
         )
         // A setting that is off says so whatever the system's answer is.
         for access in [MicrophoneAccess.notAsked, .denied, .granted] {

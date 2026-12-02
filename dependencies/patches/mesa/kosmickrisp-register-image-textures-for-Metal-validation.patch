@@ -354,7 +354,7 @@ index 3c4447d2d953a23a81ed43a7d101793763e376b3..18dd05d2d9ddb10bdc3efb218f08120d
        uint64_t cube_array_gpu_resource_id;
        uint64_t storage_gpu_resource_id;
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 90bdafc435572cdd6530b2a3e555f0b6276e3da0..e3cbdac7f260dde62ae07ad45d8044cabe467e6e 100644
+index 1a896b3a4f656aa358d26243087fa7294af2b563..f3a910fa275c48cc1ee173bb02c6cc370452ce8d 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -331,6 +331,22 @@ if with_tests

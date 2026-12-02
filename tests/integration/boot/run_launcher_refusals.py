@@ -60,6 +60,10 @@ REFUSALS: list[tuple[list[str], str]] = [
     (["--location="],
      CONFIGURE + "invalid --location '': expected fixed:, approximate: or "
      "route:"),
+    # `silent:` is the test launcher's alone (uml-darwin-gnss-test).
+    (["--location=silent:35.0,139.0"],
+     CONFIGURE + "invalid --location 'silent:35.0,139.0': expected fixed:, "
+     "approximate: or route:"),
     (["--location=fixed:91,0"],
      CONFIGURE + "invalid --location 'fixed:91,0': expected "
      "fixed:LAT,LON[,ALT[,ACC]]"),
@@ -291,11 +295,104 @@ def check(emulator: pathlib.Path) -> None:
         print("ok: an informational run parses every host option, starts and refuses no device")
 
 
+def check_gnss_test_launcher(emulator: pathlib.Path) -> None:
+    """The test launcher alone takes the ``silent:`` form of ``--location``."""
+    with tempfile.TemporaryDirectory(prefix="uml-refusals-") as root:
+        scratch = pathlib.Path(root) / "tmp"
+        scratch.mkdir()
+        result = run(emulator, scratch,
+                     ["--version", "--location=silent:35.6895,139.6917,40,8"])
+        if result.returncode != 0:
+            raise CaseFailure(
+                f"the test launcher refused silent: (status "
+                f"{result.returncode}):\n{result.stderr}")
+        message = (CONFIGURE + "invalid --location 'silent:91,0': expected "
+                   "silent:LAT,LON[,ALT[,ACC]]")
+        result = run(emulator, scratch, ["--location=silent:91,0"])
+        if result.returncode != 1 or message not in result.stderr.splitlines():
+            raise CaseFailure(
+                f"status {result.returncode}, expected 1 with {message!r}; "
+                f"stderr:\n{result.stderr}")
+        print("ok: the test launcher takes silent: and names a bad one")
+
+
+# What only the test source (gnss/test_source.cpp) writes or says: its record
+# lines and the form it names. A launcher that holds either links the source.
+TEST_SOURCE_MARKERS = (
+    b"GNSS test source: query ",
+    b"expected interrupted:LAT,LON,ALT,SPEED,COURSE[,GROUP]",
+)
+INTERRUPTED = "interrupted:35.6895,139.6917,40,2,90,4"
+
+
+def check_android_gnss_launchers(
+    test_launcher: pathlib.Path, product: pathlib.Path
+) -> None:
+    """Only the Android GNSS test launcher takes ``interrupted:``, and the
+    product launcher neither takes it nor holds the source that does."""
+    with tempfile.TemporaryDirectory(prefix="uml-refusals-") as root:
+        scratch = pathlib.Path(root) / "tmp"
+        scratch.mkdir()
+        result = run(test_launcher, scratch, ["--version", f"--location={INTERRUPTED}"])
+        if result.returncode != 0:
+            raise CaseFailure(
+                f"the test launcher refused interrupted: (status "
+                f"{result.returncode}):\n{result.stderr}")
+        message = (CONFIGURE + "invalid --location 'interrupted:91,0,1,2,3': "
+                   "expected interrupted:LAT,LON,ALT,SPEED,COURSE[,GROUP]")
+        result = run(
+            test_launcher, scratch, ["--version", "--location=interrupted:91,0,1,2,3"])
+        if result.returncode != 1 or message not in result.stderr.splitlines():
+            raise CaseFailure(
+                f"status {result.returncode}, expected 1 with {message!r}; "
+                f"stderr:\n{result.stderr}")
+        print("ok: the Android test launcher takes interrupted: and names a bad one")
+
+        refusal = (CONFIGURE + f"invalid --location '{INTERRUPTED}': expected "
+                   "fixed:, approximate: or route:")
+        result = run(product, scratch, ["--version", f"--location={INTERRUPTED}"])
+        if result.returncode != 1 or refusal not in result.stderr.splitlines():
+            raise CaseFailure(
+                f"the product launcher: status {result.returncode}, expected 1 "
+                f"with {refusal!r}; stderr:\n{result.stderr}")
+        print("ok: the product Android launcher refuses interrupted:")
+
+        # The refusal could be a flag; the code is what must be absent.
+        held = {
+            path.name: [marker for marker in TEST_SOURCE_MARKERS
+                        if marker in path.read_bytes()]
+            for path in (product, test_launcher)
+        }
+        if held[product.name]:
+            raise CaseFailure(
+                f"the product launcher holds the test source: {held[product.name]}")
+        if set(held[test_launcher.name]) != set(TEST_SOURCE_MARKERS):
+            raise CaseFailure(
+                f"the test launcher does not hold the test source "
+                f"({held[test_launcher.name]}): the check cannot tell")
+        print("ok: the test source is in the test launcher and not in the product's")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--emulator", type=pathlib.Path, required=True)
+    parser.add_argument(
+        "--gnss-test-launcher", action="store_true",
+        help="check the test launcher's silent: form instead of the refusals")
+    parser.add_argument(
+        "--android-gnss-launchers", type=pathlib.Path, metavar="PRODUCT",
+        help="check that --emulator, the Android GNSS test launcher, alone takes "
+        "interrupted: and holds its source, against the product launcher PRODUCT")
     arguments = parser.parse_args()
     try:
+        if arguments.gnss_test_launcher:
+            check_gnss_test_launcher(arguments.emulator.resolve())
+            return 0
+        if arguments.android_gnss_launchers:
+            check_android_gnss_launchers(
+                arguments.emulator.resolve(),
+                arguments.android_gnss_launchers.resolve())
+            return 0
         check(arguments.emulator.resolve())
     except (CaseFailure, subprocess.TimeoutExpired) as error:
         print(f"launcher refusal check failed: {error}", file=sys.stderr)

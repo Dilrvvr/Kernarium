@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "jit_compile_arena.hpp"
 #include "jit_compiler_families.hpp"
 #include "jit_emitter.hpp"
 #include "jit_runtime_contract.hpp"
@@ -26,11 +27,17 @@ using ::uml::memory::Access;
 
 class JitCompiler final : private jit::JitCompilerFamilies {
 public:
+  /* `arena`, when set, holds the compilation's containers
+   * (jit_compile_arena.hpp). The Result's spans point into them, so they are
+   * valid while the compiler lives, as without an arena (a container that
+   * outgrew the arena frees its heap buffer when the compiler is
+   * destroyed), and never past the arena's next reset(): copy or publish
+   * the words before either. */
   explicit JitCompiler(void *link_context = nullptr,
                        LinkResolver link_resolver = nullptr,
                        bool track_direct_stores = false,
-                       IndirectLinkResolver indirect_link_resolver =
-                           nullptr) noexcept;
+                       IndirectLinkResolver indirect_link_resolver = nullptr,
+                       jit::CompileArena *arena = nullptr) noexcept;
 
   explicit JitCompiler(const ArmFeatureSet &translation_features) noexcept;
 
@@ -47,17 +54,12 @@ public:
     std::span<const std::uint32_t> words;
     /* The executable prefix of words, before the literal pool. */
     std::size_t executable_words{};
-    /* Where this translation emitted executor-owned link operands. Shared
-     * publication zeros those cells and retains these neutral guest keys so
-     * another executor can resolve its own direct-link records and PIC sites.
-     * Only a fully recorded translation may be reused.
-     */
+    /* Where this translation emitted executor-owned link operands, by the
+     * neutral guest key the executor resolves each from. */
     std::span<const JitRelocation> relocations;
-    bool relocatable{};
     /* Configured link resolvers can refuse stable direct or indirect records
      * when their bounded tables are full. Such code remains correct through
-     * the ordinary C++ fallback, but is a degraded private result rather than
-     * a canonical cross-executor translation.
+     * the ordinary C++ fallback, but is a degraded result.
      */
     std::size_t direct_link_refusals{};
     std::size_t indirect_link_refusals{};
@@ -161,8 +163,8 @@ private:
 
   class ColdPaths final {
   public:
-    explicit ColdPaths(JitCompiler *compiler) noexcept
-        : compiler_{compiler} {}
+    ColdPaths(JitCompiler *compiler, jit::CompileArena *arena) noexcept
+        : compiler_{compiler}, paths_{jit::ArenaAllocator<ColdPath>{arena}} {}
 
     void push_back(ColdPath path) {
       /*
@@ -177,22 +179,22 @@ private:
       paths_.push_back(path);
     }
 
-    [[nodiscard]] std::vector<ColdPath>::const_iterator
+    [[nodiscard]] jit::ArenaVector<ColdPath>::const_iterator
     begin() const noexcept {
       return paths_.begin();
     }
-    [[nodiscard]] std::vector<ColdPath>::const_iterator
+    [[nodiscard]] jit::ArenaVector<ColdPath>::const_iterator
     end() const noexcept {
       return paths_.end();
     }
 
   private:
     JitCompiler *compiler_;
-    std::vector<ColdPath> paths_;
+    jit::ArenaVector<ColdPath> paths_;
   };
 
-  [[nodiscard]] static bool
-  reservation_sensitive_allocation(std::uint32_t instruction) noexcept;
+  [[nodiscard]] bool
+  reservation_sensitive_allocation(std::uint32_t instruction) const noexcept;
 
   void mark_memory_write() noexcept;
 
@@ -371,10 +373,26 @@ private:
   void emit_native_atomic_address(std::uint32_t instruction,
                                   std::uint64_t pc);
 
-  /* LDAR or LDAPR as the host's own load-acquire through the translated
-   * base. A misaligned address takes `slow`. */
+  /* The address step of the native ordered accesses below: x8 holds the
+   * host pointer of the translated base plus displacement. A misaligned
+   * address (and an SP base that is not 16-byte aligned, before the
+   * displacement) takes `slow`, a failed translation takes `fault`. */
+  void emit_native_ordered_address(unsigned base, std::int64_t displacement,
+                                   std::size_t bytes, Access access,
+                                   Arm64Emitter::Label slow,
+                                   Arm64Emitter::Label fault);
+
+  /* LDAR, LDAPR or LDAPUR (and its sign-extending forms) as the host's own
+   * load-acquire through the translated address. A misaligned address takes
+   * `slow`. */
   void emit_native_ordered_load(std::uint32_t instruction, std::uint64_t pc,
                                 ColdPath::Action slow);
+
+  /* STLR or STLUR as the host's own store-release through the translated
+   * address, published and tracked like any other store of the block. A
+   * misaligned address takes `slow`. */
+  void emit_native_ordered_store(std::uint32_t instruction, std::uint64_t pc,
+                                 ColdPath::Action slow);
 
   [[nodiscard]] bool emit_pair_memory(std::uint32_t instruction,
                                       std::uint64_t pc);
@@ -435,6 +453,12 @@ private:
   /* The TLB set for the guest address in `address` in x0 and its page
    * tag in x1, as emit_translate() computes them. */
   void emit_tlb_set(unsigned address);
+  /* The index half of emit_tlb_set: x0 is the entry of the address's page,
+   * and x1 is left alone. */
+  void emit_tlb_entry(unsigned address);
+  /* address += displacement: an immediate add or subtract where the value
+   * encodes in one, else the constant in x9 and a register add. */
+  void emit_address_offset(unsigned address, std::int64_t displacement);
 
   /* Records the native access emitted next as one of the straddle's. */
   void note_run_straddle_access(RunStraddle &straddle, std::uint64_t offset,
@@ -465,8 +489,8 @@ private:
 
   Arm64Emitter emitter_;
   ColdPaths cold_;
-  std::vector<TranslationColdPath> translation_cold_;
-  std::vector<RunStraddle> run_straddles_;
+  jit::ArenaVector<TranslationColdPath> translation_cold_;
+  jit::ArenaVector<RunStraddle> run_straddles_;
   std::size_t count_{};
   std::uint64_t memory_write_mask_{};
   std::uint64_t direct_memory_write_mask_{};

@@ -352,6 +352,18 @@ std::string withoutQuotes(std::string_view text)
 	return plain;
 }
 
+/* Whether `word`, quotes removed, is one the launcher sets itself: it starts
+ * with `prefix`, or `prefix` ends in `=` and the word is that key with no value.
+ * Android's init reads a bare key as an empty property and keeps the first word
+ * of a key, so a bare key ahead of the launcher's own word would shadow it. */
+static bool namesPrefix(std::string_view word, std::string_view prefix)
+{
+	if (word.starts_with(prefix))
+		return true;
+	return prefix.ends_with('=') &&
+	       word == prefix.substr(0, prefix.size() - 1);
+}
+
 bool carriesPrefix(std::string_view text, std::string_view prefix)
 {
 	constexpr std::string_view separators{" \n\t"};
@@ -362,8 +374,8 @@ bool carriesPrefix(std::string_view text, std::string_view prefix)
 			break;
 		const auto end = std::min(text.find_first_of(separators, begin),
 					  text.size());
-		if (withoutQuotes(text.substr(begin, end - begin))
-			    .starts_with(prefix))
+		if (namesPrefix(withoutQuotes(text.substr(begin, end - begin)),
+				prefix))
 			return true;
 		cursor = end;
 	}
@@ -408,6 +420,13 @@ std::vector<std::string> readKernelCommandLine(
 	if (read != text.size() || closed != 0)
 		throw std::runtime_error("cannot read " + path.string());
 
+	/* A NUL ends a word for the kernel and for what reads it later, and is
+	 * none for the comparisons below: a bare key with one after it would pass
+	 * as another word and shadow the launcher's own. */
+	if (text.find('\0') != std::string::npos)
+		throw std::invalid_argument(
+			"the release kernel command line contains a NUL byte");
+
 	/* Before any word is dropped or the launcher appends its own. */
 	if (hasQuotedGroup(text))
 		throw std::invalid_argument(
@@ -443,7 +462,7 @@ std::vector<std::string> readKernelCommandLine(
 			    launcherPrefixes.end())
 			continue;
 		for (const auto prefix : launcherPrefixes)
-			if (argument.starts_with(prefix))
+			if (namesPrefix(argument, prefix))
 				throw std::invalid_argument(
 					"the release kernel command line sets " +
 					std::string{prefix} +

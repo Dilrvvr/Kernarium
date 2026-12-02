@@ -113,6 +113,9 @@ struct SnapshotFixture {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("andarium-core-snapshots-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        // The caller removes the directory (`cleanUp`) once it has the fixture.
+        var handedOver = false
+        defer { if !handedOver { try? FileManager.default.removeItem(at: root) } }
         let storage = TwoDiskStorage(
             locations: GuestLocations(directory: root.appendingPathComponent("Guest")),
             release: release, releaseDirectory: root.appendingPathComponent("andarium-system")
@@ -126,6 +129,7 @@ struct SnapshotFixture {
         // The apply of the backup policy to a disk the runtime created.
         try storage.save(made)
         if shutDown { try fixture.shutDown(at: origin.addingTimeInterval(30)) }
+        handedOver = true
         return fixture
     }
 

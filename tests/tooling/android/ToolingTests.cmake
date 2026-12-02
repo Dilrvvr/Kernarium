@@ -179,6 +179,13 @@ uml_add_tooling_test(
     TIMEOUT 30)
 
 uml_add_tooling_test(
+    NAME android17-root-safe-mode-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_root_safe_mode_runner.py
+    LABELS android
+    TIMEOUT 30)
+
+uml_add_tooling_test(
     NAME android17-adb-debugging-runner
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_adb_debugging_runner.py
@@ -237,6 +244,30 @@ uml_add_tooling_test(
     NAME android17-orientation-runner
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_orientation_runner.py
+    LABELS android
+    TIMEOUT 60)
+
+# The Bluetooth runner without a guest: the parsers of what the probe host and the
+# guest's dumps print, each judgement on records it must accept and records it must
+# reject (the scan record, the attribute tree, the burst's order, the notification
+# counter), the rows against a scripted guest that follows the contract and differs
+# one way at a time, and the probe application's manifest.
+uml_add_tooling_test(
+    NAME android17-bluetooth-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_bluetooth_runner.py
+    LABELS android
+    TIMEOUT 60)
+
+# The GNSS listener runner without a guest: the launcher's record of the cut parsed
+# and judged on records it must accept and records that differ one way at a time (a
+# cut that did not land is never a pass), the probe's result judged (the leak of an
+# image without the listener fix, a listener given nothing after the cut), the whole
+# run against a scripted guest, and the names it shares with the probe and the source.
+uml_add_tooling_test(
+    NAME android17-gnss-listener-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_gnss_listener_runner.py
     LABELS android
     TIMEOUT 60)
 
@@ -323,6 +354,65 @@ uml_add_tooling_test(
 set_tests_properties(android17-sms-service PROPERTIES
     SKIP_RETURN_CODE 77)
 
+# The display edges helper: its manifest, allowlist, module and policy sources
+# against the contract (no exported component, two permissions, one property
+# only its domain sets, two overlay slots and five resources), its logic on a
+# plain JVM against the golden file that the host's tests read too and a fake
+# overlay manager, display and clock (grammar, shapes, containment, slots,
+# trial, budget, quarantine, and the engine killed at each step of a run), and
+# its Android glue compiled against stand-ins for the platform classes. It
+# skips (77) where the host has no JDK.
+uml_add_tooling_test(
+    NAME android17-edges-helper
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_edges_helper.py
+    LABELS android
+    TIMEOUT 300)
+set_tests_properties(android17-edges-helper PROPERTIES
+    SKIP_RETURN_CODE 77)
+
+# The display edges runner without a guest: the golden file's reading, its model
+# of what a body requires against the cutout strings of the file, its comparison
+# (containment), its readers of the guest's dumps against dumps captured from an
+# Android 17 guest, the request and answer protocol over a scripted guest, the
+# catalogue of checks and the checks that a failure of an earlier one must not
+# break, and the parser probe's DEX read back with an independent reader.
+uml_add_tooling_test(
+    NAME android17-edges-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_edges_runner.py
+    LABELS android
+    TIMEOUT 120)
+
+# The media bridge reader (android/lineage-24/overlay/media_bridge, the shell command kernarium_media that Andarium
+# runs to show Android's playing media on the iOS Lock Screen): its build file and wrapper, the product's and the
+# verifier's lines for it, that it has no policy and that its sources name nothing a reader of the media session must
+# not touch; every bound that the golden frames' header states against Protocol.java; its logic on a plain JVM against
+# the golden frames that the host's tests read too (the frames byte for byte, what the tool refuses, text and picture
+# bounds, pacing, change detection, the picture's order and budget, commands and their answers, and the tool's
+# lifetime on real streams); the same again with one rule removed at a time, where the named test must fail; and its
+# Android glue compiled against stand-ins for the platform classes. It skips (77) where the host has no JDK.
+uml_add_tooling_test(
+    NAME android17-media-bridge
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_media_bridge.py
+    LABELS android
+    TIMEOUT 900)
+set_tests_properties(android17-media-bridge PROPERTIES
+    SKIP_RETURN_CODE 77)
+
+# The media bridge guest runner without a guest: its decoder and encoders against every
+# vector of the golden file, the order, serial, picture and rate judgement of a
+# stream, the music files it writes read back by an independent reader, and its steps
+# against a stand-in tool that speaks the protocol over real pipes, with one rule
+# removed at a time.
+uml_add_tooling_test(
+    NAME android17-media-bridge-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_media_bridge_runner.py
+    LABELS android
+    TIMEOUT 300)
+
 # The old-application runner without a guest: the probe application's two
 # packages (manifest, DEX file, libraries built for armv7 when the host has the
 # tools), the verdicts, the permission review and the commands it sends.
@@ -330,6 +420,16 @@ uml_add_tooling_test(
     NAME android17-oldapp-runner
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_oldapp_runner.py
+    LABELS android
+    TIMEOUT 120)
+
+# The getdents runner without a guest: the probe package (manifest, DEX file, the library built for
+# armv7 when the host has the tools), the verdicts that tell a pass from a kill by the app seccomp
+# policy, and every step against a scripted guest that differs one way at a time.
+uml_add_tooling_test(
+    NAME android17-getdents-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_getdents_runner.py
     LABELS android
     TIMEOUT 120)
 

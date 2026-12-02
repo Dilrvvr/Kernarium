@@ -10,6 +10,7 @@
 #include <dlfcn.h>
 #include <poll.h>
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <signal.h>
 #include <string_view>
 #include <sys/event.h>
@@ -49,6 +50,10 @@ struct Real final {
 };
 
 Real real;
+
+/* What the kernel names its interrupt notifier thread
+ * (kernel/common/README.md). */
+constexpr std::string_view interrupt_notifier_name = "uml-irq-notify";
 
 int kernel_pselect(int count, fd_set *readable, fd_set *writable,
 	fd_set *failed, const timespec *timeout, const sigset_t *mask)
@@ -189,14 +194,21 @@ int kernel_fsync(int descriptor)
 }
 
 /* A thread that names itself as a vCPU's carrier says so to the watch's
- * activity record (carrier_activity.hpp). */
+ * activity record (carrier_activity.hpp). The kernel's interrupt notifier,
+ * which carries every completion of the host's devices to a vCPU (the guest's
+ * sound among them, a few milliseconds of slack at a time), runs above the
+ * default quality of service: it does almost no work, and a busy host must not
+ * hold a completion back. */
 int kernel_setname(const char *name)
 {
 	const int result = real.setname(name);
 	if (result == 0 && name != nullptr) {
-		const int vcpu = vcpu_carrier_index(std::string_view{name});
+		const std::string_view view{name};
+		const int vcpu = vcpu_carrier_index(view);
 		if (vcpu >= 0)
 			carrier_named(static_cast<unsigned>(vcpu));
+		else if (view == interrupt_notifier_name)
+			(void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
 	}
 	return result;
 }

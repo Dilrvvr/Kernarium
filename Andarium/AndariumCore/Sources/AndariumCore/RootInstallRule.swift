@@ -76,6 +76,7 @@ public enum RootInstallRule {
         var state = state
         state.appVersionCode = max(state.appVersionCode ?? 0, versionCode)
         state.appEverHandled = true
+        state.appAbsentKept = false
         return state
     }
 }

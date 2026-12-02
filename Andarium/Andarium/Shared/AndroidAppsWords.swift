@@ -27,7 +27,7 @@ nonisolated enum AndroidAppsWords {
     static let noResultsText = String(localized: "No app in Android has this name.")
     static let searchSwitch = String(localized: "Show in Search")
     static let searchFooter = String(
-        localized: "Android apps appear in Search while this is on. They stay available in Shortcuts and Siri when it\u{2019}s off.")
+        localized: "When it\u{2019}s off, Android apps stay available in Shortcuts and Siri.")
 
     static func noResults(_ query: String) -> String {
         String(localized: "No Results for \u{201C}\(query)\u{201D}")
@@ -62,7 +62,7 @@ nonisolated enum AndroidAppsWords {
     }
 
     static func tapNote(_ app: String) -> String {
-        String(localized: "A tap on the icon opens \u{201C}\(app)\u{201D} in Android, and starts Android first if it isn\u{2019}t running.")
+        String(localized: "The icon opens \u{201C}\(app)\u{201D}, and starts Android first if needed.")
     }
 
     /// The words of Apple's screens, only drawn in the guide: the command the
@@ -77,7 +77,7 @@ nonisolated enum AndroidAppsWords {
 
     static let openingDetail = String(localized: "It opens as soon as Android has started.")
     static let dontOpen = String(localized: "Don\u{2019}t open")
-    static let waitingUpdateText = String(localized: "Choose what to do with the unfinished update below. The app opens once Android has started.")
+    static let waitingUpdateText = String(localized: "Choose what to do with the update below. The app opens once Android starts.")
 
     static func openingTitle(_ app: String) -> String {
         String(localized: "Opening \u{201C}\(app)\u{201D}")
@@ -96,18 +96,18 @@ nonisolated enum AndroidAppsWords {
     }
 
     static func waitingSpaceText(device: String) -> String {
-        String(localized: "Free up space on this \(device), then tap Start. The app opens once Android has started.")
+        String(localized: "Free up space on this \(device), then tap Start.")
     }
 
     // MARK: When it cannot open
 
     static let notInAndroidText = String(
-        localized: "It may have been removed from Android. You can remove its icon from the Home Screen.")
+        localized: "You can remove its icon from the Home Screen.")
     static let tookTooLongText = String(localized: "Android took too long. Try again, or open it from Android\u{2019}s home screen.")
     static let recoveryTitle = String(localized: "Android is in recovery mode")
     static let setupTitle = String(localized: "Android is still being set up")
     static let noAndroidText = String(
-        localized: "There is no virtual machine. The icon works again once the app is installed in a new virtual machine.")
+        localized: "There\u{2019}s no virtual machine. Install the app in a new one to use this icon.")
     static let dismiss = String(localized: "Dismiss")
 
     static func notInAndroidTitle(_ app: String) -> String {
@@ -127,7 +127,7 @@ nonisolated enum AndroidAppsWords {
     }
 
     static let toolMissingText = String(
-        localized: "This version of Android is too old to open apps directly. Update Andarium, then open the app again.")
+        localized: "This Android is too old to open apps directly. Update Andarium and try again.")
 
     static func recoveryText(_ app: String) -> String {
         String(localized: "Restart Android normally to open \u{201C}\(app)\u{201D}.")

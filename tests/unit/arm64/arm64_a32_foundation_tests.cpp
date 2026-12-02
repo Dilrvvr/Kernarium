@@ -110,8 +110,11 @@ void state_is_appended_at_the_pinned_offsets()
 	require(offsetof(arm64::CpuState, code_sequence_seen) == 1536 &&
 		UML_ARM64_CPU_CODE_SEQUENCE_SEEN == 1536);
 	/* The JIT's staging for a page-crossing Advanced SIMD load follows it. */
-	require(offsetof(arm64::CpuState, a32_cross) == 1552 &&
-		sizeof(arm64::CpuState) == 1616 &&
+	require(offsetof(arm64::CpuState, a32_cross) == 1552);
+	/* The JIT's reservation account is appended after it, so that no
+	 * earlier offset moves. */
+	require(offsetof(arm64::CpuState, jit_reservation) == 1616 &&
+		sizeof(arm64::CpuState) == 1680 &&
 		alignof(arm64::CpuState) == 16);
 
 	/* A fresh state is an A64 one: every AArch32 field is zero. */

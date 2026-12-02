@@ -59,7 +59,7 @@ index d0f443c195f30b51bd8e011b1dbab1e8b32eaa88..3ebfd69039436852e72bb82bbc324588
  }
  
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 96cde66a5811c2b7e86a868e9b0c2b63e8bb7a63..176920b9e90363d7f48a7b74910f6972ec4d96f1 100644
+index e99b0c245d35c1376275079d08d709f4bf1eae5d..58cb0f1373b4f61397977c619aea300ff1724019 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -34,9 +34,9 @@ _Static_assert(offsetof(struct uml_pt_regs, syscall) ==
@@ -85,7 +85,7 @@ index 96cde66a5811c2b7e86a868e9b0c2b63e8bb7a63..176920b9e90363d7f48a7b74910f6972
  /* Linux asm-generic/siginfo.h values differ from Darwin's floating-point
   * si_code values, so keep the guest ABI numbers explicit at this boundary. */
  #define DARWIN_GUEST_FPE_FLTDIV 3
-@@ -559,28 +556,6 @@ void userspace(struct uml_pt_regs *registers)
+@@ -588,28 +585,6 @@ void userspace(struct uml_pt_regs *registers)
  			registers->is_user = 0;
  			break;
  		}

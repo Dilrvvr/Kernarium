@@ -12,6 +12,7 @@
 #include "named_tests.hpp"
 #include "require.hpp"
 
+#include <algorithm>
 #include <csignal>
 #include <optional>
 
@@ -392,8 +393,8 @@ void reportsAHeldFixOnce()
     world.boottimeStep = second;
     Engine engine(world.env(), world.sink());
     require(engine.start());
-    // The host repeats a held fix with its own time for ten seconds, a second
-    // apart.
+    // A repeat that carries the same time is not a new fix: four of them, a
+    // second apart.
     for (int index = 0; index < 4; ++index)
         world.write(epoch(preciseFix(baseNs)));
     // A newer fix follows; it is the proof that the repeats were read.
@@ -402,6 +403,31 @@ void reportsAHeldFixOnce()
     std::lock_guard lock(world.mutex);
     require(world.locations.size() == 2);
     require(world.locations[1].latitude > 35.69);
+}
+
+void keepsReportingAHeldFixThatTheHostRestamps()
+{
+    World world;
+    world.boottimeStep = second;
+    Engine engine(world.env(), world.sink());
+    require(engine.start());
+    // The host holds a position it has nothing new for and repeats it each
+    // second with the epoch's time, its accuracy widened after ten seconds
+    // (darwin/device/gnss/fix.hpp): every epoch is a new fix to the framework.
+    constexpr int epochs = 60;
+    for (int index = 0; index < epochs; ++index) {
+        Fix fix = preciseFix(baseNs + index * second);
+        fix.horizontalAccuracy = 8.0 + 1.5 * std::max(0, index - 10);
+        world.write(epoch(fix));
+    }
+    require(world.wait([&] { return world.locations.size() == epochs; }));
+    engine.stop();
+    std::lock_guard lock(world.mutex);
+    require(world.locations.size() == epochs, "a report for each epoch");
+    require(world.locations.front().horizontal_accuracy == 8.0);
+    require(world.locations.back().horizontal_accuracy == 8.0 + 1.5 * 49);
+    for (std::size_t index = 1; index < world.locations.size(); ++index)
+        require(world.locations[index].timestamp_ms > world.locations[index - 1].timestamp_ms);
 }
 
 void reportsAtTheFrameworksInterval()
@@ -498,6 +524,7 @@ int main()
         {"delivers-sentences-and-satellites-only-when-asked", deliversSentencesAndSatelliteStatusOnlyWhenAsked},
         {"reports-no-fix-sentences-and-no-location", reportsNoFixSentencesAndNoLocation},
         {"reports-a-held-fix-once", reportsAHeldFixOnce},
+        {"keeps-reporting-a-held-fix-the-host-restamps", keepsReportingAHeldFixThatTheHostRestamps},
         {"reports-at-the-frameworks-interval", reportsAtTheFrameworksInterval},
         {"holds-the-approximate-line-end-to-end", holdsTheApproximateLineEndToEnd},
         {"restarts-clean-after-a-stop", restartsCleanAfterAStop},

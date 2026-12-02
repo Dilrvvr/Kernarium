@@ -336,7 +336,8 @@ expect_failure "duplicate Vulkan provider" verify "$CASE_PREFIX"
 
 # Each framework has its own dependency allowlist. The GL pair may use
 # libexpat, Foundation, and its two Mesa edges; KosmicKrisp may use only Metal,
-# QuartzCore, and the base system libraries, which include libcompression.
+# QuartzCore, Foundation, CoreGraphics, CoreFoundation, and the base system
+# libraries, which include libcompression.
 GALLIUM="$BASE_PREFIX/Frameworks/MesaGallium.framework/MesaGallium"
 KOSMICKRISP="$BASE_PREFIX/Frameworks/KosmicKrisp.framework/KosmicKrisp"
 CASE_PREFIX="$TEST_ROOT/gl-allowlist"
@@ -352,12 +353,20 @@ make_framework "$CASE_PREFIX" KosmicKrisp "$TEST_ROOT/kosmickrisp.c" -lcompressi
 verify "$CASE_PREFIX" >/dev/null ||
 	fail "KosmicKrisp using libcompression was rejected"
 
+CASE_PREFIX="$TEST_ROOT/kosmickrisp-frameworks"
+copy_fixture "$CASE_PREFIX"
+make_framework "$CASE_PREFIX" KosmicKrisp "$TEST_ROOT/kosmickrisp.c" \
+	-framework Foundation -framework CoreGraphics -framework Metal \
+	-framework QuartzCore
+verify "$CASE_PREFIX" >/dev/null ||
+	fail "KosmicKrisp using its allowed system frameworks was rejected"
+
 expect_framework_rejection \
 	"KosmicKrisp.framework dependency: /usr/lib/libexpat.1.dylib" \
 	KosmicKrisp "$TEST_ROOT/kosmickrisp.c" -lexpat
 expect_framework_rejection \
-	"KosmicKrisp.framework dependency: /System/Library/Frameworks/Foundation.framework" \
-	KosmicKrisp "$TEST_ROOT/kosmickrisp.c" -framework Foundation
+	"KosmicKrisp.framework dependency: /System/Library/Frameworks/IOKit.framework" \
+	KosmicKrisp "$TEST_ROOT/kosmickrisp.c" -framework IOKit
 expect_framework_rejection \
 	"MesaGallium.framework dependency: @rpath/MesaEGL.framework/MesaEGL" \
 	MesaGallium "$TEST_ROOT/mesa-gallium.c" "$KOSMICKRISP" \
@@ -434,6 +443,53 @@ expect_framework_rejection \
 	"MesaGallium.framework has an invalid deployment target" \
 	MesaGallium "$TEST_ROOT/mesa-gallium.c" "$KOSMICKRISP"
 unset MINIMUM_OS
+
+# Every import is bound to the library that exports it: a symbol bound by
+# dynamic lookup or by the flat namespace makes dyld search every loaded image
+# for it when the framework loads. A fixture links one such symbol the way
+# -undefined dynamic_lookup does, and the diagnostic names it; another is
+# linked wholly in the flat namespace, where nm names no library and no
+# lookup, and is refused for lacking MH_TWOLEVEL.
+cat >"$TEST_ROOT/kosmickrisp-flat.c" <<'EOF'
+extern int uml_flat_namespace_import(void);
+void *vkGetInstanceProcAddr(void *instance, const char *name)
+{
+    (void)instance;
+    (void)name;
+    return (void *)(long)uml_flat_namespace_import();
+}
+EOF
+expect_framework_rejection \
+	"KosmicKrisp.framework has 1 imports bound to no library, first: (undefined) external _uml_flat_namespace_import (dynamically looked up)" \
+	KosmicKrisp "$TEST_ROOT/kosmickrisp-flat.c" -Wl,-undefined,dynamic_lookup
+cat >"$TEST_ROOT/mesa-egl-flat.c" <<'EOF'
+extern void *uml_mesa_gallium_fixture(void);
+extern int uml_flat_namespace_import(void);
+void *eglGetPlatformDisplay(unsigned platform, void *display, const long *attributes)
+{
+    (void)platform;
+    (void)display;
+    (void)attributes;
+    return uml_flat_namespace_import() ? 0 : uml_mesa_gallium_fixture();
+}
+EOF
+expect_framework_rejection \
+	"MesaEGL.framework has 1 imports bound to no library" \
+	MesaEGL "$TEST_ROOT/mesa-egl-flat.c" "$GALLIUM" \
+	-Wl,-undefined,dynamic_lookup
+cat >"$TEST_ROOT/kosmickrisp-wholly-flat.c" <<'EOF'
+#include <unistd.h>
+void *vkGetInstanceProcAddr(void *instance, const char *name)
+{
+    (void)instance;
+    (void)name;
+    return (void *)(long)getpid();
+}
+EOF
+expect_framework_rejection \
+	"KosmicKrisp.framework is linked in the flat namespace (no MH_TWOLEVEL)" \
+	KosmicKrisp "$TEST_ROOT/kosmickrisp-wholly-flat.c" \
+	-Wl,-flat_namespace -Wl,-undefined,suppress
 
 # Symbols and payloads.
 expect_framework_rejection \

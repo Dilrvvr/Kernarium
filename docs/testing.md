@@ -23,6 +23,9 @@ Rules every test follows:
   tooling test's bound is sized from its duration at gate concurrency on a
   loaded host, not alone. A wait inside a test for something the test started
   is bounded below the test's own bound and is never retried or unbounded.
+- A test removes what it makes under the per-user temporary directory on every
+  path: a Swift package test keeps it in a `ScratchDirectory` (or removes it in
+  a `defer`), a Java tooling test removes it in a `finally`.
 - CTest ends a timed-out test with SIGINT, then SIGKILL. A Python test keeps
   its scratch in a `with` block or a `tempfile.TemporaryDirectory`, because
   `unittest` runs no cleanup callback after `KeyboardInterrupt`.
@@ -122,7 +125,7 @@ test's header holds the mechanics.
 | `guest-gbm-dmabuf` | `UML_GBM_DMABUF_PROBE_BINARY` | the virtio-gpu dma-buf contract |
 | `guest-drm-vblank` | `UML_DRM_FLIP_PROBE_BINARY` | Virtio-GPU's vblank pacing and the grid it keeps across idle gaps |
 | `guest-aarch32-kernel` | built from `tests/integration/aarch32/` | the kernel's AArch32 task support (needs `python3`, `as`, `ld` in the rootfs) |
-| `apple-audio-playback`, `-interruption`, `-interruption-ios26`, `guest-virtio-sound-delay-host` | `UML_TEST_APPLE_AUDIO=ON` | the real macOS audio output, the iOS interruption behavior (which needs an iOS Simulator runtime, an iOS 27 one for the first row and an iOS 26 one for `-ios26`, which checks the earlier-API fallbacks; each runs in a simulator device it creates and deletes) and a guest's stream delay on the real output |
+| `apple-audio-playback`, `-interruption`, `-interruption-ios26`, `guest-virtio-sound-delay-host` | `UML_TEST_APPLE_AUDIO=ON` | the real macOS audio output, the iOS interruption behavior, the background modes and the activity events (which needs an iOS Simulator runtime, an iOS 27 one for the first row and an iOS 26 one for `-ios26`, which checks the earlier-API fallbacks; each runs in a simulator device it creates and deletes) and a guest's stream delay on the real output |
 
 The probe sources are built for the guest architecture; each header says how.
 The real microphone is checked by hand because granting access is the user's
@@ -159,6 +162,14 @@ phase may fail. A phase with too few judged holds, and a host so busy that an
 echo without a hold is already slow, fail the run. The library is test support
 and nothing in the product loads it.
 
+`guest-ram-commit-order` checks the order of the guest's commits of RAM to the
+host: its runner inserts a library into the launcher that delays each commit
+and, from Darwin's page state, finds a page written before the commit that
+covers it returned, while every vCPU allocates memory the guest has released.
+The same run requires that no commit names memory past the end of a guest RAM
+that is not a whole number of chunks. The library is test support and nothing
+in the product loads it.
+
 ## Integration prerequisites and workflows
 
 Integration needs four local inputs: the accepted kernel bundle below
@@ -185,7 +196,14 @@ disable, `vhost-user-backend-wait` the budget of the wait for a backend
 request's acknowledgement and the end of the main socket during it, in time the
 test moves, and
 `gpu-device-suspend-held-fence` the Virtio-GPU device's fenced command across
-one, on a renderer the test controls. A driver path that only a
+one, on a renderer the test controls; `gpu-device-fence-poll` when that device
+polls the fences it holds; `gpu-device-held-gate` what the device answers while the
+request gate is closed, that its own timers wait for the gate, and the log of
+what waited (`UML_GPU_HELD_REQUEST_LOG`); `gpu-device-held-spool` the commands
+it keeps and runs at the opening, the ones that wait, and the spool's order,
+bounds and discard, each counting what the renderer was asked meanwhile;
+`gpu-device-held-waiters` the processes whose requests wait behind the closed
+gate, and when that set ends. A driver path that only a
 misbehaving device reaches, such as a device that was reset during a suspend
 (`guest-video-camera-reset`) or is late to stop a stream
 (`guest-video-camera-slow-clear`, `guest-video-camera-slow-stop`), is reached by
@@ -281,6 +299,18 @@ the run never starts, so the first build phase of each application's target
 one. The shared schemes gather no code coverage; a coverage run passes
 `-enableCodeCoverage YES`.
 
+The Simulator plays on the Mac that hosts it, so a Simulator run asks the
+runtime for its null audio output: the test action of the Andarium and Kernarium
+schemes, `Kernarium/scripts/run-ios-simulator-tests.sh` and the UI tests that
+can boot a guest state `KERNARIUM_AUDIO_OUTPUT=null`
+([Kernarium](../Kernarium/README.md#automation-runs)). The guest's activity
+events, the host's hold, the media bridge and Now Playing are the real
+output's; nothing takes the audio session for playback, so a Simulator run sees
+no interruption or route change from the output. A test whose subject is the
+real output route states `host` for its guest (none of these does) or, like
+`apple-audio-playback`, plays through the sink itself. A device or a Mac run
+plays on its own output.
+
 A change to the guest memory the applications offer is proven by a start through
 the applications' runtime (`kernarium_runtime_loader_run`) at the largest offered
 size, in the Simulator or on a Mac, not by a command-line launcher.
@@ -294,7 +324,27 @@ fakes, so no device is needed. A device run keeps the phone's haptics off
 `run_ios_device_android.py`, `ipad-automation.py launch` and `activate` (which
 refuses to start a stopped Andarium without it) and `ios_jit_debugger.py`,
 leaves the switch to the person. Kernarium plays no haptics. A device run
-starts with at least five free slots of JetsamEvent reports and of each tested
+that asks for the translated libraries (`--setting ANDARIUM_AOT=1`) fails as
+soon as the guest has booted when the emulator's line about the component
+(`Darwin AOT:`) says it was not entered, and again at the end, over the console
+the run captured itself: every start of the run (each announced restart, and
+each kernel banner after the boot the run waited for, is one) needs a whole line
+of its own that says it was entered, a line cut off fails, and so does a console
+that was truncated, replaced, appended to or rewritten (bytes already read
+included) since the boot check; a restart the runtime held ("the restarted
+guest waits" with no "may boot" after it) and the run ended while held was
+cancelled before the guest entered and needs none; only a whole line counts, so
+a guest line that carries the words does not.
+Every summary records whether it was (`aot`); `run_aot_guest.py` holds its
+component arm to the same lines, judged after the residency is sampled and the
+launcher has ended, and `tests/perf/android_launch_suite.py` (which judges a
+private capture of its launcher's output, copied to `--console` without ever
+blocking, for at most a few seconds at the end, and never the file at that path)
+records the state in its output and fails a run that asked
+(`--env DARWIN_UML_AOT=1`; nothing stated only records) and did not enter, or
+whose console file is removed, replaced, cut, cannot be written or did not take
+all of the capture. A
+device run starts with at least five free slots of JetsamEvent reports and of each tested
 process's crash reports, since iOS drops the next report once a kind is full:
 otherwise the
 [preflight](../tests/integration/support/ios_device_reports.py) copies the
@@ -341,8 +391,11 @@ guest's write-back before it (`RunStop`, `StopSettle`), and the update notice
 opened, the one request against an in-process network with no real address,
 the daily schedule and the record (a record edited on the device included), the
 model's moments, and its words in each language, and the tracked
-`sideload/source.json` read through that reader for the version and build the
-project builds), and
+`sideload/source.json` read through that reader against the version and build
+the project builds: the file is updated after a release is published, so its
+newest entry is the build or an older one, never a newer one; every app file
+and release page is the complete https address under the repository the file
+names, and no entry needs more iOS than the project), and
 `andarium-core` (unit, macOS) runs the Swift package `Andarium/AndariumCore`
 with `swift test` (it includes the hardware input's plug policy and pointer
 capture, the snapshot store on APFS clones of sparse
@@ -352,17 +405,85 @@ fake guests and players, the haptics wire against the golden frames in
 `tests/unit/andarium/fixtures`, which the guest's vibrator, thermal and gamepad
 relay test against too; the game controllers' wire against that directory's
 gamepad frames, each family's reports read back through a test-only HID
-descriptor parser, and the stream and session on a fake relay; the session
-record's stall, network, storage and camera slots (a camera's mounting and
+descriptor parser, and the stream and session on a fake relay; the Bluetooth
+controller (`Bluetooth*Tests`): its stream's wire against that directory's
+Bluetooth frames, the answer of every HCI command it handles (and that the
+Supported Commands bitmap lists exactly those), its event masks, accept list,
+connections, credits and advertising reports on a scripted layer below it, the
+layer's contract (a layer that calls back from inside its own calls, stale
+attempts, back-pressure), each bound of `BluetoothLimits` exceeded and each
+violation's close, its memory ceiling with every bound full, and seeded runs
+of random frames, of a stack-like guest against a radio that keeps the
+contract and one that calls back from inside its calls, and of hostile bytes
+against a layer that breaks the contract, none of which may trap or break an
+invariant; the Bluetooth bridge under it (`BluetoothBridge*Tests`,
+`BluetoothAtt*Tests`, `BluetoothL2capTests`, `BluetoothPeerAddressTests`,
+`BluetoothAdvertisingTests`) on the real controller over a scripted radio: peer
+addresses and their collisions, advertising packed into its two fields, L2CAP
+reassembly and its drops, the refusal of pairing, the attribute table and every
+ATT request against it, the notification, indication and write queues and their
+bounds, a radio that answers late, twice, never or from inside a call, a peer
+that vanishes or changes its services, the memory ceiling with every bound full,
+and seeded runs of a hostile guest against misbehaving peripherals; the bridge's
+trap paths, which run as exit tests (`BluetoothBridgeTrapTests`) under a guard
+(`ExitTestGuardTests`: an exit-test child that fell through to a normal run
+ends, and the suite refuses to run while an environment variable named `S`,
+`SW`, `SWT` or `SWT_...` is set, which this Xcode's Swift Testing takes for
+its own); the Bluetooth radio's decisions without Core Bluetooth (which operation
+a callback answers, what holds a connect back, what an id names and where a
+discovery stands: `BluetoothRadioAttributionTests`,
+`BluetoothRadioAttributesTests`, `BluetoothRadioDeliveryTests`: what the radio says
+and when, one item at a time from a posted pass; the peripherals it keeps and the
+late answer of an abandoned discovery call: `BluetoothPeripheralTableTests`,
+`BluetoothDiscoveryLedgerTests`; which object's callback a connection belongs to:
+`BluetoothRadioCallbackTests`; what the guest sees around a link's end, at every
+position of the radio's passes: `BluetoothRadioBoundaryTests`), the away rule and the gate
+(`BluetoothSessionPolicyTests`), the controller's identity, whether the start
+used its files, and the start rule (`BluetoothControllerIdentityTests`), the session's connect loop, backoff, away
+rule, third-violation stop and snapshot over a socketpair guest and a scripted
+radio on a fake clock (`BluetoothSessionTests`), how snapshots and opens are
+coalesced and what the radio keeps of what a remote device lists
+(`BluetoothSnapshotMailboxTests`, `BluetoothBoundedSmallestTests`), and the bug
+report's golden text (`BluetoothReportTests`); the session record's stall, network, storage and camera slots (a camera's mounting and
 connection lines and its failed stills) against the golden slots there, which
 `runtime-stall-record` and `runtime-session-record` check the runtime's writers
 against, and that the record quotes no identity value (`runtime-session-record`);
 and the notice that iOS denies the network, from the path's mapping to
-the watcher's start and stop on a fake path source);
+the watcher's start and stop on a fake path source; and the background media
+logic: a guest's stored background mode, the rule of what counts as media
+playback (a vector for each condition and each expected case), the Now Playing
+plan with the sanitiser of the guest's text, the parser of `dumpsys
+media_session` against the golden inputs in `tests/unit/andarium/fixtures`
+and against broken, truncated and oversized text, the pause controller's
+media phase on fake effects and timers, `PauseKeptTests`, which judge the
+Picture in Picture edges there (the order of each edge, the
+window's 3 s start bound counted from the leave, which holds are immediate and
+which wait for the guest's GPU requests to be quiet, the window's close, a call, a
+route lost, a call or a Pause that stands across an edge, a Lock
+Screen Play that wakes only the media mode, a pause for space, a change of mode
+while Android runs (read at the next edge; a window the new mode does
+not name is let go of, a call and a Pause that stand are not), and a bounded walk of the GPU hold, the tasks and the
+return), `PauseShellTests`, which judge the
+controller's shell on a double that holds resumes and delivers a withdrawn timer
+late, and `MediaModelTests`, which runs every sequence of up to six lifecycle,
+media, audio and time events through the pure state machine behind that
+controller and checks its invariants and oracles after each (the oracles read a
+history of the inputs and the world the effects built, never what the
+machine decided), with random walks of
+eight to sixteen events over the same alphabet (`MEDIA_MODEL_SOAK` runs many
+more), a pair of audio levels merged away, and the sequences the reviews and the
+search once found replayed by name), and the host's client of the image's media
+reader tool (`MediaBridgeProtocolTests`, `MediaBridgeClientTests`,
+`MediaBridgeModelTests`, `MediaBridgeAdbTests`, `MediaBridgeTimersTests` and
+`MediaChangeNoticesTests` of `AndariumCoreTests`: the golden frames both ways,
+every refusal vector of the golden file, seeded fuzzing of the bounds and the
+rates, a stream cut or stalled in mid-frame, the restarts' backoff on a
+scripted stream, and the deadlines on the guest run clock);
 `andarium-motion-protocol`, `andarium-device-orientation`,
 `andarium-haptics-protocol`, `andarium-haptics-player`,
 `andarium-thermal-protocol` (the MODERATE record included),
-`andarium-thermal-levels` and `andarium-gamepad-protocol` (unit), `andarium-stage-system-image`,
+`andarium-thermal-levels`, `andarium-gamepad-protocol`, `andarium-bluetooth-wire` and
+`andarium-bluetooth-core` (unit), `andarium-stage-system-image`,
 `andarium-capture-screens` and `andarium-localization` (tooling) cover the
 motion wire format (its device-orientation and magnetic field records and its
 control frames, "ANC3" included, against the golden frames in
@@ -382,11 +503,31 @@ of every sample between two lines and its line), the vibrator
 HAL's haptics wire (against those golden frames, whose path the test takes as
 its argument), timelines and state, the thermal HAL's wire and the status,
 temperature and thresholds of each severity, the gamepad relay's wire (the
-ranges of every field and the frame reader), system image staging, the
+ranges of every field and the frame reader), the Bluetooth HAL's wire (against
+the host controller's golden frames, whose path the test takes as its argument,
+and the frame reader) and its state machine (the open handshake, the deadlines,
+a stream that ends, stalls or fails a write, the stack's death), system image staging, the
 screenshot script, the String Catalogs' check and their sync with the
 compiler's extraction ([the gate after a build](../Andarium/README.md#languages)),
 and `kernarium-host-features` (unit) the table of host features the boot
-request carries to an Android guest (the high-refresh bit included), and
+request carries to an Android guest (the high-refresh and Bluetooth bits
+included, and that no argument carries an identity value),
+`kernarium-display-edges` (unit) the boot form of the screen's shape
+(`androidboot.kernarium.edges`: every `boot` row of the golden vectors, whose
+path the test takes as its argument, the byte counts, the boot request's field
+and the value the application keeps for the restarts, the first boot keeping the
+request's), and
+`android-installation-identity` and `kernarium-identity` (unit) the installation
+identity: the formats of its serial number, eth0 address and Bluetooth address
+and salt, the identity file as every earlier build reads it (never changed for
+the Bluetooth values, also through a start of the build before it and a write
+cut short in a child process), the Bluetooth file beside it that is named after
+its identity file, bound to its serial number and made again when it is absent,
+damaged or another installation's, that a file at that name which is not a small
+regular file is never replaced and that a start whose identity or Bluetooth file
+is a selected disk or image is refused, and that the guest is given nothing but
+the serial number and eth0's address, on a synthetic source and under the
+installation's lock, and
 `kernarium-aot-release` (unit) the boot request's word that keeps the
 ahead-of-time component out of a launch and the release argument a start then
 gives the emulator. The 120 Hz
@@ -427,26 +568,101 @@ Camera is off, drawn in a window) play iOS's
 permission with a fake and open no camera;
 the Simulator has no camera and `simctl privacy` cannot grant or revoke one, so
 the denied, restricted and absent states are shown by the preview
-(`-systemCamera` asks the Simulator's own permission).
+(`-systemCamera` asks the Simulator's own permission). Bluetooth LE is
+available only with `ANDARIUM_BLUETOOTH_LE=on` (`BluetoothLEAvailability`): the
+rows of the feature run with it (a hosted test sets it on the model, the preview
+takes `-bluetoothLE on`), and the rows of the value off (`BluetoothAvailabilityTests`,
+`BluetoothSwitchTests`, `BluetoothReportTests`, `BluetoothRowUITests`) check no
+row, no session, no controller, no feedback line and the stored switch left as it
+was. The Bluetooth setting's
+hosted tests (`BluetoothFlowTests`, `BluetoothWordsTests` and
+`BluetoothOfferTests` of `AndariumTests`, `BluetoothRowAccessibilityTests` for
+the row's order, label and hints in the accessibility tree, and
+`BluetoothSystemSourceTests`) play iOS's permission with a fake, check each
+word in every language (`LocalizationTests`, which also holds the prompt's
+text), and never make a Bluetooth manager: the
+Simulator's source answers `unavailable` for the access and for a question, so
+iOS's own prompt is seen on a device. `BluetoothSwitchTests` and
+`SendFeedbackBluetoothTests` (`andarium-core`) hold the saved choice, the
+access and the feedback line; `BluetoothRowUITests` of `AndariumPreviewUITests`
+show each state of the row and its alerts, and the accessibility audit covers the
+`home-bluetooth-*` screens. `BluetoothMarkTests` draws the row's tile and
+finds the mark in it, and `SymbolNamesTests` (`andarium-core`) reads the
+sources and finds no Bluetooth SF Symbol named. `OptionRowNoteTests` holds that a row's note is
+never cut to two lines, `OptionRowAccessibilityTests` that a row with a note
+reads "note, title" on iOS 26 and 27, and `LineBreaksTests` reads the String
+Catalogs, so a quoted name longer than the rule keeps together fails there.
+
+The notice that Android asked for the location while Location is off is held
+by `LocationNoticeTests` and `LocationReportTests` (`AndariumCoreTests`: when
+it comes and for which cause, once in a run, how long it stays and what the time
+away does to that, the confirmation after Turn On, the count of requests and
+the report's three lines with no position in them), by the hosted
+`LocationNoticeModelTests` (the model on a fake iOS permission and a clock the
+test moves: Turn On asks iOS as Home's switch does, a restart of Android is a
+new run, what VoiceOver is told, the bug report's `andarium/location.txt`, every
+word in every language and none saying GPS, and the notice drawn in a window),
+`SettingsOrderTests` (no Location row in the session's Settings) and by
+`LocationNoticeUITests` of `AndariumPreviewUITests`, which show each state. No
+test reads a real location.
 
 The session's notices stack in one column: the hosted `SessionNoticesTests`
 check their order, their place clear of the statistics capsule and the side keys,
 the scrolling of a column taller than its room and that the application shows
 nothing for memory pressure (no notice on screen, none of its words in any
-language), and `FoldSessionHostingTests` checks a notice in every pose's HUD. The
+language), `NoticeBackingTests` that the notices' words reach 4.5:1 on their
+opaque card in both appearances and with Increase Contrast, that so do the
+words on their buttons (the white words on the prominent buttons of the screen
+reader card and the busy card, and the words on the busy card's Cancel, read
+from the pixels the window draws), that the column keeps the
+shadow of the cards it scrolls in view, and that none of the seven notices, nor
+any of the three cards over Android's screen (the space card, the screen reader
+card and the busy card), is drawn over glass (read from the layers a window
+draws), and
+`FoldSessionHostingTests` checks a notice in every pose's HUD. The
 runtime's own answer to memory pressure and the reports of it are checked by
 `runtime-memory-pressure-response`, `runtime-memory-pressure-exit` (a report
 after `exit()` destroyed ordinary statics), `kernarium-memory-pressure` and
 `kernarium-loader-memory-pressure` with its `-exit` case, with no memory pressure
-raised on the machine.
+raised on the machine. The audio activity events, the activity query and the
+background mode the runtime API carries are checked in the loader by
+`kernarium-loader-audio-activity` (delivery on the main queue in order, the bound
+on what waits for it, a handler replaced from inside its call or by a storm of
+replacements, the query, the mode's forwarding), `kernarium-loader-publish` (the
+forwarder registered once, before the runtime is callable, and a handler set
+while a runtime is being selected), `kernarium-loader-api-table` (a table
+without the query is refused), by the participant cases of `emulator-lifecycle`
+(`theParticipant*` and `theHoldEndsWithTheEmulatorThatBeganIt`: when the hold
+begins and ends against the guest's threads, the RAM, the wake, a hand-back and
+the emulator that began it) and, where
+the sound device produces them, by
+`virtio-sound-protocol` (the events, the silence count and the query read while
+the device runs, over two playback streams), `audio-background-hold` (the output's rules and the hub's
+hold, over fakes) and `audio-background-hold-device` (the host's hold against
+the real device). The media cushion is checked by `audio-media-cushion` (its
+account), `audio-media-cushion-device` (the device over a player model on a
+test clock, with the held sound of a stream the guest ends),
+`audio-media-cushion-transport` (the periods such a stream offers before its
+START, behind the real transport), the cushion rows
+of `audio-output-rest` and `kernarium-loader-api-table`, `audio-output-recovery`
+(what a failed start or restart of its output is, how the wait ends and what
+the poll asks), and, for when the
+policy tells it to hold, resume or flush, by `andarium-core`
+(`MediaCushionPlanTests`). The output's own handling of the modes, the claim and the
+hold on iOS is in `apple-audio-interruption`, whose binary runs only the cases
+named on its command line.
 
 The application builds with Xcode (`AndariumPreview` is the Simulator build with
 mock data, `Andarium` the device application,
 [targets](../Andarium/README.md#targets)); `AndariumTests` is
 hosted in `Andarium` and runs on an iPad, in the Simulator and as an iPad app on
 an Apple silicon Mac (`xcodebuild test -scheme Andarium -only-testing:AndariumTests
-FOLLOW_X_HANDLE=example_handle UPDATE_SOURCE_HOST=example.com UPDATE_SOURCE_PATH=/source.json`;
-the scheme without the filter also runs `AndariumUITests`). The scheme runs the
+FEEDBACK_ADDRESS=feedback@example.com FOLLOW_X_HANDLE=example_handle UPDATE_SOURCE_HOST=example.com UPDATE_SOURCE_PATH=/source.json`;
+the scheme without the filter also runs `AndariumUITests`). The Simulator needs
+its `ApplicationAccessibilityEnabled` preference on
+(`xcrun simctl spawn <udid> defaults write com.apple.Accessibility
+ApplicationAccessibilityEnabled -bool true`; a reboot clears it), or the suites
+that read the accessibility tree fail and say so. The scheme runs the
 bundle's suites one at a time, because they share the application's one window
 and its main actor. A row that asserts
 what an iPad app on a Mac does not do (accessibility activation of an alert's
@@ -456,7 +672,8 @@ tests run on an iOS 26 and an iOS 27 Simulator; a row that asserts what only
 iOS 27 does (an alert's preferred action, a toolbar button's inner label, a
 popover card's width, a sheet's custom detent on the iPad, the rows an iPad
 shows at once) expects the earlier system's value or leaves that case out below
-iOS 27; from iOS 27 it asserts the full value. The scheme's Test action pins English, so the tests that read the
+iOS 27; from iOS 27 it asserts the full value. The gate for an Andarium change also runs
+`AndariumTests` on an iPhone Duo Simulator, and `AndariumPreviewUITests` there for a change that concerns the fold's layout. The scheme's Test action pins English, so the tests that read the
 application's words do not depend on the language of the device;
 `LocalizationTests` names a lost pin and looks each language up by name, and
 the language a `-testLanguage` run asks for fails only the tests that read the
@@ -466,8 +683,18 @@ checks the file calls the guest's snapshots use (clone, private size, extent
 map, backup attribute) on a small sparse file and prints their answers on a
 `SNAPSHOT_FILE_APIS` line; a device reports a refused call there and does not
 fail on it. `SnapshotsModelTests` and `SnapshotWordsTests` check the snapshot
-screens' flows, refusals and words on a fake driver. `FollowXRowTests` needs
-the example value of its own, `FOLLOW_X_HANDLE=example_handle`
+screens' flows, refusals and words on a fake driver. `SendFeedbackScreenTests`,
+`SendFeedbackStartLogTests` (the sheet's tip and start log during a start),
+`SendFeedbackAskScreenTests` (Send's question about a bug report and the
+pages of its row), `SendFeedbackInstallMethodScreenTests` (the installation
+picker, its mail line and its kept choice) and
+`SendFeedbackFilesScreenTests` (files from Files: the copy-mode picker and its
+copies, kept until their row goes or the sheet closes, the copy of a file that
+cannot be mapped, the access held and stopped once) exist only in a
+build with `FEEDBACK_ADDRESS=feedback@example.com` on the command line, as the
+command above has it ([Send feedback](../Andarium/README.md#send-feedback)); a
+run without it does not build them. `FollowXRowTests` needs the example value of
+its own, `FOLLOW_X_HANDLE=example_handle`
 ([Follow developer on X](../Andarium/README.md#follow-developer-on-x)).
 `AppUpdateNoticeTests` host Home, the detail and Info with the update notice on a
 fake store: the card first among the notices, the tools offered only when installed
@@ -477,33 +704,92 @@ and the keys the build writes (`UPDATE_SOURCE_HOST=example.com` and
 `UPDATE_SOURCE_PATH=/source.json`: [Update notice](../Andarium/README.md#update-notice));
 `UpdateNoticeUITests` of `AndariumPreviewUITests` tap the same screens in the
 preview, where a made-up version file is read by the real rules.
-`HomePlainInfoTests` checks that Home's toolbar holds the plain Info button.
-`TranslatedLibrariesRowTests` and `TranslatedLibrariesUITests` (of
-`AndariumPreviewUITests`) check Home's AOT row: there only in a build that
-carries the translated-code framework, below JIT in the same section, on by
-default and the person's choice, dimmed with its reason while the next start
-runs on JIT, and what a start states to the runtime; `TranslatedLibrariesTests`
-(`AndariumCoreTests`) the preference, the start decision and the start record
-the bug report carries.
+`EntitlementNoticeScreenTests` check Home's and Welcome's card for a memory
+capability the signing lacks (each state, How to fix reaching the project's
+page, no close button, Start possible, none in a session or in the Simulator,
+and the two measured devices without either key: no card on the iPad mini, the
+Increased Memory Limit card only on the iPhone 15 Pro Max),
+`platform-process-entitlements` the decision over every combination of the
+system's measurements and the signature's keys and the reader of the
+signature's blob.
+`BluetoothHostFeatureTests` hold the boot request's Bluetooth bit (only a run
+that asked for Bluetooth sets it), `BluetoothReportModelTests` the bug report's
+Bluetooth entry on a fake driver, and `BluetoothMappingTests` Core Bluetooth's
+value types against the seam's (the radio's mapping on real values, with no
+radio).
+`HomeMenuTests` (Home's toolbar menu) exist with Send feedback, and
+`HomePlainInfoTests` (the plain Info button) only without it
+([Home toolbar menu](../Andarium/README.md#home-toolbar-menu)).
+`TranslatedLibrariesStartTests` check that Home has no control for the
+translated libraries in a build that carries them, and what a start states to
+the runtime (the libraries on for every start, kept out only by an automation
+launch); `PerformanceUITests` (of `AndariumPreviewUITests`) check Home's
+Performance section in the preview (120 Hz above JIT's status and its note, one
+heading, no AOT control); `TranslatedLibrariesTests` (`AndariumCoreTests`) the
+start decision and the start record the bug report carries, with its engine
+line and the earlier layout it still reads. `HomePerformanceTests` pin the
+order of Home's Performance section (120 Hz, JIT) and JIT's note beneath the
+status in each of its states, with or without the libraries in the build.
+`LaunchEnvironmentTests` holds `ANDARIUM_AOT`, the harness setting that keeps
+the libraries out of a run (`0`).
+The two background modes are offered unless `ANDARIUM_BACKGROUND_MODES=off`
+(`BackgroundModeAvailability`) turns them off: the rows of the modes run with
+the default, and the rows of the modes off give the setting (the Preview takes
+`-backgroundModes off`) and check Pause in force whatever a guest stores, no
+card, no section and the stored choice left as it was.
+`BackgroundSectionTests` and `BackgroundSectionUITests` (of
+`AndariumPreviewUITests`) check Home's Background section: one row, "When you
+leave", whose value is the choice in force (a mode that does not work is shown
+as Pause) with its note under the panel, a choice stored at once, the choices a
+device and an image offer (Picture in Picture wherever the system says it can
+show a window, so the Preview's two Macs give the system's answer each way), and
+Settings' Background section below the others: Home's row with the same choices
+and notes. `BackgroundWindowTests` (hosted) check the window's edges reaching
+the policy and where the free space is watched. The window is shared
+(`GuestHost`), so Kernarium's suites check it: `GuestPictureInPictureCallbackTests`
+(a callback belongs to the run and the controller it was made for).
+`NowPlayingCenterTests`,
+`MediaChannelTests`, `AudioActivityBridgeTests`, `MicrophoneBackgroundTests` and
+`LiveMediaGateTests` (hosted) play the Now Playing card and its commands, the
+media channel's reads and dropped frames, the output's state as the policy hears
+it, the microphone closed behind the screen, and the runtime's gate (nothing of
+the media passthrough exists on an image without it); `MediaBridgeChannelTests`
+(hosted) run the reader tool's channel over a scripted stream (the session, the
+album art as the pixels the guest sent, the observer's wake-up, a command's
+bytes, and a hostile stream closed with no media shown); `BackgroundOfferTests`,
+`MediaChannelCoreTests` and `NowPlayingPublicationTests` (`AndariumCoreTests`) the
+pure gate, the reader and its schedule, and which cards reach iOS.
 `GuestSmsTests`, `GuestSmsChannelTests` and `TextMessageNoticeTests` (`AndariumCoreTests`)
 read the golden bytes of the text message channel and its payload, which the guest
 service's tests read too, and run the exchange over socket pairs and a scripted
 system (deadline, cancellation); the hosted `TextMessageTests` play the bar over a
 fake driver: every state, the durable notice at each point where a session can end,
-and what VoiceOver has been told.
+and what VoiceOver has been told, and the keyboard notifications of a floating
+keyboard over Send; the hosted `UndockedKeyboardReaderTests` replay the reader's
+notifications and guide (a keyboard dragged back down to the guide's band, and the
+focused field it is never asked to reload: one that is composing, or not the bar's).
+`TextBarKeyboardTests` (`AndariumCoreTests`) hold where the bar
+goes for each keyboard frame, and `TextBarKeyboardUITests` (`AndariumPreviewUITests`)
+float and dock the iPad Simulator's own keyboard and check that no control of the bar
+is under what shows of it, keys, suggestions and handle, in portrait and landscape at
+its default place, the middle, the top and the bottom edge, and after the screen
+turns with it parked high.
 `RootAppStepTests` and `MagiskAppOpeningTests` (`AndariumCoreTests`) play the
 Magisk app step on a scripted guest: the install rule, and the opening of the app
 after it (the commands, the bounded wait for user 0's unlock, the retries, and an
-app that does not open recorded and not a failure); the hosted `RootStartTests`
-play the step through the model.
+app that does not open recorded and not a failure; the suite's checks are counted
+in real time, so it runs at a higher task priority than the package's other tests,
+whose burst at the start of a whole run holds the default priority's threads for
+seconds); the hosted `RootStartTests` play the step through the model.
 `AndariumCoreTests` holds the state of the no-Google-apps notice (the panel
 on a first start and on the retry of a first Android boot that did not finish,
 and nothing else) as pure logic.
-`NoGoogleNoticeScreenTests` host the real boot screen for it (the panel reached
-on those starts and gone with the boot, the starts that show none, the words in
-each language), and `NoGoogleNoticeUITests` boot a real first start and reach
-the panel (see the UI-test target below).
-The picker and the guest's display are stand-ins. The hosted tests
+`NoGoogleNoticeScreenTests` host the real boot screen and Send feedback sheet
+for it (the panel reached on those starts and gone with the boot, the starts
+that show none, the line opening and closing in place and coming back with each
+sheet, the words in each language), and `NoGoogleNoticeUITests` boot a real first start and reach the
+line (see the UI-test target below).
+The Mail composer, the picker and the guest's display are stand-ins. The hosted tests
 share the application's one key window: a test that replaces its root view
 controller or connects a window takes it with `HostWindow.take()`, and none
 opens the system's Settings or another app. The bundle's principal class
@@ -513,7 +799,10 @@ harness launch, which hides it. No test attaches, scans for or pairs a real
 controller: the game controller tests use software controllers and the
 system's virtual controller (which needs the host's window) against a fake
 relay, and the package's test-only `andarium-gamepad-probe` plays a script to a
-TCP port, where the macOS launcher's `--vsock-forward` reaches a guest's relay.
+TCP port, where the macOS launcher's `--vsock-forward` reaches a guest's relay;
+its `andarium-bluetooth-probe` runs the Bluetooth controller and bridge over a
+scripted radio (empty, or the peripherals of a peers file) against the port
+that reaches the guest's Bluetooth stream.
 The script and the guest end of the wire are the package's
 `AndariumCoreTestSupport` target, which only the package's tests, the probe
 and `AndariumTests` link, and the test bundle carries in its own Frameworks
@@ -531,10 +820,11 @@ is injected there; the real turns are checked on an iPhone.
 the test moves, so no test waits three minutes: when the notice comes (also for
 a start whose boot line never comes, the case it is for), what Stop asks of the
 runtime (after the dialog's answer) and the stopped end screen's words, the
-later notice and plain title of a first start, Stop alone and its size (the
-application's ordinary 44 points at the default text size, no less at any
-size), that the alert takes the appearance of the screen under it, and that the
-notice goes with the boot.
+later notice and plain title of a first start, the controls with and without
+the feedback receiver and their size (the application's ordinary 44 points at the
+default text size, no less at any size), that the sheet the notice opens outlives the boot, that
+the alert and the sheet take the appearance of the screen under them, the
+Boot line of the information block, and that the notice goes with the boot.
 `StartHandoverTests` run the real runtime object with the files' preparation
 held, and check that a stopped start's preparation is the only one at a time,
 that what changes the files waits for it and is not overtaken by a start asked
@@ -591,7 +881,12 @@ creates a virtual machine in the Simulator and starts it for real, so it needs
 the Simulator Android runtime packaged and the system image staged
 ([Build](../Andarium/README.md#build)), and it takes about a minute to reach
 Android (the test allows ten minutes to create the machine and 25 for the
-boot). `AddToHomeUITests` (`ANDARIUM_ANDROID_APPS_PROBE`, a played list of
+boot). Its other test, in a build with Send feedback, reaches the Send feedback
+line from a probe session's Settings. `FeedbackAskUITests` (the same build) adds
+`ANDARIUM_FEEDBACK_PROBE` to the probe session, which gives the sheet mail that can be
+sent, a composer stand-in and the preview's bug report, and walks Send's
+question, Create bug report, the pages of the report's row and Send without
+bug report. `AddToHomeUITests` (`ANDARIUM_ANDROID_APPS_PROBE`, a played list of
 Android apps) walks Settings > Apps > Add to Home Screen to the guide and presses
 Apple's Shortcuts button: Shortcuts opens on Andarium's page with a tile for each
 app. The feature is offered from iOS 27: on an iOS 26 Simulator those walks are
@@ -605,9 +900,16 @@ they open on is up; the switch for Android's screen reader, last in the
 session's Settings, shows off, on, not in the system image, couldn't check,
 turning on, didn't turn on and the file transfer that holds it; and under
 VoiceOver a card asks before the screen reader is turned on, at a first start
-too, starts with its title, and names the edge the side keys are on, as the
-Settings footer does after the keys are moved. The Simulator has no VoiceOver,
-so these tests drive the interface and read no speech. The hosted
+too, starts with its title, and names the edge the side keys are on, while the
+Settings footer is one sentence with no way back. The Simulator has no VoiceOver,
+so these tests drive the interface and read no speech. `SideKeysIdleUITests`
+read the closed side keys' fade from the share of bright pixels in their
+screenshot (`-sideKeysIdleOpacity` and `-sideKeysIdleDelay` state what they fade
+to and how long they wait; the preview's own are whole): faded after the wait,
+whole again after a drag or a close, still opened by a touch at the floor, held
+whole by their tip, and the Settings slider's title, steps, floor and effect; an
+iPad's run adds a rotation. `SideKeysFadeTests`
+(`andarium-core`) hold the rule that keeps them whole. The hosted
 `TalkBackSwitchTests` run the model against a driver that can delay and fail
 (and fail after a partial write): overlapping reads and changes, an operation
 that the session's end cancels, or that answers after it, the card, the
@@ -627,14 +929,130 @@ run the commands in a real shell with fake `am`, `pm` and `settings` tools that
 keep a store per user.
 
 The folding iPhone's layout ([devices](../Andarium/README.md#devices)) is
-`andarium-core`'s `FoldLayoutTests`, one test per pose of the iPhone Duo.
-`FoldSessionHostingTests` puts the real scene root in a window of each pose's
-size through the reader's stub, so it runs on every Simulator: the guest's
-frame, nothing of Andarium's on the fold, the guest kept and resized once where
-its shape changes, and the rotation rule. `TheRealDisplay` reads the iPhone Duo
-Simulator's own display in the pose a harness put it in
-(`TEST_RUNNER_ANDARIUM_FOLD_POSE`; a harness outside the repository poses the
-Simulator, which no Xcode control does) and checks nothing without it.
+`andarium-core`'s `FoldLayoutTests`, one test per pose of the iPhone Duo,
+the cover in both turns included. `FoldSessionHostingTests` puts the real scene
+root in a window of each pose's size through the reader's stub, so it runs on
+every Simulator: the guest's frame under each choice of Home's "Screen area", on
+the cover and the inner display, on a model that states its release (one without
+the helper, and one with it before and after Android's first answer; no result
+reads the staged release's `display_edges`), nothing of
+Andarium's on the fold, the keys (dragged as low as they go), the statistics
+and a notice inside the safe area whatever the guest takes, the guest above the
+strip in Recovery and in a window, the guest kept and resized once where its
+shape changes and once when the choice changes during a run, Home's
+Resolution following the choice picked in its sheet, and the rotation
+rule, and the cover under Whole screen before and after Android has been told
+the camera and after a failed exchange (the closed keys on the display's own edge
+from the start, the same handle at the same place at the answer, opened from it
+and moved along it, the column only after a failure, the edge the way back to
+VoiceOver names while they are closed and none while they are open, also after
+a fold that reverses),
+and the statistics read through each change of form (the strip, the keys on an
+edge, the deck). `TheRealDisplay` reads the iPhone Duo Simulator's own display in the pose
+a harness put it in (`TEST_RUNNER_ANDARIUM_FOLD_POSE`; a harness outside the
+repository poses the Simulator, which no Xcode control does) and checks nothing
+without it. The preview UI tests of the side keys read the same variable: the
+cover and the standing deck (`turned-book`) hold the keys in an always open rail,
+every other pose and device on an edge, and a Duo run without it skips what
+depends on the layout. `ScreenAreaSheetTests` check that Home's row is there on every device that
+has something to gain (not on a Mac, a Vision Pro or a home-button phone),
+with and without the helper, after Resolution and with a machine to start, that
+VoiceOver reads it as Resolution's row with its Change, and that its sheet
+lists three choices on a display with a housing (the whole screen dimmed
+without the helper) and two on one without, saves only a changed tick, and
+leaves a value the display only projects as it was; `ScreenAreaUITests`
+(`AndariumPreviewUITests`) read the same in the preview's accessibility tree
+(`-displayEdges 1` gives the mock system the helper, `-screenArea` the choice
+of a harness's launch).
+
+The screen area with the cutouts told to Android
+([The screen area](../Andarium/README.md#the-screen-area)) is tested in four
+places. `andarium-core` has the rules: `EdgesProtocolTests` read the golden
+vectors (`tests/unit/andarium/fixtures/edges-golden.txt`, which the image's own
+JVM test reads too) and require every request, body, digest and answer to parse
+and encode to the same bytes, and every shape the host can make to pass the
+helper's rules at every resolution (the `boot` rows are what the kernel argument
+at boot says of a value, read by the host's producer and the runtime's validator;
+the image's own JVM test skips them); `GuestEdgesTests` the shapes and layouts of
+each device class from the Simulator's readings, the housing table, the
+estimate's stated error and the settled-reading rule; `EdgesLinkTests` each
+event of the exchange's state in each state, the classification of a reply, what
+Android is taken to hold, who may answer and the counter's wrap;
+`EdgesAreaRuleTests` the area and the notice for every combination;
+`HudPlacementTests` where the statistics capsule and the notices hang: a gap
+below the housing of every phone of the table, centred and clear of the
+corners; on the cover, whose camera is beside them; in a window held sideways;
+and in every other state, where the frame is the one they always had;
+`EdgesLinkSearchTests` a search of every order of the events (a fold or a
+turn, a scene need that changes between a shape and one it covers with its
+settle apart from the change, the runtime's looks at an exchange in flight or a
+shape held (at the change, in the next turn and before its answer is judged,
+each a step of its own that a change or its undo can come between), a trigger,
+an answer that is late, repeated, of another id or boot, lost or refused without
+the shape's digest, Android beginning to power off or restart, a restart, a
+first boot that was told the shape, the full size also one that Android did not
+apply and a restart into either, and a fold while the readings disagree, the
+person dismissing the notice) through the real
+`EdgesLink` and `EdgesAreaRule`, which checks that the guest takes more than the
+safe area only while Android holds what covers the need (after an outside loss
+of what it holds, the Whole screen that stood at the next trigger may stand
+until the check after it is answered, and is not raised again meanwhile; a boot
+that was told the shape and Android did not apply is exposed only until its
+first exchange is judged), that no answer after a change of the scene under its
+exchange counts as current, that the notice follows the outcome, and that every
+order converges. Its reduced size runs with the suite, with every order of the
+first ten events after one state of an outside loss; two traces after a loss (a
+shape held with nothing in flight, and a fold that is undone while the readings
+disagree) are rows of their own; the full size is opt-in
+(`ANDARIUM_EDGES_SEARCH=full`, optimised:
+`swift test -c release -Xswiftc -enable-testing`); `FoldLayoutTests`
+the cover's guest once its camera is told and the form of its keys in each
+state of the choice and of the boot's exchanges (the closed keys from the start
+under Whole screen, the column beside the guest after a failed exchange or under
+the other options), and the closed and the open keys' places against the display's
+edges, the camera and the rounded corners. `EdgesRuntimeTests` (hosted) run
+`EdgesRuntime` over a guest shell that answers as the helper does: the first
+exchange and what the layout does at each point (the statistics' place
+included), a boot that was told the shape (its area from the first frame, a
+fold or a failed check before and after it, what is handed on for the next
+boot, a reading that comes during the kernel's start), `EdgesBootStartTests`
+what a start tells and when it tells none (a window tells none), how a start at
+launch waits for the scene's first reading and, on a folding iPhone, for the
+hinge's first report (`FoldReportWaitTests` of `AndariumCoreTests`, and rows of
+`FoldSessionHostingTests`; `AndroidAppsModelTests` for the requests that arrive
+during the wait), and, on the real runtime with a held
+run, the file a told boot leaves until Android's completion (a crash, a stop or
+a power-off before it, an erase, a restart in place, which boot owns it across
+a Recovery, a rescue, an untold boot and a start that failed, the next boot's
+value for another display size, and none while a resize is under way; a
+power-off that overtakes an exchange: no notice, no rotation alert, the restart
+told the shape held), the one follow-up, a restart during an exchange and a
+boot begun in the turn of another, Android going down (the exchange in flight
+let go, nothing sent after it, a failure before it kept, the next boot clean,
+a boot that completes again clean, a request init refuses), a return to the
+foreground (also while the readings disagree, or queued behind an exchange), a
+burst of changes and a change undone inside the settle (also a change of the
+gesture deferral before the first screen's settle ends), a fold during an
+exchange (its answer, or its refusal for the display folded away, inside the
+settle, one that resumes before the look at the fold, and a fold with its undo,
+in one turn or two; the settle's wait is the test's to end, so the order is no
+matter of timing), the notice's dismissal ending with the boot it was for, also
+when the first exchange of the next boot is refused for the display folded
+away, what the link was sent
+against what was merely seen or queued, a failure and its notice, a release
+with no helper and the end of a run (no shell call after it), a trigger while the
+readings disagree, and the folding phone's cover and inner display.
+`HousingTableDriftTests` (hosted,
+`TEST_RUNNER_ANDARIUM_HOUSING_DRIFT=1`) read the Mac's CoreSimulator device
+types and the running Simulator's own `_exclusionArea`: the notch rows are
+regenerated, every island model of the device types needs a row, and the
+running Simulator's island row is checked, so each island model's Simulator
+checks its own row. The opt-in `EdgesGuestTests`
+(`TEST_RUNNER_ANDARIUM_EDGES_TESTS=1`,
+`TEST_RUNNER_ANDARIUM_GUEST_INSTANCE=edges`) need a release whose manifest names
+the helper (the accepted release's does): they check the guest's
+rectangle from its start through the first answer, told and untold, and the
+cutout the framework reports against the request.
 
 The opt-in suites each need a `TEST_RUNNER_ANDARIUM_*` switch that the suite's
 header names: rotation, motion compatibility, power-off and over-vsock,
@@ -659,7 +1077,19 @@ vendor SKU, the camera IDs and the lens cover of a live and a blocked session
 on the synthetic camera, with `TEST_RUNNER_KERNARIUM_CAMERA_SOURCE=synthetic`,
 on an image that has the camera HAL) and the hardware keyboard and mouse
 against Android's input devices (`KeyboardMouseGuestTests`, which needs a
-kernel that follows configuration changes and its Android release). The
+kernel that follows configuration changes and its Android release), the guest's audio
+hardening, which the application turns off at each Android boot (`AudioHardeningGuestTests`,
+`TEST_RUNNER_ANDARIUM_AUDIO_HARDENING_TESTS=1`,
+`TEST_RUNNER_ANDARIUM_GUEST_INSTANCE=audio-hardening`: the audio service holds the override
+once the boot has completed and again after a framework restart without a new kernel, which the test provokes
+with the shell's `am hang`, a watchdog kill of about three minutes; no player is needed) and Android's
+media behind the screen (`MediaBackgroundGuestTests`, with
+`TEST_RUNNER_ANDARIUM_MEDIA_BACKGROUND_TESTS=1`: the image's music player plays a
+tone the test writes, and the guest is kept, held or shown nothing at the
+lifecycle edges the test posts; the run is silent, and what proves the media
+plays is the guest's activity events, not the Mac's output; with `TEST_RUNNER_ANDARIUM_MEDIA_BRIDGE_TESTS=1`, on an image
+whose release carries the media reader tool, the application's own client reads
+the session, its duration and seeking from that tool). The
 storage test signs its helper APK with the AOSP test key, never a release
 key. When derived data is on a removable volume, macOS prompts once for
 access and the launch hangs until answered; build to the internal disk
@@ -673,16 +1103,25 @@ a launch silencing haptics silences it, on both model paths of a launch, is
 held by the hosted `LaunchEnvironmentTests` and `CapabilitiesFlowTests`),
 the Acknowledgements resource (`andarium-acknowledgements`), the ignore rule that
 keeps every developer-owned `*.local.xcconfig` of Andarium out of Git
-(`andarium-local-config-ignore`), the copy-mode document pickers
-(`andarium-document-pickers`), what any archive of Release must satisfy
-beyond its embedded artifacts (`andarium-release-archive`: the profile link to
-X, the build host's paths and debug map, test bundles and linked test
-support) and the stand-in
+(`andarium-local-config-ignore`), Send feedback's receiver setting
+(`andarium-feedback-receiver-setting`: the feature in Debug and Release exactly
+when a receiver is named, and never in the preview), Bluetooth's setting
+(`andarium-bluetooth-setting`: the condition and the usage text in Debug and
+Release alike, the condition and no text in the preview), the copy-mode
+document pickers (`andarium-document-pickers`), what any archive of Release
+must satisfy beyond its embedded artifacts (`andarium-release-archive`: the profile link to
+X, the Send feedback receiver, the build host's paths and debug map, test bundles and linked test
+support, and Bluetooth LE: the usage text and a strong or weak CoreBluetooth load
+command in the executable or the dylib beside it, and no peripheral usage text, no
+Bluetooth background mode and no required Bluetooth capability) and the stand-in
 debugger that serves the JIT's request for executable memory on a device
 (`andarium-ios-jit-debugger`). The JIT's region route has host tests that run
 on macOS (`arm64-jit-debugger-region`, `arm64-jit-debugger-request` for a
-request no debugger serves, `arm64-jit-memory-preparation`); a run on a device
-needs a debugger, so `run_ios_device_android.py --engine jit` is its lane.
+request no debugger serves, `arm64-jit-memory-preparation`, and
+`arm64-jit-debugger-footprint` with its `-refused`, `-refused-later` and
+`-unwired` variants: what the region costs the process, at preparation, while
+eight executors fill their arenas, across partial resets and after release); a run on a device needs a debugger, so
+`run_ios_device_android.py --engine jit` is its lane.
 
 ### UI automation on a device
 
@@ -720,6 +1159,20 @@ log, so both belong on a volume with ownership enabled, and `--launchd-log`
 names the log); `stop --force` ends the watch before the host. The printed job
 asks for interactive scheduling, and a running watch holds an idle-sleep
 assertion (never a display one) and logs any turn of its loop that starts late.
+The watch stamps its record every few seconds: `status` shows `stuck` for a
+running watch whose stamp is more than two minutes old, and a command then goes
+to the host without waiting for it. A watchdog thread of the watch, started
+before it opens its lock, dumps the stacks of all threads to its log and starts
+the same watch again (it adopts the host that serves) when the loop, or the
+start, does not turn for ten minutes, and gives up with status 9 after three
+starts in an hour; SIGUSR1 dumps the stacks of a running watch; `status` lists
+a watch process that holds no lock a minute after it started (`starting`). The
+stamps are judged on the monotonic clock (a sleep of the Mac is not a stuck
+watch), the watchdog's own steps cannot be held by a stalled log, and a watch
+told to end leaves within a bound that the job's `ExitTimeOut` and `stop
+--force` wait for. `status` says `serving` by the heartbeat and shows the age of
+the last command the host answered (`last_answer_age_s`); a host that hangs
+while it beats is found by commands that time out.
 The `kernarium-ipad-automation-watch` and
 `kernarium-ipad-automation-watch-process` tooling tests, each registered as
 shards that run side by side (`-shard1` and on), run the real script against
@@ -765,7 +1218,7 @@ and back, then Resume; the guest must stay suspended and resident until
 Resume, then wake as above. The unit tests
 (`runtime-thread-fence`, `runtime-guest-hibernation`, `emulator-lifecycle`, `memory-guest-ram-image`)
 cover the order on any host, and `--guest-hibernation=on` forces the same code
-on a Mac. The Picture in Picture and keep-running-job modes
+on a Mac. The Picture in Picture mode
 (`KERNARIUM_BACKGROUND_MODE`) and the restart notice after a terminated
 background process are checked the same way; remove the guest bundles and
 payloads such a check copied to the application's Documents afterwards.
@@ -817,19 +1270,57 @@ blocker in every one of them.
   and its `check-unit` says nothing about the differential of ahead-of-time
   code (a tree with an artifact has the component only where a launch selects
   it for the release the artifact was made from). `arm64-aot-selection` runs
-  where a build has the component: on by default, off by `DARWIN_UML_AOT=0`, and a launch's word beats
+  where a build has the component, through the engine factory the runtime
+  uses (`arm64-aot-selection-jit-component` makes the choice in a composition
+  of the JIT component alone): on by default, off by `DARWIN_UML_AOT=0`, and a launch's word beats
   the environment, and it binds the launch to the release (the same release is
   on; another release ID, manifest digest or system-partition digest is off
   under `auto` and fails under `on`; a launch that states no release has no
   component and no tables; a restart in the process decides again, so a
   release the blob no longer fits runs on the engine; a session that ran
   without the component keeps it off until it ends, and the next session, in
-  the same process, chooses afresh, for the release it states), each case in a
+  the same process, chooses afresh, for the release it states), and each
+  start's one line says which it was and why (the cases state every reason,
+  the blob that is not valid included), each case in a
   process of its own; `runtime-release-reselects-aot` (a build with the
   component) boots the test kernel, powers it off, releases its guest, and
   checks that the next session can take the component;
   `emulator-options` holds the `--aot=` and `--aot-release=` parsing and
-  `android-release-identity` the launcher's reading of the release identity.
+  `android-release-identity` the launcher's reading of the release identity,
+  which `andarium-release-identity-readers` holds to the Python reader of
+  the staging tools on one table of manifests and the edits of the layout
+  they are read with, the layout file read as strictly by both
+  (`tests/support/android/release_identity_cases.txt`);
+  `runtime-no-component-budget` (a build without the component) holds a
+  refused `on` to its own reason.
+  The same differential binary runs against the JIT executor
+  (`--executor jit`): `arm64-aot-differential-jit` runs the fixture library
+  with every row, `arm64-aot-jit-boundary` the rows of the JIT host (the entry
+  refused while a reservation is held, a step resolved in the call that found
+  it and run as one block whatever its links say, a step whose block cannot be
+  built keeping the count of the entries before it, a step after a spent
+  budget held to the dispatch bound (the JIT's block of 64 included), the
+  system call's count, a written FPCR read again, an SME mode and an AArch32
+  key left to the JIT, a pooled executor's choice) and
+  `arm64-aot-jit-exclusive` the vCPUs that hold a reservation (an exclusive
+  pair the JIT does not fuse among them, and one the reservation bound has
+  cut, whose rest the JIT keeps) or copy memory beside rewritten code.
+  `arm64-aot-binder-ring` holds the page states of a binder to its ring at
+  three capacities, the instances a wrapping ring retires with the page slots
+  and cross entries that named them, and the bytes its tables map to the
+  charge a JIT run's budget pays; `arm64-aot-cross-table` holds the cross
+  table's lookup to the scan over its entries (every edge of every entry and
+  random addresses, tables of up to 128 entries, overlapping and empty
+  entries, a table rebuilt over the guesses of an older one), the capacity
+  to 128, and the table's offsets and size to what `tools/aot/rewrite.py`
+  declares; only a diagnostics tree also runs the binder's own tables of 1
+  to 129 instances against the scan with the hit and miss counters;
+  `arm64-jit-cache-geometry` holds that charge to its formula and to the
+  budget that funds it (the 64-vCPU default guest is the JIT's alone), and
+  `runtime-unfunded-budget-refuses-aot-on`,
+  `runtime-unfunded-budget-is-jit-alone` and
+  `runtime-gadgets-take-aot-whatever-the-jit-budget` hold the launch to the
+  same decision, and the first two its line.
   `aot-archive-switch` (tooling) selects the accepted artifact for each Apple
   product on an installed fixture under both values of the descriptor's
   archive switch, and fails a module whose yes/no predicate is turned round.
@@ -837,7 +1328,9 @@ blocker in every one of them.
   (another release, partition, blob, tool or library list). The differential runs functions of every rewritten library through
   the gadget engine with and without ahead-of-time code and requires the same
   guest state, memory, ending event and exception syndrome, and the same
-  registers, flags, vector registers and memory at every fault. The unhappy
+  registers, flags, vector registers and memory at every fault, and checks
+  that a series of entries stops at its cap of entries and within the
+  instruction bound the cap and the budget give. The unhappy
   paths are part of it:
   single step, the preemption bound, two load biases, other or changed bytes
   (including one changed bit anywhere in a page whose 64-bit digest is made
@@ -851,7 +1344,14 @@ blocker in every one of them.
   kernel's write, which names the address or the frame it holds. The runs use the
   product's code layout; `UML_AOT_COUNT_RETIRED=ON` rewrites the libraries to
   count each instruction an entry runs, which checks the budget's bound
-  exactly (`arm64-aot-tools` builds that layout on the generated library in
+  exactly (`UML_AOT_COUNT_RUNS=ON` on top of it also counts the runs of
+  accesses off one base register and those whose bytes cross a page;
+  `UML_AOT_COUNT_TAGS=ON` instead counts the accesses with a tag in the
+  address's top byte and the changes between tagged and untagged; the first
+  access of an entry has no previous one). In these layouts an instruction is
+  counted once, where it completes: one that starts again after the TLB was
+  refilled, and one the engine runs, give back what the entry counted
+  (`arm64-aot-tools` builds that layout on the generated library in
   every run, so it cannot stop assembling unnoticed).
   A generated library holds the forms of the ordered, atomic, memory copy and
   set, and Advanced SIMD structure classes. Each form runs from random
@@ -899,9 +1399,13 @@ blocker in every one of them.
   engine adapter's choice between the plain and the rewritten-code loop is
   made once, when its executor is made.
   `arm64-aot-tools` checks the generator's encoders, classifier, byte census
-  and fixture layout, including which forms are left to the engine.
+  and fixture layout, including which forms are left to the engine, and
+  `arm64-aot-cross-table-layout` the displacements its emitted code loads
+  the cross table's members and the answered entry from against the
+  header's offsets.
 - `arm64-aot-runtime-product` checks that the product compilation of the AOT
-  runtime holds none of the diagnostics or test switches, and
+  runtime holds none of the diagnostics or test switches (the cross table's
+  scan reference and the binder's `*_for_test` entries among them), and
   `memory-product-carries-no-count-audit` that the product compilation of the
   static MMU holds none of the count audit a diagnostics build links in a
   second compilation. The unit tree builds that compilation as a probe nothing
@@ -909,6 +1413,12 @@ blocker in every one of them.
   packaging check refuses it, by its own message) and
   `memory-audit-symbols-are-refused` (it refuses every memory-layer name `nm`
   reports for the audited objects and not for the product's).
+- `arm64-jit-measurement` checks the sums the measurement build's line
+  reports (live and gone executors); `arm64-jit-executor-product-carries-no-
+  measurement` that the executor a product links holds none of that build, and
+  `arm64-jit-measurement-fails-packaging` that the packaging check refuses the
+  object that does (`arm64-jit-measurement-named-by-packaging` that it lets a
+  package through that names a measurement build).
 - `arm64-aot-guest-runner` drives the guest runner of the next test against
   scripted guests: a complete pair of arms passes, and every failed or
   incomplete one (an exit status, a missing or empty workload row, a probe
@@ -941,7 +1451,8 @@ blocker in every one of them.
   among them, which runs the boot image's compiled code), the guest probe
   (faults inside rewritten libz code, text patched at run time), the debug
   rows and the share rows, and requires every command to succeed with
-  identical output; `run_aot_guest.py` lists what each part judges. With
+  identical output; `aot-guest-workloads-jit` does the same on the JIT
+  engine; `run_aot_guest.py` lists what each part judges. With
   `UML_AOT_DIAGNOSTICS` the AOT arm must also have entered the main boot
   oats when the framework translates boot code.
   The debug rows (`aot_guest_debug.cpp`, `debug_rows.py`) compare what a
@@ -1055,12 +1566,31 @@ blocker in every one of them.
   (`vmmap`, macOS) and was not with the component off. Reading the text
   raises residency too, so that proves the framework was touched and not that
   rewritten instructions ran. Speed is printed, not judged.
+- `arm64-instruction-corpus-jit-v2` runs every case on the JIT's default A64
+  backend (v2, with the legacy backend running what it does not lower), the
+  gadget engine and the legacy backend alone, and requires equal outcomes.
+  `arm64-jit-v2_fallback` runs each class of word v2 leaves to the legacy
+  backend first in a program, and a guest in an SME mode, on both, and
+  `arm64-jit-v2_hint` states that all 128 HINT words run inside v2 and change
+  nothing; the JIT
+  tests whose subject is the legacy backend's own block shape select it, and
+  `DARWIN_UML_A64_JIT_BACKEND=legacy` runs a default-configured JIT test or
+  guest on it for diagnosis. The lane's v2 engine is an
+  executor with diagnostics, whose own counts must show a unit entered where
+  the entry word lowers, so a lane that ran the legacy backend fails. For a
+  pinned plain access of each form v2 lowers, and a pinned exclusive run, the
+  runtime's own counts must show a unit with a memory access entered (a run:
+  one the compiler fused) and no terminal exit or tracked handoff, so a lane
+  whose accesses all ran on the legacy helper fails;
+  `arm64-instruction-corpus-jit-v2-forced-legacy` makes the first so and passes
+  only when the lane fails for that reason.
 - `arm64-instruction-corpus` runs the generated A64 corpus through both
   engines; the special records (native SME, absent features, the SM = 0 family,
-  top-byte ignore, indirect-branch targets, compare-retry exclusives, native
-  floating-point traps) have their own `arm64-instruction-corpus-*` and
-  `arm64-absent-*` tests that re-derive them from their generators, and records
-  that need SME or FEAT_AFP/BF16 run only on a host that has them.
+  top-byte ignore, indirect-branch targets, mid-block ordered accesses,
+  compare-retry and long-reservation exclusives, native floating-point traps)
+  have their own `arm64-instruction-corpus-*` and `arm64-absent-*` tests that
+  re-derive them from their generators, and records that need SME or
+  FEAT_AFP/BF16 run only on a host that has them.
   The runner also runs a case again, up to 16 attempts in all, when its
   program is a load, one store-exclusive that discards its status, CLREX and
   SVC in four straight-line words and the only difference from the pack is
@@ -1150,13 +1680,36 @@ its patch series and the target-files verifier's constants name the same
 settings and values; what the application then does is the image's to show.
 `guest-android-disks` (integration) boots the Linux test guest on a release
 and a data disk the library created. `gnss-hal-nmea`, `gnss-hal-policy`,
-`gnss-hal-engine`, `gnss-hal-entry` and `gnss-hal-callbacks` (unit) compile the
+`gnss-hal-engine`, `gnss-hal-entry`, `gnss-hal-callbacks` and `gnss-hal-device`
+(unit) compile the
 guest GNSS HAL's headers
 ([Location](../android/lineage-24/README.md#location)) against the host
 writer's own epochs: the reading of the stream, the reporting rules, the
 session and the AIDL entry points, with a pipe for the receiver and a counting
 wakelock, and with a framework callback that does not answer, so that no entry
 point waits for one and what the framework hears is the delivery contract's.
+`gnss-hal-device` reads the host device's own bytes in the driver's 256-byte
+buffers through the parser and the report pacer, while the host withdraws a
+position or steps its clock. `guest-gnss-holds-fix` runs the test-only launcher
+`uml-darwin-gnss-test`, the only one that takes `--location=silent:`
+(`launcher-gnss-test-location`; `launcher-host-device-refusals` shows the
+product launcher refuses it). `gnss-test-source` and `gnss-hal-interrupted`
+(unit) cover the Android test launcher's `interrupted:` source, which takes an
+approximate fix back between the two buffers of one epoch: its decisions and
+record, and the cut as the real device and the guest HAL's parser and listener
+policy see it. `android-gnss-listener` (integration) registers when
+`UML_ANDROID_GNSS_RELEASE` names a release and `UML_ANDROID_GNSS_PROBE_APK` the
+[location probe](../tests/integration/android/location/README.md)'s APK: it boots
+the release on `uml-darwin-android17-gnss-test`, which no product has, and the
+probe's listeners must be given neither the altitude nor the speed of the
+approximate fix in any sentence, and the epochs after the cut. It passes only
+with the source's own record of that run: one power session in the probe's
+window, with the cut in it, every epoch on its period and no earlier session
+that took the position back. An image that gives a listener an epoch with no
+fix as written fails it.
+`android-gnss-test-launcher` (integration) checks that only the test launcher
+takes `interrupted:` and holds the source's code, and `android17-gnss-listener-runner`
+(tooling) runs the record's and the result's judgements and a scripted run.
 
 A release candidate is qualified on its image, opt-in, on every engine that
 runs Android (the Mac gadgets and JIT engines, the iPad gadgets). A `SIGILL`
@@ -1243,7 +1796,10 @@ instances and check the setup wizard's flow and end state, the product's adb
 defaults, that the command Andarium's bug report sends for the guest's
 `/proc` counters (`GuestProcFiles`, its one source) reads each file or says why
 not, and that each instance's guest reports its own serial number and eth0
-address, kept across a reboot and a new launch
+address, kept across a reboot and a new launch, from an identity file of the
+three members of schema 1 beside a Bluetooth file whose address and salt the
+guest's command line never carries, and that an installation without the
+Bluetooth file gets one and keeps its identity file
 (`android-installation-identity-image` registers when
 `UML_ANDROID_INSTALLATION_IDENTITY_IMAGE_RELEASE` names a release built with the
 overlay and also checks wlan0's derived address, the Wi-Fi lease, that eth0 and
@@ -1302,6 +1858,43 @@ packages, install times and processes, and `android17-oldapp-switch-command`
 (tooling; skipped without a JDK) runs the command's rule, listing, cleanup,
 lock file (on real files), writes and exit statuses on a plain JVM; the Android
 calls need a built image.
+`android-media-bridge` (integration) registers when
+`UML_ANDROID_MEDIA_BRIDGE_RELEASE` names a release built with the media reader
+tool ([README](../android/lineage-24/README.md#media-sessions)): as the adb shell
+user, `kernarium_media` and its jar are in the image, `ro.kernarium.media_bridge`
+is 1, bad command lines give status 64 and a version it does not speak status 2, and
+the stream it writes is read by the runner's own decoder
+(`media_bridge_wire.py`, written from the header of the golden file, which the
+tool's JVM test and the host read too) and judged frame by frame: HELLO first,
+serials in order, a picture right before the NOW that names it, every bound of the
+header, and the rates. With no session the tool says so once and then stays quiet,
+and the end of the host's side of the stream ends it with status 0 and no process
+left; every `refuse-tool` vector of the golden file ends it with status 2, one line on
+standard error and no frame after it, a frame of an unknown type and a command split
+over three writes are handled, every command with no session is answered as the
+header says, a burst of 40 is answered in order with the excess failed, no
+`avc: denied` of the shell domain follows from the tool, and the tool's process is
+measured (its Rss, Pss and private dirty memory, and the ceiling of its Java heap
+against a cap that its wrapper claims, which fails when the runtime's own options win;
+the wrapper claims none). With the image's music app
+(`--player-package`) the runner writes three MP3 files (an ID3 tag, a picture and
+silent frames, no codec needed), has the media store index them, plays one by
+driving the app's screen, and checks that the first NOW of the session names the
+package and the tags exactly, music and local playback, a duration near the
+file's and actions that offer pause, that the stream then settles and stays quiet,
+that pause, play, toggle, seek, next, previous, skip forward and backward and stop
+are answered as the actions allow and change the session as the NOW and
+`dumpsys media_session` show, that a command for any other name changes
+nothing, and that the end of the session is reported. Not automated: a suspended
+guest and the host client's own handling (the host's tests). `--no-player` runs
+the steps that need no session. `android17-media-bridge` (tooling; skipped without a
+JDK) runs the tool's logic on a plain JVM against the golden frames and
+a scripted platform, with each rule removed one at a time, and runs the platform
+glue against stand-ins that script the sessions, their fields and their callbacks,
+and holds the version the product claims to the tool's, the golden file's and the
+publisher's; `android17-media-bridge-runner` (tooling) holds the runner's
+decoder to every vector of the golden file and runs its steps against a stand-in
+tool over real pipes, with one rule removed at a time.
 `android-app-shortcuts` (integration) registers when
 `UML_ANDROID_APP_SHORTCUTS_RELEASE` names a release built with the launcher-application
 command ([README](../android/lineage-24/README.md#launcher-applications)): as the adb shell
@@ -1374,6 +1967,34 @@ port has been quiet for the idle window. The stand-ins make public only what the
 platform's public API has, and a row lists it, so that a call of a hidden member
 fails there as it does in the image build. `Delivery` and `HostService` (the
 broadcasts, the inbox, the handoff and the socket calls) need a built image.
+`android17-edges-helper` (tooling; skipped without a JDK) holds the display edges
+helper's package contract (one job service and one boot receiver, neither
+exported, two permissions, no shared uid; the allowlist and module; the domain, the
+one property type and the line that selects the domain), compiles its platform-free
+logic and runs it on a plain JVM against the golden file the host's tests read too
+(`tests/unit/andarium/fixtures/edges-golden.txt`) and a fake overlay manager,
+display, clock and state file, with the engine killed after each effect of each
+operation (also as a stop of the whole machine that loses the files of the listed
+overlays, after which a boot never answers `applied` for a shape the display does not
+show) and driven through fixed-seed random traces of requests, faults, kills,
+reboots, hard stops and time, and compiles its Android glue against stand-ins shaped after the
+platform's declarations; the job and boot callbacks also run against stand-ins that
+record what they are asked (their order, their user guard and the timer for work
+that is owed). The boot form of the shape runs against every `boot` row of the golden
+file and a model of its loop guard (a value that crashes system_server is applied once
+per boot, and the next boot applies it again), and the helper's adoption of what the
+overlay manager did at boot runs in its own cases and in the random traces: the record
+follows the boot's shape or off with no overlay change, the host's first request only
+verifies, another shape is a trial in the other slot with a rollback to the boot's, and a
+trial that a stop cut short is quarantined unless it is the boot's own shape.
+`android17-edges-runner` (tooling) runs the guest runner's golden-file reading, its
+model of a body (checked against the file's cutout strings), its comparison, its dump
+readers against dumps captured from an Android 17 guest (`tests/tooling/android/edges_android17/`),
+its protocol over a scripted guest, the checks that must not turn one failure into the
+next one's, its persistence check on a scripted restart and the reading and judgement of its boot
+rows (the events log, the configuration changes, the framework's line, one poll of the
+guest, what a boot with the shape and one with none must hold) and its parser probe's DEX
+without a guest.
 `android17-sms-holder` (tooling; skipped without `clang++`) compiles the holder
 daemon (`overlay/sms/listener/main.cpp`) as it is, with the flags of the image
 build, against stand-ins for the bionic pieces macOS lacks, and runs it on the
@@ -1406,6 +2027,34 @@ tests require it unsealed and movable) and the library probe of
 `guest-vdso-libc-gadgets` run as the shell user, so bionic's `clock_gettime`,
 `gettimeofday` and `time` are shown to call the `[vdso]` mapping. The probes are
 built with the host's `clang++` and `ld.lld`.
+`android-edges-<display>` (integration) registers, for each display of the golden
+file, when `UML_ANDROID_EDGES_RELEASE` names a release built with the display edges
+helper ([README](../android/lineage-24/README.md#display-edges)): the runner plays
+the host against a guest booted at that display's size, applies the display's shapes
+and compares what `dumpsys display` shows with an independent model (the helper's own
+check judges the shape again after the display turns), checks the helper's identity,
+process domain and job, runs the refusals, the duplicate and check paths (a notification
+that keeps the answered id, also after a restart, writes nothing), the commit budget, a
+kill during a trial (with `su`, or as the shell with the activity manager's crash on a
+build without it), a restart, hard stops a second after a shape was answered applied
+(the next start is told the shape, so the overlay manager writes it again, and every boot
+answer of the start and the display, cutout, corners, centres and padding, must agree),
+a first request written the moment boot completes, and the shape at boot: in each
+navigation mode a start told nothing, one told the shape and one told nothing again, read from
+the first moment adb exists (the shape is in force before the launcher's first frame with the
+control's configuration changes and none after it that carries a display or screen-layout bit,
+the start told nothing after it lays the taskbar out as the control does, shows the geometry
+of a display that was told nothing at every read, and carries no argument of the name; and the host's first
+request only verifies), a shape taken away live while the taskbar is up, in each mode (the taskbar's
+window height and the navigationBars frame come back to the control's), data that an older image's helper left
+in slot A or B (told nothing, the start turns both off; told a shape, it replaces them), a start in safe mode
+and a start into recovery, which carries none, and
+passes every cutout string of the golden file to the framework's parser through
+`app_process`. `--only` runs a comma list of the checks. A failed check does not stop the later ones, and any failure ends the run
+non-zero. An
+unsigned proof image qualifies the helper before a release carries it; the update
+case (the runner restarts one release over its own data) and the application-level
+readings are not in it.
 `android-sync` (integration) registers when `UML_ANDROID_SYNC_RELEASE` names the
 release: with SysRq off, a file the guest holds dirty reaches the host's data
 image once the management console's `sync` replies, and survives a hard kill of
@@ -1469,6 +2118,13 @@ after each kernel start, while `sys.boot_completed` is still unset, ends the
 launch with status 3 after eight boots, and eight boots in a row restarted after
 they finished (seven restarts, each after the window) are never limited and
 power off cleanly (the loop guard, `emulator/src/restart_loop_guard.hpp`).
+`android-root-safe-mode` (integration) registers when
+`UML_ANDROID_ROOT_SAFE_MODE_RELEASE` names a release that carries root files and
+the `safe_mode` boot option: a rooted boot with a boot-breaking Magisk module
+never finishes, the same boot with the launcher's safe-start argument finishes in
+Android's safe mode with the module disabled and kept, Zygisk off, `su` working
+and no SELinux denial of `ro.sys.safemode`, and Android's own restart in the same
+run boots without the argument and keeps the module disabled.
 `android-thermal` (integration) registers when `UML_ANDROID_THERMAL_RELEASE`
 names the release: the runner plays the host application over a vsock forward
 and checks the thermal manager, the display manager's vote, SurfaceFlinger's
@@ -1516,6 +2172,30 @@ Android sees (devices, keys, axes), what comes back (rumble, lights, the
 drivers' feature requests), hot plug, the relay's recovery, and reports the
 guest's cost per report and the relay's memory. `android17-gamepad-runner`
 (tooling) runs its wire, controllers and parsers without a guest.
+`android-bluetooth` and `android-bluetooth-absent` (integration) register when
+`UML_ANDROID_BLUETOOTH_RELEASE` names a release that carries the Bluetooth HAL
+and `UML_ANDROID_BLUETOOTH_PROBE_APK` the probe application
+([`bluetooth/build-apk.sh`](../tests/integration/android/bluetooth/README.md)):
+the runner boots the release with `androidboot.kernarium.bluetooth=1` and a vsock
+forward to the HAL's stream, serves scripted peripherals with
+`andarium-bluetooth-probe` (built with `swift build` unless `--probe-binary` names
+it), and judges what the platform's own scanner and GATT client see: the adapter
+on soon after boot completed, scan records and a stable static random address,
+the attribute tree and its handle order, reads, writes, a burst of writes without
+response, a reliable write, descriptors, notifications, indications, service
+changes with rediscovery, the remote RSSI, a refused bond, a reconnect by
+`autoConnect`, classic discovery and a failing BR/EDR connect, Bluetooth switched
+off and on ten times, the Settings and Quick Settings surfaces (each Settings
+page renders and none offers a "Pair new device" row, judged on the English
+`uiautomator dump`), a screen that goes off with a subscription held, and the
+probe host's stream dropped and restarted.
+The absent test boots without the argument and checks that the guest has no
+Bluetooth feature, HAL process, `bluetooth_manager` or adapter. The rows that
+need a debuggable image (killing the HAL) are not run on a user build, and
+`--mode memory`, which measures the guest's cost with and without the argument,
+is run by hand. `android17-bluetooth-runner` (tooling) runs the runner's parsers
+and judgements, its model of the peripherals against the Swift that serves them,
+and the rows' reporting against a scripted guest.
 `android-sms-channel` and `android-sms-record` (integration) register when
 `UML_ANDROID_SMS_RELEASE` names the release and `UML_ANDROID_SMS_PROBE_APK` and
 `UML_ANDROID_SMS_VSOCKPROBE_DEX` the output of
@@ -1615,6 +2295,17 @@ a critical region the layer opened except that region's release, and models whic
 critical gets raise a thread's flip count: movable arrays and uncompressed
 strings do, large and non-moving arrays and compressed strings do not), the
 allocator arena, the ELF relocation scan and the page protection window.
+`android-getdents` (integration) registers when `UML_ANDROID_GETDENTS_RELEASE`
+names a release built with route `p0036` of the patch routes
+([README](../android/lineage-24/README.md#android-product)): a 32-bit probe
+application of its own (`getdents_probe_apk.py`, native code built for armeabi-v7a
+with the host's `clang++` and `ld.lld`) lists its task directory with `getdents64`
+and then with the old `getdents` call (ARM 141) in its own process, and passes only
+when both return the entries. Where the app seccomp policy lacks the call the
+process ends with SIGSYS and the runner names the platform's crash report and the
+kernel's audit record; the accepted release predates the route and fails.
+`android17-getdents-runner` (tooling) runs the package (manifest, DEX file, armv7
+build), the verdicts, the steps and the route's one-line patch without a guest.
 `android-camera` (integration) registers when `UML_ANDROID_CAMERA_RELEASE`
 names the release: the runner boots it with the launcher's synthetic camera
 (`--camera=synthetic|blocked`, `--camera-profile=`) and a layout on the vendor
@@ -1696,6 +2387,10 @@ guest's reading of the interrupted record, and the clip's audio not to run on
 past its video by more than a second. Whether the guest stopped its streams
 inside the wait's bound is told, not required. The runner keeps the guest's log
 of each trial in `--output-dir`.
+`kernarium-vcpu-qos` (unit) runs the raise of the vCPU carriers' quality of service
+(`KernariumVcpuQos.hpp`) over stand-in threads named as the carriers are: the
+system's priority query reads the raise for the carriers and no other thread, and
+nothing stays held after an end, a restart or a destroyed raise.
 `kernarium-gpu-hold` (unit) runs the runtime's hold of the guest's GPU requests
 (`KernariumGpuHold.hpp`) over the real request gate, camera control and run loop,
 with clocks that start at the edge: the camera's wait within what a deadline
@@ -1703,7 +2398,21 @@ leaves after the drain, the edge's bound meeting the hold that waits (the gate
 closes at the bound's time and the main path is back inside the edge, a drain
 waited for once), and a guest that restarts while the hold waits for the camera,
 or whose boot is being built when the hold arrives, which runs after the release
-and not behind the closed gate.
+and not behind the closed gate. Its rows for the hold that waits for the guest's
+requests to be quiet (`setWhenIdle`) hold a guest that goes quiet, one whose
+request in the quiet window starts it again, one that is never quiet (held at
+the limit, said so), a fence owed, no guest, a gate held already, the camera's
+wait inside the limit, the camera told its video ended when the limit is used
+up, a hold whose wait for the runtime's mutex is inside the deadline (a request
+that tries to enter after it finds the gate closed), and the report's time
+ending at the closing.
+`vhost-user-request-gate-quiet` (unit) is the request gate's `holdWhenQuiet`:
+quiet at once, busy then quiet, a request in the quiet window, never quiet, a
+deadline already passed or passed before the quiet time was complete (the
+limit), a fence owed (the gate alone, and the server's count of the requests its
+device deferred, answered and reset), the one closing in the step that decides
+(no request enters after the call returns), a closing that ends the wait of
+the other callers, and what waited running after the release.
 `camera-background-video` (unit) is the ordering of the application's departure
 (video running: end, wait, hold; none: hold at once; a wait that runs out: hold
 and one log line; the wait inside the bound; a hold that lands first ends a

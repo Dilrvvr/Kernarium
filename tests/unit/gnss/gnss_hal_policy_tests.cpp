@@ -217,6 +217,35 @@ void passesAPreciseAndANoFixEpochAsWritten()
     require(listener_sentences(noFix[0]) == noFix[0].sentences);
 }
 
+void givesAListenerNothingOfAnEpochEndedAfterItsPositionWasTaken()
+{
+    // The guest had taken the front of an approximate epoch (its altitude,
+    // speed and course not yet redacted) when the host ended it with a no-fix
+    // sentence.
+    const auto written = uml::gnss::nmeaEpoch(loadedApproximateFix(5000.0), fixNs);
+    std::string front;
+    std::size_t taken = 0;
+    for (int sentence = 0; sentence < 3; ++sentence) {
+        const auto end = written.find("\r\n", taken) + 2;
+        front += written.substr(taken, end - taken);
+        taken = end;
+    }
+    nmea::Parser parser;
+    const auto epochs = parser.feed(front + uml::gnss::nmeaSentence("PKRNF,N,,,,"));
+    require(epochs.size() == 1);
+    require(epochs[0].position.fix_class == nmea::FixClass::none);
+    // The front says where, and how fast: nothing of it reaches a listener.
+    require(front.find(",M,") != std::string::npos);
+    require(listener_sentences(epochs[0]).empty());
+    // A precise one ended the same way is no different.
+    const auto preciseWritten = uml::gnss::nmeaEpoch(preciseFix(), fixNs);
+    nmea::Parser other;
+    const auto precise = other.feed(
+        preciseWritten.substr(0, preciseWritten.find("\r\n") + 2) + uml::gnss::nmeaSentence("PKRNF,N,,,,"));
+    require(precise.size() == 1 && precise[0].position.fix_class == nmea::FixClass::none);
+    require(listener_sentences(precise[0]).empty());
+}
+
 void holdsTheApproximateLineInTheSentences()
 {
     using namespace andarium::gnss;
@@ -297,8 +326,8 @@ void namesTheApproximateKindWhereverASentenceDoes()
 void reportsEachNewFixOnceAtTheInterval()
 {
     ReportPacer pacer;
-    // The first fix is reported; a repeat of it (the host repeats a held fix with
-    // its own time) is not.
+    // The first fix is reported; a repeat that carries its time is not (the host
+    // gives a held fix the time of each epoch, so its repeats are new fixes).
     require(pacer.admit(1000, 10 * second, 1000));
     require(!pacer.admit(1000, 11 * second, 1000));
     require(!pacer.admit(1000, 12 * second, 1000));
@@ -331,6 +360,8 @@ int main()
         {"holds-the-approximate-line", holdsTheApproximateLine},
         {"age-is-how-far-the-fix-lies-behind-the-clock", ageIsHowFarTheFixLiesBehindTheClock},
         {"passes-precise-and-no-fix-sentences", passesAPreciseAndANoFixEpochAsWritten},
+        {"gives-a-listener-nothing-of-an-epoch-ended-after-its-position-was-taken",
+         givesAListenerNothingOfAnEpochEndedAfterItsPositionWasTaken},
         {"holds-the-approximate-line-in-the-sentences", holdsTheApproximateLineInTheSentences},
         {"does-not-lower-a-high-accuracy", raisesAnAlreadyHighAccuracyNotAtAll},
         {"drops-a-sentence-it-cannot-vouch-for", dropsASentenceItCannotVouchFor},

@@ -89,7 +89,8 @@ struct AndroidOperationTests {
     }
 
     /// A report the driver finishes though the person cancelled (the cancel came
-    /// as it completed) is not offered, and its file does not stay behind.
+    /// as it completed) is not offered, and its file does not stay behind. The
+    /// Send feedback sheet starts the same work and shares the rule.
     @Test func aCancelledReportIsNotOfferedAndItsFileGoes() async throws {
         let (model, driver) = running()
         let file = try stagedFile()
@@ -243,15 +244,15 @@ struct AndroidOperationTests {
         #expect(AdbFailure(.notAnswering, activity: .installApp).message
             == "The virtual machine isn\u{2019}t answering yet. Try again once it has started.")
         #expect(AdbFailure(.keyRejected, activity: .bugReport).message
-            == "The virtual machine didn\u{2019}t accept Andarium\u{2019}s key. Restart the virtual machine and try again.")
+            == "Android didn\u{2019}t accept Andarium\u{2019}s key. Restart Android and try again.")
         #expect(AdbFailure(.guestGone, activity: .installApp).message
-            == "The virtual machine\u{2019}s debugging service restarted before the app was installed. Try again.")
+            == "The connection to Android was reset. Try again.")
         #expect(AdbFailure(.streamClosed, activity: .bugReport).message
-            == "The virtual machine\u{2019}s debugging service restarted before the bug report was finished. Try again.")
+            == "The connection to Android was reset. Try again.")
         // Turning USB debugging off restarts adbd under a transfer; the browser
         // works either way, so it is not told to check the setting.
         #expect(AdbFailure(.guestGone, activity: .files).message
-            == "The virtual machine\u{2019}s debugging service restarted before the transfer finished. Try again.")
+            == "The connection to Android was reset. Try again.")
         #expect(BugReportStaging.NoRoom(bytes: 300 << 20, device: "iPad").errorDescription
             == "There isn\u{2019}t enough free space on this iPad for the report (300 MiB).")
     }
@@ -384,7 +385,7 @@ struct AndroidOperationTests {
         #expect(await eventually { model.busy?.result != nil })
         let busy = try #require(model.busy)
         #expect(busy.title == "App installed, some data missing" && busy.result?.style == .warning)
-        #expect(busy.detail.hasSuffix("is installed in the virtual machine, but not all of its data files were copied. The app may not work without them. Install the file again to copy them."))
+        #expect(busy.detail.hasSuffix("\u{2019}s data files weren\u{2019}t copied, so it may not work. Install the file again to copy them."))
         #expect(model.alert == nil)
     }
 
@@ -397,7 +398,7 @@ struct AndroidOperationTests {
         #expect(await eventually { model.busy?.result != nil })
         let busy = try #require(model.busy)
         #expect(busy.title == "App installed, some data missing")
-        #expect(busy.detail.hasSuffix("is installed in the virtual machine, but not all of its data files were copied. The app may not work without them. Install the file again to copy them."))
+        #expect(busy.detail.hasSuffix("\u{2019}s data files weren\u{2019}t copied, so it may not work. Install the file again to copy them."))
         #expect(busy.result?.style == .warning && busy.result?.failed == false)
         busy.result?.dismiss.action()
         #expect(model.busy == nil)
@@ -412,7 +413,7 @@ struct AndroidOperationTests {
         #expect(await eventually { model.busy?.result != nil })
         let busy = try #require(model.busy)
         #expect(busy.title == "App installed, some data missing")
-        #expect(busy.detail.hasSuffix("is installed in the virtual machine, but not all of its data files were copied. The app may not work without them."))
+        #expect(busy.detail.hasSuffix("\u{2019}s data files weren\u{2019}t copied, so it may not work."))
         #expect(busy.result?.style == .warning && busy.result?.failed == false)
         busy.result?.dismiss.action()
         #expect(model.busy == nil)
@@ -628,11 +629,131 @@ struct AdbOverNetworkModelTests {
         await model.refreshUsbDebugging()
         driver.address = nil
         model.setAdbOverNetwork(true)
-        #expect(model.session.adb && model.session.adbAddress == nil)
+        // With no Wi-Fi address the listener still runs, for the apps on the device itself.
+        #expect(model.session.adb && driver.listening && model.session.adbProblem == nil)
+        #expect(model.session.adbAddress == nil)
         driver.address = "198.51.100.8"
         #expect(await eventually { model.session.adbAddress == "198.51.100.8" })
         driver.address = nil
         #expect(await eventually { model.session.adbAddress == nil })
+        model.setAdbOverNetwork(false)
+    }
+
+    @Test func aListenerThatEndedOnItsOwnIsOpenedAgainWhileTheApplicationIsActive() async {
+        let (model, driver) = running()
+        await model.refreshUsbDebugging()
+        model.setAdbOverNetwork(true)
+        #expect(driver.starts == 1 && driver.listening)
+        // A listener that is up is left alone.
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 1)
+        // iOS ends the listening socket while Andarium is away: nothing is
+        // opened until it is active again, and then at once.
+        model.applicationActive = false
+        driver.endListenerByItself()
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 1 && model.session.adb, "the switch stays on and nothing opens while inactive")
+        model.applicationActive = true
+        #expect(driver.starts == 2 && driver.listening && model.session.adb && model.session.adbProblem == nil)
+        // It ends while the application is active: told by the bridge.
+        driver.endListenerByItself()
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 3 && driver.listening)
+        // Nothing is opened for a switch that is off.
+        model.setAdbOverNetwork(false)
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 3 && !driver.listening)
+    }
+
+    /// Android powers off: the runtime's thread publishes the run's end before
+    /// the model's completion is queued, so a failed listener's reopen that
+    /// was queued first finds a model that still says the guest runs. The
+    /// run's own state refuses it, or the port is bound for a guest that is
+    /// gone until the completion closes it.
+    @Test func noListenerIsOpenedForARunWhoseThreadHasReturned() async {
+        let (model, driver) = running()
+        await model.refreshUsbDebugging()
+        model.setAdbOverNetwork(true)
+        #expect(driver.starts == 1 && driver.listening)
+        driver.endListenerByItself()
+        driver.endRun()
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 1 && !driver.listening, "a listener was bound for an ended run")
+        #expect(model.session.adb && model.session.adbProblem == nil, "the model has not been told yet")
+        // Only the completion changes the model's state.
+        model.runEnded(RunEnd(result: 0), uptimeSeconds: 60)
+        #expect(!model.session.adb && !driver.listening && driver.starts == 1)
+    }
+
+    /// The same, with the end published after the model has looked and
+    /// before the listener is opened: the look and the open are one step of
+    /// the driver, so the end is either before it, and nothing is opened, or
+    /// after it, and the completion closes what was.
+    @Test func noListenerBeginsToBeOpenedAfterTheRunsEndIsPublished() async {
+        let (model, driver) = running()
+        await model.refreshUsbDebugging()
+        model.setAdbOverNetwork(true)
+        driver.endListenerByItself()
+        driver.afterListeningIsRead = {
+            driver.afterListeningIsRead = nil
+            driver.endRun()
+        }
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 1 && !driver.listening, "a bind began after the run's end was published")
+        model.runEnded(RunEnd(result: 0), uptimeSeconds: 60)
+        #expect(!model.session.adb && !driver.listening && driver.starts == 1)
+        // A listener bound while the run lived, whose end is published later,
+        // is the normal case: the completion closes it.
+        let (second, live) = running()
+        await second.refreshUsbDebugging()
+        second.setAdbOverNetwork(true)
+        live.endListenerByItself()
+        second.reopenAdbListenerIfLost()
+        #expect(live.starts == 2 && live.listening)
+        live.endRun()
+        second.runEnded(RunEnd(result: 0), uptimeSeconds: 60)
+        #expect(!second.session.adb && !live.listening && live.starts == 2)
+    }
+
+    /// The listener was lost while Andarium slept. Activation comes before the
+    /// guest's asynchronous resume has run, and a listener opened then would
+    /// accept clients for a guest that is not awake: it waits for the driver
+    /// to say the guest is, and is opened then.
+    @Test func aLostListenerIsOpenedOnlyOnceTheGuestIsAwake() async {
+        let (model, driver) = running()
+        await model.refreshUsbDebugging()
+        model.setAdbOverNetwork(true)
+        model.applicationActive = false
+        driver.endListenerByItself()
+        driver.guestAwake = false
+        model.applicationActive = true
+        #expect(driver.starts == 1 && !driver.listening, "a listener was bound while the guest was being resumed")
+        #expect(model.session.adb && model.session.adbProblem == nil)
+        // Nothing the model is told on its own opens it either.
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 1 && !driver.listening)
+        // The resume has finished: the driver says so.
+        driver.guestAwake = true
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 2 && driver.listening && model.session.adb && model.session.adbProblem == nil)
+        model.setAdbOverNetwork(false)
+    }
+
+    @Test func aListenerThatCannotBeOpenedAgainSwitchesItOffAndSaysWhy() async {
+        let (model, driver) = running()
+        await model.refreshUsbDebugging()
+        model.setAdbOverNetwork(true)
+        driver.endListenerByItself()
+        driver.startError = AdbError.io(EADDRINUSE)
+        model.reopenAdbListenerIfLost()
+        #expect(!model.session.adb && !driver.listening)
+        #expect(model.session.adbProblem == "Port 5555 is already in use on this device.")
+        driver.endListenerByItself()
+        model.setAdbOverNetwork(true)
+        #expect(!model.session.adb, "the same error stops the next start too")
+        driver.startError = nil
+        model.setAdbOverNetwork(true)
+        #expect(model.session.adb && model.session.adbProblem == nil)
         model.setAdbOverNetwork(false)
     }
 
@@ -708,13 +829,13 @@ struct PackageInstallMessagesTests {
             "PARSE_FAILED_NO_CERTIFICATES": "The app isn\u{2019}t signed correctly.",
             "PARSE_FAILED_INCONSISTENT_CERTIFICATES": "The app isn\u{2019}t signed correctly.",
             "PARSE_FAILED_CERTIFICATE_ENCODING": "The app isn\u{2019}t signed correctly.",
-            "FAILED_UPDATE_INCOMPATIBLE": "A version of this app signed by someone else is installed. Uninstall it in the virtual machine first.",
-            "FAILED_SHARED_USER_INCOMPATIBLE": "A version of this app signed by someone else is installed. Uninstall it in the virtual machine first.",
+            "FAILED_UPDATE_INCOMPATIBLE": "A copy signed by someone else is installed. Uninstall it in Android first.",
+            "FAILED_SHARED_USER_INCOMPATIBLE": "A copy signed by someone else is installed. Uninstall it in Android first.",
             "FAILED_VERSION_DOWNGRADE": "A newer version of this app is already installed.",
             "FAILED_OLDER_SDK": "This app needs a newer system than this virtual machine runs.",
-            "FAILED_DEPRECATED_SDK_VERSION": "This app was made for a system version that this virtual machine no longer installs.",
-            "FAILED_NO_MATCHING_ABIS": "This app has no code for this device\u{2019}s processor. Choose a version of the app made for ARM processors.",
-            "FAILED_INSUFFICIENT_STORAGE": "The virtual machine doesn\u{2019}t have enough free space. Free some up in the virtual machine, or give it more storage with Resize.",
+            "FAILED_DEPRECATED_SDK_VERSION": "This app is for an Android version too old to install here.",
+            "FAILED_NO_MATCHING_ABIS": "This app isn\u{2019}t made for ARM processors. Choose an ARM version of it.",
+            "FAILED_INSUFFICIENT_STORAGE": "Android is out of space. Free some up in Android, or add storage with Resize.",
             "FAILED_MISSING_SPLIT": "Some parts of this app are missing. Choose an .apks, .xapk or .apkm file that holds all of them.",
             "FAILED_MISSING_SHARED_LIBRARY": "The app needs a system library this virtual machine doesn\u{2019}t have.",
             "FAILED_DUPLICATE_PERMISSION": "The app conflicts with an app that\u{2019}s already installed.",

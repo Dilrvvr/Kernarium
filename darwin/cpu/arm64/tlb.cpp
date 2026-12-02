@@ -62,12 +62,16 @@ void Tlb::invalidate(std::uint64_t address, std::uint64_t length)
 	constexpr std::uint64_t untagged =
 		0x00ff'ffff'ffff'ffffULL >> DARWIN_UML_GUEST_PAGE_SHIFT;
 	const auto end = address + length;
+	/* A range that reaches the top of the address space ends there: its end
+	 * wraps past zero. */
+	const auto wraps = end < address && end != 0;
 	/* A range wider than the table is cheaper to find by its keys than by
 	 * its pages: a large unmap would otherwise cost every vCPU a loop over
 	 * pages the table cannot even hold. */
 	if (length / page_size >= tlb_entry_count) {
 		const auto first_key = address >> DARWIN_UML_GUEST_PAGE_SHIFT;
-		const auto last_key = (end - 1) >> DARWIN_UML_GUEST_PAGE_SHIFT;
+		const auto last_key = (wraps ? ~std::uint64_t{} : end - 1) >>
+			DARWIN_UML_GUEST_PAGE_SHIFT;
 		const auto in_range = [&](std::uint64_t key) {
 			const auto page = key & untagged;
 			return key != tlb_empty_key && page >= first_key &&
@@ -81,7 +85,14 @@ void Tlb::invalidate(std::uint64_t address, std::uint64_t length)
 		}
 		return;
 	}
-	for (auto page = address; page < end; page += page_size) {
+	/* The pages are counted, not stepped to the end: a range at the top of
+	 * the address space has an end below its start, and the pages of a range
+	 * that wraps past it are the ones before it that the count reaches
+	 * first. */
+	const auto pages =
+		(address % page_size + length + page_size - 1) / page_size;
+	for (std::uint64_t index = 0; index < pages; ++index) {
+		const auto page = address + index * page_size;
 		auto &entry = entries[index_for(page)];
 		const auto key = page >> DARWIN_UML_GUEST_PAGE_SHIFT;
 		if ((entry.read_page & untagged) == key)

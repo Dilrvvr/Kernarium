@@ -48,12 +48,16 @@ struct SnapshotsSheet: View {
         }
         .modifier(SnapshotPrompts())
         .presentationSizing(FixedSheetSizing(width: 780, height: 820))
-        .task { await store.reload() }
+        .task {
+            await store.reload()
+            store.raiseTakeIfAsked()
+        }
         // The sheet opens at its list again next time.
         .onDisappear {
             Task { await store.flushName() }
             store.route = []
             store.problem = nil
+            store.takeWhenReady = false
         }
     }
 
@@ -106,7 +110,7 @@ struct SnapshotList: View {
                 ContentUnavailableView {
                     Label("No snapshots", systemImage: "clock.arrow.circlepath")
                 } description: {
-                    Text("Take one to keep the virtual machine\u{2019}s data as it is now and go back to it later.")
+                    Text("Take one to go back later to the data as it is now.")
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {

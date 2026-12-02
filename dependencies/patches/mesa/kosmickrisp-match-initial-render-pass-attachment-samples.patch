@@ -38,7 +38,7 @@ index fc056d21b795f73c3e35d26c5ce701878999effa..573e0b48ab0c17b4120def101a03ecbc
     /* Render targets are always arrays */
     mtl_render_pass_descriptor_set_render_target_array_length(
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index b5e13a139311a7aa8710c74a114b89c39191daa5..a1624c1f33577d927e0a5acab8b399722994e27a 100644
+index 087a94a0f25b16ee54b9d455dc8f4b0e820d01eb..5dc713322c33ed9f694eec2d1870c8933866df72 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -348,6 +348,26 @@ if with_tests

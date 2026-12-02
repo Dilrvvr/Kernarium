@@ -45,6 +45,27 @@ compare_swap(unsigned size, bool acquire, bool release, unsigned base,
          (replacement & 31U);
 }
 
+/* STLR, LDAR and LDAPR have no offset; the unscaled forms carry a signed nine
+ * bits, 0 STLUR, 1 LDAPUR, 2 and 3 the sign-extending LDAPUR. */
+[[nodiscard]] constexpr std::uint32_t
+ordered(std::uint32_t form, unsigned size, unsigned base,
+        unsigned transfer) noexcept {
+  return form | ((size & 3U) << 30U) | ((base & 31U) << 5U) |
+         (transfer & 31U);
+}
+
+constexpr std::uint32_t stlr_form = 0x089f'fc00U;
+constexpr std::uint32_t ldar_form = 0x08df'fc00U;
+constexpr std::uint32_t ldapr_form = 0x38bf'c000U;
+
+[[nodiscard]] constexpr std::uint32_t
+ordered_unscaled(unsigned operation, unsigned size, int offset,
+                 unsigned base, unsigned transfer) noexcept {
+  return 0x1900'0000U | (operation << 22U) |
+         (static_cast<std::uint32_t>(offset & 0x1ff) << 12U) |
+         ordered(0U, size, base, transfer);
+}
+
 [[nodiscard]] std::span<const std::uint32_t>
 hot(const jit_test::CompiledCode &compiled) {
   require(compiled.hot_words <= compiled.words.size());
@@ -92,6 +113,57 @@ void require_one_native_operation(std::uint32_t guest,
     ++matches;
   }
   require(matches == 1U);
+}
+
+/* The host copy of an ordered access keeps its opcode, so the release and
+ * acquire ordering survive, and renames only Rn (to the translated address in
+ * x8), Rt and an unscaled form's offset (added before the translation). */
+void require_native_ordered(std::uint32_t guest, bool store,
+                            bool unscaled, std::uint64_t pc) {
+  const std::array program{guest, system_call};
+  const auto compiled = jit_test::compile_block(pc, program);
+  require(!compiled.guest_illegal);
+  require(compiled.guest_instructions == program.size());
+  require(compiled.link_target_safe);
+  require(((compiled.direct_memory_write_mask & 1U) != 0U) == store);
+  require(!contains_exclusive_helper(compiled.words));
+
+  const std::uint32_t renamed =
+      register_mask | (unscaled ? 0x1ffU << 12U : 0U);
+  unsigned matches = 0;
+  for (const auto word : hot(compiled)) {
+    if ((word & ~renamed) != (guest & ~renamed))
+      continue;
+    require(((word >> 5U) & 31U) == 8U);
+    if (unscaled)
+      require(((word >> 12U) & 0x1ffU) == 0U);
+    ++matches;
+  }
+  require(matches == 1U);
+}
+
+void every_ordered_form_keeps_its_host_opcode() {
+  std::uint64_t pc = code_base + 0x20'0000U;
+  for (const unsigned base : {5U, 31U})
+    for (unsigned size = 0; size < 4U; ++size) {
+      const auto next = [&pc] { return pc += 0x1000U; };
+      require_native_ordered(ordered(stlr_form, size, base, 3U), true,
+                             false, next());
+      require_native_ordered(ordered(ldar_form, size, base, 4U), false,
+                             false, next());
+      require_native_ordered(ordered(ldapr_form, size, base, 4U), false,
+                             false, next());
+      require_native_ordered(ordered_unscaled(0U, size, -8, base, 3U), true,
+                             true, next());
+      require_native_ordered(ordered_unscaled(1U, size, 8, base, 4U), false,
+                             true, next());
+      if (size < 3U)
+        require_native_ordered(ordered_unscaled(2U, size, -1, base, 4U),
+                               false, true, next());
+      if (size < 2U)
+        require_native_ordered(ordered_unscaled(3U, size, 1, base, 4U),
+                               false, true, next());
+    }
 }
 
 void semantic_exclusive_load_calls_exclusive_helper() {
@@ -143,8 +215,10 @@ void every_scalar_compare_swap_variant_is_native() {
 } // namespace
 
 int main() {
-  if (!::uml::platform::apple::probed_host_capabilities().has(
-          ::uml::cpu::ArmFeature::lse)) {
+  const auto &host = ::uml::platform::apple::probed_host_capabilities();
+  if (host.has(::uml::cpu::ArmFeature::lrcpc2))
+    every_ordered_form_keeps_its_host_opcode();
+  if (!host.has(::uml::cpu::ArmFeature::lse)) {
     std::puts("arm64-jit-scalar-atomic-codegen: skipped (host feature)");
     return 0;
   }

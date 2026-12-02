@@ -18,9 +18,17 @@ the process footprint and unwires them on iOS. The host keeps a released
 range's contents only until it wants the memory and does not count it,
 so it has to be committed again before reuse; skipping that would let
 the emulator exceed its memory limit unseen and leave reused guest pages
-unwired. One bit per 32-page chunk records what the host holds, and the
+unwired. One bit per 8-page chunk records what the host holds, and the
 hook costs the allocation fast path one load once every chunk is
 committed.
+
+A chunk's first user holds one of 64 striped raw locks, with interrupts
+off, across the host call and clears the chunk's bit only once the call
+has returned; anyone else who finds the bit set waits on the stripe, so
+no page of a chunk reaches its caller before the host holds it again.
+The commit stops at the end of RAM, which need not be a whole number of
+chunks, and a release the host refuses leaves its range marked released,
+so the next use of it commits it again.
 
 Reporting hands each free list over a sixteenth at a time, two seconds
 apart, so a large release reaches the host over half a minute.
@@ -30,16 +38,16 @@ caller about to let the host stop scheduling the guest.
 This adds darwin_uml_physmem_release() and darwin_uml_physmem_commit()
 to the bridge, version 12.
 ---
- arch/um/include/asm/page.h                  |  13 ++
+ arch/um/include/asm/page.h                  |  13 +
  arch/um/include/shared/os.h                 |   4 +
  arch/um/kernel/mem.c                        |   2 +
- arch/um/kernel/physmem.c                    | 242 ++++++++++++++++++++
+ arch/um/kernel/physmem.c                    | 312 ++++++++++++++++++++
  arch/um/os-Darwin/mem.c                     |  24 ++
  arch/um/os-Darwin/skas/process.c            |   4 +-
  arch/um/os-Darwin/uml_darwin_abi.h          |   4 +-
  arch/um/os-Darwin/uml_darwin_abi_identity.h |   4 +-
  arch/um/os-Darwin/uml_darwin_memory.h       |   9 +
- 9 files changed, 300 insertions(+), 6 deletions(-)
+ 9 files changed, 370 insertions(+), 6 deletions(-)
 
 diff --git a/arch/um/include/asm/page.h b/arch/um/include/asm/page.h
 index 6f54254aaf443d0420bc02e6e67e3285ce99c68e..74ffbeb857a75e2f670033d24906f300a875cd7c 100644
@@ -98,7 +106,7 @@ index a8cd49bd5cc95f9ab038ab184b25766f1320a08c..bbd1872f3c26d629f54198b930918519
  }
  
 diff --git a/arch/um/kernel/physmem.c b/arch/um/kernel/physmem.c
-index e739fa5ab8f956ab8802ee7a759eb2134a03be4b..140b50af8ea238e32614f2c1f340745343fa1246 100644
+index e739fa5ab8f956ab8802ee7a759eb2134a03be4b..c28e9f45f707f934a92b64e8e6e6486d6c86b30e 100644
 --- a/arch/um/kernel/physmem.c
 +++ b/arch/um/kernel/physmem.c
 @@ -4,10 +4,14 @@
@@ -116,7 +124,7 @@ index e739fa5ab8f956ab8802ee7a759eb2134a03be4b..140b50af8ea238e32614f2c1f3407453
  #include <asm/page.h>
  #include <asm/sections.h>
  #include <as-layout.h>
-@@ -342,6 +346,244 @@ void __init setup_physmem(unsigned long start, unsigned long reserve_end,
+@@ -342,6 +346,314 @@ void __init setup_physmem(unsigned long start, unsigned long reserve_end,
  	max_low_pfn = min_low_pfn + (map_size >> PAGE_SHIFT);
  }
  
@@ -135,23 +143,28 @@ index e739fa5ab8f956ab8802ee7a759eb2134a03be4b..140b50af8ea238e32614f2c1f3407453
 + * a chunk the first time the allocator hands out one of its pages, outside
 + * the zone lock and before the caller can touch it. A host that wires guest
 + * RAM wires it then, so the footprint follows what the guest has used rather
-+ * than what it was offered.
++ * than what it was offered. The chunk's first user holds its stripe of
++ * physmem_commit_locks across the host call and clears the chunk's bit only
++ * once the call has returned, so another user of the chunk waits for the
++ * commit instead of running ahead of it.
 + *
 + * The buddy allocator also knows which pages are free again. Free-page
 + * reporting hands them back to the host, which drops them from the process
 + * footprint and, on iOS, unwires them. A released range has to be committed
 + * again before the guest uses it: the host keeps its contents only until it
-+ * needs the memory, counts it as free until then, and leaves it unwired.
++ * needs the memory, counts it as free until then, and leaves it unwired. A
++ * release the host refuses may still have released part of its range, so its
++ * chunks are marked released all the same and the next use commits them.
 + *
 + * Releases and commits cover whole chunks of 2^UML_PHYSMEM_CHUNK_ORDER pages,
 + * the minimum reporting order, so one bit per chunk records what the host
 + * holds. The order is deliberately well below pageblock_order. A pageblock
-+ * is 4 MiB, and a busy guest rarely has a whole one free; 128 KiB still
-+ * amortizes one host call over 32 pages. A larger
-+ * page_reporting.page_reporting_order= still works. A smaller one reports
-+ * ranges this code leaves committed.
++ * is 4 MiB, and a busy guest rarely has a whole one free; 32 KiB, two host
++ * pages, keeps more of the free memory out of the footprint for one host
++ * call per 8 pages. A larger page_reporting.page_reporting_order= still
++ * works. A smaller one reports ranges this code leaves committed.
 + */
-+#define UML_PAGE_REPORTING_ORDER 5
++#define UML_PAGE_REPORTING_ORDER 3
 +#define UML_PHYSMEM_CHUNK_ORDER UML_PAGE_REPORTING_ORDER
 +#define UML_PHYSMEM_CHUNK_PAGES (1UL << UML_PHYSMEM_CHUNK_ORDER)
 +
@@ -165,24 +178,53 @@ index e739fa5ab8f956ab8802ee7a759eb2134a03be4b..140b50af8ea238e32614f2c1f3407453
 +static atomic_long_t physmem_reported_ranges = ATOMIC_LONG_INIT(0);
 +static atomic_long_t physmem_released_chunks = ATOMIC_LONG_INIT(0);
 +
-+static void physmem_commit(unsigned long chunk, unsigned long count)
-+{
-+	unsigned long long offset = PFN_PHYS(chunk << UML_PHYSMEM_CHUNK_ORDER);
-+	unsigned long long length =
-+		(unsigned long long)count << (UML_PHYSMEM_CHUNK_ORDER + PAGE_SHIFT);
-+	int err = os_physmem_commit(offset, length);
++/*
++ * A released chunk's first user commits it holding the chunk's stripe with
++ * interrupts off, and clears the chunk's bit only once the host call has
++ * returned. Anyone else who finds the bit set waits on the stripe, so no page
++ * of a chunk reaches its caller before the host holds the chunk again. A
++ * stripe is a leaf: nothing else is taken while it is held, and no path holds
++ * two.
++ */
++#define UML_PHYSMEM_COMMIT_LOCKS 64
++static raw_spinlock_t physmem_commit_locks[UML_PHYSMEM_COMMIT_LOCKS];
 +
++/*
++ * Commit count chunks from chunk on. The last chunk of RAM can be partial:
++ * physmem_size is whole host pages, not whole chunks, and the host refuses a
++ * range that ends beyond it. Returns 0 or a negative errno; the caller
++ * reports it.
++ */
++static int physmem_commit(unsigned long chunk, unsigned long count,
++			  unsigned long long *offset, unsigned long long *length)
++{
++	unsigned long long end =
++		PFN_PHYS((chunk + count) << UML_PHYSMEM_CHUNK_ORDER);
++
++	*offset = PFN_PHYS(chunk << UML_PHYSMEM_CHUNK_ORDER);
++	if (end > physmem_size)
++		end = physmem_size;
++	*length = end - *offset;
++	return os_physmem_commit(*offset, *length);
++}
++
++static void physmem_commit_failed(unsigned long long offset,
++				  unsigned long long length, int err)
++{
 +	/*
 +	 * The pages are usable either way; the host only failed to count or
 +	 * wire them. Say so once rather than on every allocation.
 +	 */
-+	if (err)
-+		pr_warn_once("Darwin guest RAM: host could not commit %llu bytes at %llx (%d)\n",
-+			     length, offset, err);
++	pr_warn_once("Darwin guest RAM: host could not commit %llu bytes at %llx (%d)\n",
++		     length, offset, err);
 +}
 +
 +void __init uml_physmem_commit_init(void)
 +{
++	int i;
++
++	for (i = 0; i < UML_PHYSMEM_COMMIT_LOCKS; i++)
++		raw_spin_lock_init(&physmem_commit_locks[i]);
 +	physmem_chunks = DIV_ROUND_UP(max_pfn, UML_PHYSMEM_CHUNK_PAGES);
 +	physmem_uncommitted = memblock_alloc(
 +		BITS_TO_LONGS(physmem_chunks) * sizeof(unsigned long),
@@ -205,6 +247,10 @@ index e739fa5ab8f956ab8802ee7a759eb2134a03be4b..140b50af8ea238e32614f2c1f3407453
 +	unsigned long chunk, last;
 +	u64 index;
 +
++	/*
++	 * One CPU runs here, before SMP bring-up, so the bits need no stripe
++	 * and the non-atomic clear is enough.
++	 */
 +	for_each_reserved_mem_range(index, &start, &end) {
 +		if (start >= end)
 +			continue;
@@ -212,7 +258,9 @@ index e739fa5ab8f956ab8802ee7a759eb2134a03be4b..140b50af8ea238e32614f2c1f3407453
 +		last = min((PHYS_PFN(end - 1) >> UML_PHYSMEM_CHUNK_ORDER) + 1,
 +			   physmem_chunks);
 +		while (chunk < last) {
++			unsigned long long offset, length;
 +			unsigned long run;
++			int err;
 +
 +			chunk = find_next_bit(physmem_uncommitted, last, chunk);
 +			if (chunk >= last)
@@ -220,7 +268,9 @@ index e739fa5ab8f956ab8802ee7a759eb2134a03be4b..140b50af8ea238e32614f2c1f3407453
 +			run = find_next_zero_bit(physmem_uncommitted, last,
 +						 chunk) - chunk;
 +			bitmap_clear(physmem_uncommitted, chunk, run);
-+			physmem_commit(chunk, run);
++			err = physmem_commit(chunk, run, &offset, &length);
++			if (err)
++				physmem_commit_failed(offset, length, err);
 +			chunk += run;
 +		}
 +	}
@@ -232,19 +282,41 @@ index e739fa5ab8f956ab8802ee7a759eb2134a03be4b..140b50af8ea238e32614f2c1f3407453
 +{
 +	unsigned long pfn, chunk, last;
 +
-+	/* Once every chunk is committed and none is released, the allocation
-+	 * fast path is one load. */
-+	if (!atomic_long_read(&physmem_uncommitted_chunks))
++	/*
++	 * Once every chunk is committed and none is released, the allocation
++	 * fast path is one load. A zero count is published after the commits
++	 * that brought it there returned.
++	 */
++	if (!atomic_long_read_acquire(&physmem_uncommitted_chunks))
 +		return;
 +	pfn = page_to_pfn(page);
 +	chunk = pfn >> UML_PHYSMEM_CHUNK_ORDER;
 +	last = (pfn + (1UL << order) - 1) >> UML_PHYSMEM_CHUNK_ORDER;
 +	for (; chunk <= last && chunk < physmem_chunks; chunk++) {
-+		if (!test_bit(chunk, physmem_uncommitted) ||
-+		    !test_and_clear_bit(chunk, physmem_uncommitted))
++		raw_spinlock_t *lock;
++		unsigned long long offset = 0, length = 0;
++		unsigned long flags;
++		int err = 0;
++
++		/* A clear bit was cleared after its chunk's commit returned. */
++		if (!test_bit_acquire(chunk, physmem_uncommitted))
 +			continue;
-+		atomic_long_dec(&physmem_uncommitted_chunks);
-+		physmem_commit(chunk, 1);
++		lock = &physmem_commit_locks[chunk % UML_PHYSMEM_COMMIT_LOCKS];
++		raw_spin_lock_irqsave(lock, flags);
++		/* The stripe's previous holder may have committed it. */
++		if (test_bit(chunk, physmem_uncommitted)) {
++			err = physmem_commit(chunk, 1, &offset, &length);
++			/*
++			 * A failed commit still counts: the pages are usable
++			 * and the host's bits already say held, so a retry
++			 * would change nothing.
++			 */
++			clear_bit_unlock(chunk, physmem_uncommitted);
++			atomic_long_dec_return_release(&physmem_uncommitted_chunks);
++		}
++		raw_spin_unlock_irqrestore(lock, flags);
++		if (err)
++			physmem_commit_failed(offset, length, err);
 +	}
 +}
 +
@@ -278,6 +350,23 @@ index e739fa5ab8f956ab8802ee7a759eb2134a03be4b..140b50af8ea238e32614f2c1f3407453
 +		if (chunk + count > physmem_chunks)
 +			continue;
 +		err = os_physmem_release(offset, sg->length);
++		/*
++		 * A release that fails can still have released part of the
++		 * range, and the host may count all of it released. Treat it
++		 * as released either way: its next use commits it, and the
++		 * commit takes back whatever the release changed.
++		 *
++		 * The pages are isolated from the free lists until this callback
++		 * returns, and the zone lock orders these bits before any
++		 * allocation of them.
++		 */
++		for (; count; count--, chunk++) {
++			if (!test_and_set_bit(chunk, physmem_uncommitted)) {
++				atomic_long_inc(&physmem_uncommitted_chunks);
++				if (!err)
++					atomic_long_inc(&physmem_released_chunks);
++			}
++		}
 +		if (err) {
 +			/*
 +			 * Stop trying rather than failing a reporting cycle
@@ -289,17 +378,6 @@ index e739fa5ab8f956ab8802ee7a759eb2134a03be4b..140b50af8ea238e32614f2c1f3407453
 +			pr_warn("Darwin free-page reporting disabled: host refused to release %x bytes at %llx (%d)\n",
 +				sg->length, offset, err);
 +			return 0;
-+		}
-+		/*
-+		 * The pages are isolated from the free lists until this callback
-+		 * returns, and the zone lock orders these bits before any
-+		 * allocation of them.
-+		 */
-+		for (; count; count--, chunk++) {
-+			if (!test_and_set_bit(chunk, physmem_uncommitted)) {
-+				atomic_long_inc(&physmem_uncommitted_chunks);
-+				atomic_long_inc(&physmem_released_chunks);
-+			}
 +		}
 +	}
 +	return 0;
@@ -394,7 +472,7 @@ index 182e71b7517618d359bdb9a25526d18c5dc7951c..12e4934ffda251dc11e4aaefde4bd645
 +	return 0;
 +}
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 4acb0c1a5ab78fa2965c29f8b523981744cd6f9d..f7e902e4c2d826156278182b2fc7df005be946af 100644
+index 1aef66001793ea18737ff3e9d0c201211367d448..e8a3ef4ed1d507dbb487647144e0280c97220d7e 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -23,8 +23,8 @@

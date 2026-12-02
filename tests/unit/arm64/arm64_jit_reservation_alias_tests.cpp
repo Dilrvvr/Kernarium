@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <utility>
 #include <atomic>
 #include <barrier>
 #include <chrono>
@@ -27,6 +28,22 @@ using namespace uml::emulator::tests;
 using uml::testing::fail;
 
 namespace {
+
+/* One legacy-backend executor for each of `Count` workers: the rows that
+ * count what a block retires are about the legacy backend's fused runs. */
+template <std::size_t Count, std::size_t... Index>
+[[nodiscard]] std::unique_ptr<std::array<uml::cpu::arm64::JitExecutor, Count>>
+legacy_executors_of(std::index_sequence<Index...>) {
+  return std::unique_ptr<std::array<uml::cpu::arm64::JitExecutor, Count>>{
+      new std::array<uml::cpu::arm64::JitExecutor, Count>{
+          {(static_cast<void>(Index),
+            uml::cpu::arm64::JitExecutor{legacy_jit_backend()})...}}};
+}
+
+template <std::size_t Count>
+[[nodiscard]] auto legacy_executors() {
+  return legacy_executors_of<Count>(std::make_index_sequence<Count>{});
+}
 
 constexpr std::uint32_t load_exclusive = 0xc85f'7c23U;  // ldxr x3, [x1]
 constexpr std::uint32_t alias_store = 0xf900'00c2U;     // str x2, [x6]
@@ -51,7 +68,7 @@ void native_single_block_case() {
   backing.put64(page, 41);
   JitMapping mapping{generation, base, backing, 2};
 
-  uml::cpu::arm64::JitExecutor executor;
+  uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState cpu{};
   cpu.pc = base;
@@ -88,7 +105,7 @@ void native_linked_loop_case() {
   backing.put64(page, 0);
   JitMapping mapping{generation, base, backing, 2};
 
-  uml::cpu::arm64::JitExecutor executor;
+  uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState cpu{};
   cpu.pc = base;
@@ -144,7 +161,7 @@ void native_compare_retry_case(unsigned size, bool acquire_release,
     require(darwin_uml_static_vm_protect(
         reinterpret_cast<void *>(data), page, PROT_READ) == 0);
 
-  uml::cpu::arm64::JitExecutor executor;
+  uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState cpu{};
   cpu.pc = base;
@@ -190,7 +207,7 @@ void compare_lookahead_preserves_fetch_faults(bool matches) {
   backing.put32(page - 8U, 0xeb04'007fU); // cmp x3, x4
   backing.put32(page - 4U, 0x54ff'fe21U); // b.ne pc - 60
   JitMapping mapping{generation, base, backing, 1};
-  uml::cpu::arm64::JitExecutor executor;
+  uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState cpu{};
   cpu.pc = base + page - 12U;
@@ -253,8 +270,7 @@ void concurrent_compare_retry_case(bool mixed_semantic) {
   backing.put32(0x118, system_call);
   backing.put64(page, 0);
   JitMapping mapping{generation, base, backing, 2};
-  auto executors =
-      std::make_unique<std::array<uml::cpu::arm64::JitExecutor, workers>>();
+  auto executors = legacy_executors<workers>();
   auto memories =
       std::make_unique<std::array<uml::memory::StaticGuestMemory, workers>>();
   auto cpus = std::make_unique<
@@ -371,7 +387,7 @@ MismatchStoreOutcome run_mismatch_store_loop(unsigned long generation,
   put_mismatch_store_words(backing);
   backing.put64(page, 41);
   JitMapping mapping{generation, base, backing, 2};
-  uml::cpu::arm64::JitExecutor executor;
+  uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState cpu{};
   cpu.pc = base;
@@ -426,7 +442,7 @@ void mismatch_rolls_back_to_a_semantic_load() {
   put_mismatch_store_words(backing);
   backing.put64(page, 42);
   JitMapping mapping{generation, base, backing, 2};
-  uml::cpu::arm64::JitExecutor executor;
+  uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState cpu{};
   cpu.pc = base;
@@ -539,11 +555,10 @@ void rollback_block_retires_nothing() {
 }
 
 /* A compare-retry whose load is the last three words of a page and whose
- * store is on the next mapped page is not fused: a span reads the words of
- * the load's page alone, so every executor reads the same words for the same
- * code. The load is a one-instruction semantic block, and the loop completes
- * through the semantic store-exclusive its reservation arms. */
-void compare_retry_across_a_page_boundary_declines() {
+ * store is on the next mapped page is fused: the span reads on across the
+ * boundary to the retry, as an ordinary span does, and the whole pass retires
+ * in one block with no reservation armed. */
+void compare_retry_across_a_page_boundary_fuses() {
   constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
   constexpr unsigned long generation = 10'124U;
   constexpr std::uint64_t base = 0x145'0000U;
@@ -557,7 +572,7 @@ void compare_retry_across_a_page_boundary_declines() {
     backing.put32(page - 12U + index * 4U, program[index]);
   backing.put64(2U * page, 41);
   JitMapping mapping{generation, base, backing, 3};
-  uml::cpu::arm64::JitExecutor executor;
+  uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState cpu{};
   cpu.pc = start;
@@ -568,9 +583,9 @@ void compare_retry_across_a_page_boundary_declines() {
   std::size_t executed = 0;
   require(executor.run_block(cpu, memory, generation, executed) ==
           ::uml::cpu::EngineEvent::continued);
-  /* The declined load retires alone and leaves its reservation armed. */
-  require(executed == 1U && cpu.pc == start + 4U &&
-          cpu.exclusive_size == 8U);
+  /* The pass retires whole (twice, when the host store of a first write
+   * fails and the loop goes round) and arms nothing. */
+  require(executed >= 5U && cpu.exclusive_size == 0U);
   auto event = ::uml::cpu::EngineEvent::continued;
   for (unsigned attempt = 0;
        attempt < 10U && event == ::uml::cpu::EngineEvent::continued;
@@ -582,7 +597,35 @@ void compare_retry_across_a_page_boundary_declines() {
   executor.end_execution();
 }
 
-enum class AliasStore : unsigned { plain, release };
+/* `release` is the ordered helper's own entry; the others run in the block's
+ * native code: a plain store, STLR and STLUR. */
+enum class AliasStore : unsigned {
+  plain, release, native_release, native_unscaled
+};
+
+constexpr std::uint32_t native_release_store = 0xc89f'fcc2U;   // stlr x2, [x6]
+constexpr std::uint32_t native_unscaled_store = 0xd900'00c2U;  // stlur x2, [x6]
+
+/* The native stores this host runs: an STLUR is native only with FEAT_LRCPC2,
+ * and without it exits illegal (arm64-jit-capability checks that). */
+[[nodiscard]] std::vector<AliasStore> native_stores() {
+  std::vector<AliasStore> stores{AliasStore::native_release};
+  if (::uml::platform::apple::probed_host_capabilities().has(
+          ::uml::cpu::ArmFeature::lrcpc2))
+    stores.push_back(AliasStore::native_unscaled);
+  return stores;
+}
+
+[[nodiscard]] constexpr std::uint32_t alias_word(AliasStore store) noexcept {
+  switch (store) {
+  case AliasStore::native_release:
+    return native_release_store;
+  case AliasStore::native_unscaled:
+    return native_unscaled_store;
+  default:
+    return alias_store;
+  }
+}
 
 /* Runs the store at `cpu`'s PC through the semantic memory helper, as the
  * translated store's slow edge does, and checks it retired alone. */
@@ -616,7 +659,7 @@ void same_backing_alias_case(bool overlaps, bool semantic_store = false,
   JitBacking backing{2};
   backing.put32(0, load_exclusive);
   backing.put32(4, system_call);
-  backing.put32(8, alias_store);
+  backing.put32(8, alias_word(store));
   backing.put32(12, system_call);
   backing.put32(16, store_exclusive);
   backing.put32(20, system_call);
@@ -627,8 +670,8 @@ void same_backing_alias_case(bool overlaps, bool semantic_store = false,
               reinterpret_cast<void *>(alias), backing.descriptor(), page,
               page, PROT_READ | PROT_WRITE, 0, 1) == 0);
 
-  uml::cpu::arm64::JitExecutor first;
-  uml::cpu::arm64::JitExecutor second;
+  uml::cpu::arm64::JitExecutor first{legacy_jit_backend()};
+  uml::cpu::arm64::JitExecutor second{legacy_jit_backend()};
   uml::memory::StaticGuestMemory shared_memory;
   uml::cpu::arm64::CpuState first_cpu{};
   uml::cpu::arm64::CpuState second_cpu{};
@@ -647,7 +690,7 @@ void same_backing_alias_case(bool overlaps, bool semantic_store = false,
   require(first_cpu.exclusive_size == 8);
   require(first_cpu.registers[3] == observed);
 
-  if (store == AliasStore::plain) {
+  if (store != AliasStore::release) {
     require(second.begin_execution(generation, second_cpu.pc));
     auto event = ::uml::cpu::EngineEvent::continued;
     std::size_t retired = 0;
@@ -716,8 +759,8 @@ void native_store_invalidates_semantic_reservation_case() {
   backing.put64(page, initial);
   JitMapping mapping{generation, base, backing, 2};
 
-  uml::cpu::arm64::JitExecutor semantic_executor;
-  uml::cpu::arm64::JitExecutor native_executor;
+  uml::cpu::arm64::JitExecutor semantic_executor{legacy_jit_backend()};
+  uml::cpu::arm64::JitExecutor native_executor{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState semantic_cpu{};
   uml::cpu::arm64::CpuState native_cpu{};
@@ -806,8 +849,8 @@ void slow_store_invalidates_semantic_reservation_case(bool structure) {
   backing.put64(2U * page, observed);
   JitMapping mapping{generation, base, backing, 3};
 
-  uml::cpu::arm64::JitExecutor semantic_executor;
-  uml::cpu::arm64::JitExecutor store_executor;
+  uml::cpu::arm64::JitExecutor semantic_executor{legacy_jit_backend()};
+  uml::cpu::arm64::JitExecutor store_executor{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   auto cpus = std::make_unique<
       std::array<uml::cpu::arm64::CpuState, 2>>();
@@ -884,8 +927,7 @@ void concurrent_native_cold_paths_leave_publication_before_helper() {
               reinterpret_cast<void *>(read_only_page), read_only.descriptor(),
               0, page, PROT_READ, 0, 0) == 0);
 
-  auto executors =
-      std::make_unique<std::array<uml::cpu::arm64::JitExecutor, workers>>();
+  auto executors = legacy_executors<workers>();
   auto memories =
       std::make_unique<std::array<uml::memory::StaticGuestMemory, workers>>();
   auto cpus = std::make_unique<
@@ -987,8 +1029,8 @@ void helper_swap_keeps_native_updates(const HelperSwapRace &race) {
     backing.put32(add_code + index * 4U, race.add_loop[index]);
   JitMapping mapping{race.generation, race.base, backing, 2};
 
-  uml::cpu::arm64::JitExecutor swap_executor;
-  uml::cpu::arm64::JitExecutor add_executor;
+  uml::cpu::arm64::JitExecutor swap_executor{legacy_jit_backend()};
+  uml::cpu::arm64::JitExecutor add_executor{legacy_jit_backend()};
   uml::memory::StaticGuestMemory swap_memory;
   uml::memory::StaticGuestMemory add_memory;
   auto cpus = std::make_unique<
@@ -1168,11 +1210,12 @@ void helper_misaligned_compare_swap_keeps_native_updates() {
 enum class OwnStore { native, semantic };
 
 void own_store_keeps_reservation_case(OwnStore path, bool same_granule,
-                                      bool colliding) {
+                                      bool colliding,
+                                      AliasStore store = AliasStore::plain) {
   constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
   const unsigned long generation = 10'130U +
       (path == OwnStore::semantic ? 4U : 0U) + (same_granule ? 2U : 0U) +
-      (colliding ? 1U : 0U);
+      (colliding ? 1U : 0U) + 8U * static_cast<unsigned>(store);
   constexpr std::uint64_t base = 0x400'0000U;
   constexpr std::size_t pages = 400;
   const auto data = base + page;
@@ -1182,7 +1225,7 @@ void own_store_keeps_reservation_case(OwnStore path, bool same_granule,
   JitBacking backing{pages};
   backing.put32(0, load_exclusive);
   backing.put32(4, system_call);
-  backing.put32(8, alias_store);
+  backing.put32(8, alias_word(store));
   backing.put32(12, system_call);
   backing.put32(16, store_exclusive);
   backing.put32(20, system_call);
@@ -1213,7 +1256,7 @@ void own_store_keeps_reservation_case(OwnStore path, bool same_granule,
   }
   require(other != 0);
 
-  uml::cpu::arm64::JitExecutor executor;
+  uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState cpu{};
   cpu.pc = base;
@@ -1230,6 +1273,7 @@ void own_store_keeps_reservation_case(OwnStore path, bool same_granule,
   require(cpu.exclusive_size == 8U);
   cpu.pc = base + 8U;
   if (path == OwnStore::semantic) {
+    require(store == AliasStore::plain);
     semantic_store_through_helper(cpu, generation, alias_store);
   } else {
     auto event = ::uml::cpu::EngineEvent::continued;
@@ -1339,8 +1383,8 @@ void tracked_native_store_case(TrackedStore which) {
     backing.put64(target - base, initial);
   }
 
-  uml::cpu::arm64::JitExecutor holder;
-  uml::cpu::arm64::JitExecutor native;
+  uml::cpu::arm64::JitExecutor holder{legacy_jit_backend()};
+  uml::cpu::arm64::JitExecutor native{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState holder_cpu{};
   uml::cpu::arm64::CpuState native_cpu{};
@@ -1419,13 +1463,17 @@ int main() {
   mismatch_path_store_exclusive_makes_progress();
   mismatch_rolls_back_to_a_semantic_load();
   rollback_block_retires_nothing();
-  compare_retry_across_a_page_boundary_declines();
+  compare_retry_across_a_page_boundary_fuses();
   same_backing_alias_case(true);
   same_backing_alias_case(false);
   same_backing_alias_case(true, true);
   same_backing_alias_case(false, true);
   same_backing_alias_case(true, false, AliasStore::release);
   same_backing_alias_case(false, false, AliasStore::release);
+  for (const auto store : native_stores()) {
+    same_backing_alias_case(true, false, store);
+    same_backing_alias_case(false, false, store);
+  }
   native_store_invalidates_semantic_reservation_case();
   for (const auto which : {TrackedStore::same_granule, TrackedStore::other_granule,
                            TrackedStore::rolled_back, TrackedStore::restored})
@@ -1439,6 +1487,11 @@ int main() {
     own_store_keeps_reservation_case(path, false, false);
     own_store_keeps_reservation_case(path, false, true);
     own_store_keeps_reservation_case(path, true, false);
+  }
+  for (const auto store : native_stores()) {
+    own_store_keeps_reservation_case(OwnStore::native, false, false, store);
+    own_store_keeps_reservation_case(OwnStore::native, false, true, store);
+    own_store_keeps_reservation_case(OwnStore::native, true, false, store);
   }
   return 0;
 }

@@ -35,6 +35,7 @@ __import__("sys").dont_write_bytecode = True
 import argparse
 import hashlib
 import json
+import mmap
 import os
 import re
 import shutil
@@ -47,7 +48,7 @@ from pathlib import Path
 
 ARTIFACT_SCHEMA = 1
 ARTIFACT_FILES = ("artifact.json", "blob.bin", "licences.json", "manifest.json")
-BLOB_MAGIC = b"UMLAOT16"
+BLOB_MAGIC = b"UMLAOT19"
 # The release fields of the blob header, which rewrite.py writes and the
 # runtime compares with the release a launch boots: the ID, then the SHA-256
 # of the release's manifest and of its system partition.
@@ -56,6 +57,30 @@ BLOB_RELEASE_ID_BYTES = 96
 BLOB_MANIFEST_SHA256_OFFSET = BLOB_RELEASE_ID_OFFSET + BLOB_RELEASE_ID_BYTES
 BLOB_SYSTEM_SHA256_OFFSET = BLOB_MANIFEST_SHA256_OFFSET + 32
 BLOB_HEADER_BYTES = BLOB_SYSTEM_SHA256_OFFSET + 32
+# The layout the runtime reads (tools/aot/rewrite.py: build_blob and
+# Library.fill_entries; darwin/cpu/arm64/aot/aot_runtime.cpp): a header, one
+# record for each library, the ENTER routine, the units in library order and
+# the page-digest hash. A unit holds a library's native code, its entry table
+# (one record of GROUP_RECORD bytes for each GROUP_WORDS source words: a byte
+# for each word, then the signed anchor, relative to the record) and the
+# stored hash of each of its text pages.
+BLOB_HEADER = struct.Struct("<8sIIIIIIII")
+BLOB_LIBRARY_RECORD = 256
+BLOB_LIBRARY_FIELDS = struct.Struct("<QQIIIIQIIII")
+BLOB_LIBRARY_FIELDS_AT = 152
+BLOB_PAGE = 4096
+BLOB_PAGE_HASH_BYTES = 32
+BLOB_GROUP_WORDS = 16
+BLOB_GROUP_RECORD = BLOB_GROUP_WORDS + 4
+BLOB_HASH_SLOT = struct.Struct("<QII")
+# The registers and routines of a unit's native code that the entry table is
+# read through (tools/aot/rewrite.py: T0, T1, T2, _entry_jump and the refill
+# thunk): a lookup forms the table's address in T0, an access whose probe
+# misses names its word in T1 and enters a refill routine that sets T2.
+NATIVE_T0, NATIVE_T1, NATIVE_T2 = 26, 27, 28
+NATIVE_REFILL_TOTALS = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64)
+NATIVE_LSR_T2_T1_6 = 0xd3400000 | 6 << 16 | 63 << 10 | NATIVE_T1 << 5 | \
+    NATIVE_T2
 # Every file the blob is a function of, relative to the repository root.
 GENERATOR_INPUTS = (
     "tools/aot/a64decode.py",
@@ -218,6 +243,211 @@ def parse_blob_header(header: bytes) -> tuple[bytes, int, dict]:
     }
 
 
+def check_blob_layout(blob) -> None:
+    """Refuse a blob whose offsets, counts and entries do not lie where the
+    runtime reads them (`blob` is its bytes or a map of them).
+
+    The runtime checks the header, the records and the page-digest hash once,
+    when it admits the directory; this check does that and also reads the
+    entry table of every library, which the runtime does not read through
+    before the guest runs: a group's anchor and entries must name native code
+    inside the library's unit, and a table must not run past it."""
+    size = len(blob)
+    if size < BLOB_HEADER_BYTES:
+        fail("blob.bin is shorter than its header")
+    (_, _, header_bytes, libraries, records, enter, hash_at,
+     slots, _) = BLOB_HEADER.unpack_from(blob, 0)
+    if libraries == 0:
+        fail("blob.bin holds no library")
+    if records < BLOB_HEADER_BYTES or \
+            records + BLOB_LIBRARY_RECORD * libraries > enter or \
+            enter >= size:
+        fail("blob.bin: the library records do not lie between the header "
+             "and ENTER")
+    if slots == 0 or slots & (slots - 1):
+        fail(f"blob.bin: the page-digest hash has {slots} slots, not a "
+             "power of two")
+    if hash_at > size or BLOB_HASH_SLOT.size * slots > size - hash_at:
+        fail("blob.bin: the page-digest hash runs past the end of the blob")
+
+    units = []
+    for index in range(libraries):
+        at = records + BLOB_LIBRARY_RECORD * index
+        name = bytes(blob[at:at + 96]).split(b"\0", 1)[0].decode(
+            "ascii", "replace")
+        (table_base, table_end, table_offset, table_words, _, pages, _, _, _,
+         unit_offset, page_hashes) = BLOB_LIBRARY_FIELDS.unpack_from(
+            blob, at + BLOB_LIBRARY_FIELDS_AT)
+        units.append((name, table_base, table_end, table_offset, table_words,
+                      pages, unit_offset, page_hashes))
+    starts = [unit[6] for unit in units]
+    if starts[0] <= enter or any(a >= b for a, b in zip(starts, starts[1:])) \
+            or starts[-1] >= hash_at:
+        fail("blob.bin: the units are not in order between ENTER and the "
+             "page-digest hash")
+
+    for index, (name, base, end, table_at, words, pages, start,
+                hashes) in enumerate(units):
+        stop = starts[index + 1] if index + 1 < libraries else hash_at
+
+        def broken(what: str) -> None:
+            fail(f"blob.bin: library {index} ({name}): {what}")
+
+        if base > end or (end - base) % 4 or words != (end - base) // 4:
+            broken("the table's span is not the words it names")
+        groups = (words + BLOB_GROUP_WORDS - 1) // BLOB_GROUP_WORDS
+        if table_at < start or \
+                table_at + BLOB_GROUP_RECORD * groups > stop:
+            broken("the entry table is not inside the unit")
+        if pages * BLOB_PAGE < end - base:
+            broken("the stored page hashes do not cover the table's span")
+        if hashes < start or \
+                hashes + BLOB_PAGE_HASH_BYTES * pages > stop:
+            broken("the stored page hashes are not inside the unit")
+        if hashes < table_at + BLOB_GROUP_RECORD * groups:
+            broken("the stored page hashes do not follow the entry table")
+        table = bytes(blob[table_at:table_at + BLOB_GROUP_RECORD * groups])
+        # An entry names code (before the table) or a row of branches (after
+        # the table and the page hashes, which the generator lays out in that
+        # order, rows last): never the table or the hashes, and a group's
+        # entries lie in one of the two.
+        rows_from = hashes + BLOB_PAGE_HASH_BYTES * pages
+        group = 0
+        for *entries, relative in struct.iter_unpack("<16Bi", table):
+            top = max(entries)
+            if top:
+                record = table_at + BLOB_GROUP_RECORD * group
+                anchor = record + relative
+                low = anchor + 4 * min(filter(None, entries))
+                high = anchor + 4 * top
+                if anchor % 4 or high >= stop or not (
+                        (start <= low and high < table_at) or
+                        rows_from <= low):
+                    broken(f"group {group}'s anchor and entries name "
+                           "native code outside the unit's code and rows")
+            group += 1
+
+        _check_native_table(blob, start, table_at, words, broken)
+
+    occupied = 0
+    digests = bytes(blob[hash_at:hash_at + BLOB_HASH_SLOT.size * slots])
+    for slot, (digest, library, page) in enumerate(
+            BLOB_HASH_SLOT.iter_unpack(digests)):
+        if digest == 0:
+            continue
+        occupied += 1
+        if library >= libraries or page >= units[library][5]:
+            fail(f"blob.bin: the page-digest hash names library {library} "
+                 f"page {page}, which the blob does not hold")
+        # A lookup probes from the digest's own slot to an empty one, so
+        # every slot in between must be occupied.
+        probe = digest & (slots - 1)
+        while probe != slot:
+            if not digests[BLOB_HASH_SLOT.size * probe:
+                           BLOB_HASH_SLOT.size * probe + 8].strip(b"\0"):
+                fail("blob.bin: the page-digest hash has an entry a lookup "
+                     "cannot reach")
+            probe = (probe + 1) & (slots - 1)
+    if occupied >= slots:
+        fail("blob.bin: the page-digest hash has no empty slot")
+
+
+def _signed(value: int, bits: int) -> int:
+    return value - (1 << bits) if value >> (bits - 1) else value
+
+
+def _refill_slot(code, index: int):
+    """The word a refill stub at `index` (a MOVZ of T1 and a branch) names,
+    when the branch leads to a refill routine, else None."""
+    count = len(code)
+    slot = (code[index] >> 5) & 0xffff
+    at = index
+    for _ in range(4):
+        if at + 1 >= count or (code[at + 1] & 0xfc000000) != 0x14000000:
+            return None
+        at = at + 1 + _signed(code[at + 1] & 0x3ffffff, 26)
+        # A stub of a later 64 KiB of the table supplies the rest of the
+        # slot before it branches on; a routine for a probe that left the
+        # first byte adjusts the address and falls into the next.
+        while 0 <= at < count and (code[at] & 0xffc003ff) == \
+                0x91000000 | NATIVE_T0 << 5 | NATIVE_T0:
+            at += 1
+        if not 0 <= at < count:
+            return None
+        word = code[at]
+        if (word & 0xffe0001f) == 0xf2a00000 | NATIVE_T1:
+            slot |= ((word >> 5) & 0xffff) << 16
+            continue
+        if (word & 0xffe0001f) == 0xd2800000 | NATIVE_T2:
+            imm = (word >> 5) & 0xffff
+            if imm & 0xff in (0, 1) and imm >> 8 in NATIVE_REFILL_TOTALS:
+                return slot
+        return None
+    return None
+
+
+def _check_native_table(blob, start: int, table_at: int, words: int,
+                        broken) -> None:
+    """The native code of a unit reads the entry table the record names, and
+    every word a miss restarts through it has an entry.
+
+    The runtime finds the table by the record; the code forms its address
+    itself (ADRP and ADD, the head of every lookup the unit makes), so a
+    record that names another table sends the native lookups through a table
+    nothing checked. A load or store whose probe misses refills and starts
+    again through the table at its own word (a MOVZ of the word's byte offset
+    into T1 and a branch to a refill routine); a zero byte there is a word
+    without an entry, which the lookup answers for an indirect branch and a
+    restart cannot, and it would branch to the group's anchor."""
+    count = (table_at - start) // 4
+    if count <= 0:
+        broken("the unit has no native code before its entry table")
+    code = memoryview(bytes(blob[start:start + 4 * count])).cast("I")
+    lookups = 0
+    for index in range(count):
+        word = code[index]
+        if (word & 0x9f00001f) == 0x90000000 | NATIVE_T0:
+            # Nothing else forms an address in T0 by ADRP: one that does not
+            # head a lookup (a shifted ADD, another instruction after it, or
+            # the end of the code before them) would read a table nothing
+            # checked.
+            if index + 2 >= count or \
+                    (code[index + 1] & 0xffc003ff) != \
+                    0x91000000 | NATIVE_T0 << 5 | NATIVE_T0 or \
+                    code[index + 2] != NATIVE_LSR_T2_T1_6:
+                broken(f"word {index} forms an address in T0 that is not "
+                       "the head of a lookup")
+            pages = _signed(((word >> 5) & 0x7ffff) << 2 |
+                            (word >> 29) & 3, 21)
+            address = ((start + 4 * index) & ~0xfff) + (pages << 12) + \
+                ((code[index + 1] >> 10) & 0xfff)
+            if address != table_at:
+                broken(f"a lookup at word {index} reads the table at "
+                       f"{address:#x}, not the record's {table_at:#x}")
+            lookups += 1
+        elif (word & 0xffe0001f) == 0xd2800000 | NATIVE_T1:
+            slot = _refill_slot(code, index)
+            if slot is None:
+                continue
+            number = slot // 4
+            if slot % 4 or number >= words:
+                broken(f"the refill at word {index} names slot {slot:#x}, "
+                       "outside the table's span")
+            record = table_at + BLOB_GROUP_RECORD * (
+                number // BLOB_GROUP_WORDS)
+            if blob[record + number % BLOB_GROUP_WORDS] == 0:
+                broken(f"the refill at word {index} restarts word {number}, "
+                       "which has no entry")
+    if lookups == 0:
+        broken("the native code reads no entry table")
+
+
+def _check_blob_file(path: Path) -> None:
+    with open(path, "rb") as handle:
+        with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as blob:
+            check_blob_layout(blob)
+
+
 def _check_regular_files(artifact: Path) -> None:
     if artifact.is_symlink() or not artifact.is_dir():
         fail(f"{artifact}: not a regular directory")
@@ -265,10 +495,14 @@ def verify(artifact: Path, *, repo: Path | None = None,
     blob = description["blob"]
     if not isinstance(blob, dict) or set(blob) != BLOB_KEYS or \
             not SHA256_RE.match(str(blob["sha256"])) or \
-            blob["magic"] != BLOB_MAGIC.decode() or \
+            not isinstance(blob["magic"], str) or \
             not isinstance(blob["version"], int) or \
             not isinstance(blob["bytes"], int):
         fail("artifact.json blob is malformed")
+    if blob["magic"] != BLOB_MAGIC.decode():
+        fail(f"the artifact's blob has layout mark {blob['magic']}, the "
+             f"tools of this tree read {BLOB_MAGIC.decode()}: it was built "
+             "for another layout and needs building again")
     files = description["files"]
     if not isinstance(files, dict) or set(files) != {"licences.json",
                                                     "manifest.json"} or \
@@ -291,10 +525,13 @@ def verify(artifact: Path, *, repo: Path | None = None,
             fail(f"{name} differs from the artifact's digest")
     magic, version, header_release = read_blob_header(blob_path)
     if magic != BLOB_MAGIC or version != blob["version"]:
-        fail("blob.bin header differs from artifact.json")
+        fail("blob.bin header differs from artifact.json (layout mark "
+             f"{magic.decode('ascii', 'replace')} version {version}, "
+             f"artifact.json names {blob['magic']} version {blob['version']})")
     for key in RELEASE_KEYS:
         if header_release[key] != bound[key]:
             fail(f"blob.bin names another release than artifact.json ({key})")
+    _check_blob_file(blob_path)
     manifest = load_json(artifact / "manifest.json")
     if manifest.get("release_id") != bound["release_id"] or \
             manifest.get("blob_bytes") != blob["bytes"]:

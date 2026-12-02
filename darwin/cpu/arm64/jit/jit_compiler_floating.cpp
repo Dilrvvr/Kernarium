@@ -23,9 +23,10 @@ namespace {
  * V[a], V[m]); only the forms that merge into the old destination need it
  * loaded first. FPCR.NEP is guest state only where the virtual CPU implements
  * FEAT_AFP, so elsewhere no form reads its destination. */
-[[nodiscard]] bool nep_merges_into_destination() noexcept
+[[nodiscard]] bool
+nep_merges_into_destination(const ::uml::cpu::HostCapabilities &host) noexcept
 {
-  return implements_afp(host_capabilities());
+  return implements_afp(host);
 }
 
 } // namespace
@@ -47,7 +48,7 @@ JitCompilerFamilies::emit_basic_floating(std::uint32_t instruction) {
    */
   if (decoded.unary) {
     emit_native_vector_unary(instruction,
-                             decoded.scalar && nep_merges_into_destination());
+                             decoded.scalar && nep_merges_into_destination(host_capabilities()));
   } else {
     emit_native_vector_binary(
         instruction, false, {.left = 1U, .right = 2U, .destination = 0U});
@@ -108,7 +109,7 @@ JitCompilerFamilies::emit_integer_to_floating(std::uint32_t instruction) {
     const auto native_source =
         read_native_gpr(source, false, 8);
     const auto native_destination = write_native_vector(
-        destination, decoded.scalar && nep_merges_into_destination(), 0);
+        destination, decoded.scalar && nep_merges_into_destination(host_capabilities()), 0);
     emit((instruction & ~0x3ffU) | (native_source.host << 5) |
          native_destination.host);
     commit_native_vector(native_destination, destination);
@@ -119,7 +120,7 @@ JitCompilerFamilies::emit_integer_to_floating(std::uint32_t instruction) {
      * otherwise need an old destination live-in.
      */
     emit_native_vector_unary(
-        instruction, decoded.scalar && nep_merges_into_destination());
+        instruction, decoded.scalar && nep_merges_into_destination(host_capabilities()));
   }
   mark_native_fp();
   return true;
@@ -146,7 +147,7 @@ JitCompilerFamilies::emit_floating_to_integer(std::uint32_t instruction) {
     commit_native_gpr(native_destination, destination, false);
   } else {
     emit_native_vector_unary(
-        instruction, decoded.scalar && nep_merges_into_destination());
+        instruction, decoded.scalar && nep_merges_into_destination(host_capabilities()));
   }
   mark_native_fp();
   return true;
@@ -195,7 +196,7 @@ JitCompilerFamilies::emit_floating_to_integer(std::uint32_t instruction) {
       return false;
     emit_native_vector_unary(
         instruction,
-        reduced.upper || (reduced.scalar && nep_merges_into_destination()));
+        reduced.upper || (reduced.scalar && nep_merges_into_destination(host_capabilities())));
     mark_native_fp();
     return true;
   }
@@ -212,7 +213,7 @@ JitCompilerFamilies::emit_floating_to_integer(std::uint32_t instruction) {
      */
     emit_native_vector_unary(
         instruction, (vector.narrow && vector.upper) ||
-                         (vector.scalar && nep_merges_into_destination()));
+                         (vector.scalar && nep_merges_into_destination(host_capabilities())));
     mark_native_fp();
     return true;
   }
@@ -228,7 +229,7 @@ JitCompilerFamilies::emit_floating_to_integer(std::uint32_t instruction) {
       ((source_type == 3U || destination_type == 3U) &&
        !host_capabilities().fp16))
     return false;
-  emit_native_vector_unary(instruction, nep_merges_into_destination());
+  emit_native_vector_unary(instruction, nep_merges_into_destination(host_capabilities()));
   mark_native_fp();
   return true;
 }
@@ -244,7 +245,7 @@ JitCompilerFamilies::emit_floating_round(std::uint32_t instruction) {
        !host.has(ArmFeature::frintts)))
     return false;
   emit_native_vector_unary(instruction,
-                           decoded.scalar && nep_merges_into_destination());
+                           decoded.scalar && nep_merges_into_destination(host_capabilities()));
   mark_native_fp();
   return true;
 }
@@ -283,7 +284,7 @@ JitCompilerFamilies::emit_floating_unary(std::uint32_t instruction) {
     return false;
   /* Scalar FABS and FNEG merge into the old destination under FPCR.NEP. */
   emit_native_vector_unary(instruction,
-                           !vector && nep_merges_into_destination());
+                           !vector && nep_merges_into_destination(host_capabilities()));
   mark_native_fp();
   return true;
 }
@@ -330,7 +331,7 @@ JitCompilerFamilies::emit_floating_reciprocal(std::uint32_t instruction) {
    */
   if (decoded.unary) {
     emit_native_vector_unary(instruction,
-                             decoded.scalar && nep_merges_into_destination());
+                             decoded.scalar && nep_merges_into_destination(host_capabilities()));
   } else {
     emit_native_vector_binary(
         instruction, false, {.left = 1U, .right = 2U, .destination = 0U});

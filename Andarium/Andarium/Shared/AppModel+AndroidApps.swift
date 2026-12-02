@@ -135,11 +135,21 @@ extension AppModel {
     /// that began the boot needs the list, and the first ask is made at once,
     /// with the request's app still opening. A host with no Home Screen asks
     /// nothing here.
+    ///
+    /// The listing is not made while the application is away (not active): a
+    /// guest that keeps its sound playing behind the screen is not asked
+    /// to start tools and render icons, which its vCPUs, running at the
+    /// system's pace there, would pay the sound for. It stays owed and is made
+    /// when the application is active again (`androidAppsApplicationBecameActive`),
+    /// unless the request that began the boot needs the list. The wait is
+    /// always for what is left of `startDelay` from the boot's end
+    /// (`firstDeadline`), however often the task is started again.
     func refreshAndroidAppsAtStart(listNeeded: Bool = false) {
         let state = androidApps
         guard hostOffersAddToHomeScreen, !state.listed else { return }
         state.firstOwed = true
         state.firstNeedsList = listNeeded
+        if state.firstDeadline == nil { state.firstDeadline = state.now() + state.startDelay }
         startOwedFirstListing()
     }
 
@@ -151,7 +161,9 @@ extension AppModel {
     /// is still wanted, and it clears its handle only if the handle is its own.
     private func startOwedFirstListing() {
         let state = androidApps
-        guard state.firstOwed, !state.listed, state.first == nil, canAskAndroidApps else { return }
+        guard state.firstOwed, !state.listed, state.first == nil, canAskAndroidApps,
+              state.firstNeedsList || applicationActive
+        else { return }
         let run = session
         let token = state.beginFirst()
         let listNeeded = state.firstNeedsList
@@ -168,7 +180,7 @@ extension AppModel {
                 if holdingForAnOpen {
                     wait = state.retryInterval
                 } else if attempt == 0 {
-                    wait = listNeeded ? .zero : state.startDelay
+                    wait = listNeeded ? .zero : state.firstWait()
                 } else {
                     wait = state.retryInterval * (1 << (attempt - 1))
                 }
@@ -177,7 +189,8 @@ extension AppModel {
                 guard let self, self.ownsFirstListing(token, in: run) else { return }
                 if state.listed { break }
                 // Android paused for space: the listing stays owed, and the pause ending makes it.
-                guard self.canAskAndroidApps else { return }
+                // So does an application that is away: its return makes it.
+                guard self.canAskAndroidApps, listNeeded || self.applicationActive else { return }
                 // Except where the app is the reason the list is wanted (`listNeeded`).
                 switch state.open.pending?.stage {
                 case .opening?, .launching?:
@@ -190,7 +203,7 @@ extension AppModel {
                 let storageUp = if let driver = self.driver { await driver.storageReady() == true } else { true }
                 guard self.ownsFirstListing(token, in: run) else { return }
                 if state.listed { break }
-                guard self.canAskAndroidApps else { return }
+                guard self.canAskAndroidApps, listNeeded || self.applicationActive else { return }
                 if storageUp { await self.refreshAndroidApps() }
                 guard self.ownsFirstListing(token, in: run) else { return }
                 if state.listed { break }
@@ -280,7 +293,18 @@ extension AppModel {
         case .startAndroid:
             // This request began the boot; Start's own boot is no request's.
             androidApps.bootStartedBy = androidApps.open.pending?.request
-            startAndroidForRequest()
+            guard edgesBootAwaitsScene(for: .normal) else {
+                startAndroidForRequest()
+                break
+            }
+            // A request at launch comes before the scene's first layout: the start waits for the reading the
+            // boot's shape is made from (`awaitSceneReading`). One wait serves every request that comes while
+            // it runs, and starts for the one that is pending at its end.
+            if androidApps.sceneWait == nil {
+                androidApps.sceneWait = Task { [weak self] in
+                    await self?.startAndroidAfterSceneReading()
+                }
+            }
         case let .open(request):
             beginOpeningAndroidApp(request)
         case let .alert(refusal, label):
@@ -293,6 +317,38 @@ extension AppModel {
             }
         }
         androidApps.scheduleExpiry { }
+    }
+
+    /// The start a request began, once the scene has been read or the wait for it is over. What the launch checks
+    /// before an automated start is checked again (an alert that came up meanwhile is not started over), and the
+    /// request is decided again in the situation of that moment, as it is before a launch: a request that ended or was
+    /// replaced starts nothing, one that another start (the person's Start) took with it opens when Android is up, and
+    /// one the situation now holds or refuses goes where the planner puts it (waiting at Home, or its alert). The
+    /// guest's display is not mounted before the start, so the wait is no part of the display's own wait for its
+    /// first layout (`LiveRuntime.begin`).
+    private func startAndroidAfterSceneReading() async {
+        await awaitSceneReading(for: .normal)
+        androidApps.sceneWait = nil
+        guard let pending = androidApps.open.pending, pending.stage == .starting else {
+            androidApps.bootStartedBy = nil
+            return
+        }
+        guard alert == nil else {
+            androidApps.bootStartedBy = nil
+            androidApps.open.drop()
+            return
+        }
+        switch AppOpenPlanner.decide(androidAppOpenSituation) {
+        case .startAndroid:
+            startAndroidForRequest()
+        case .alreadyStarting, .openNow:
+            break
+        case .hold, .refuse:
+            androidApps.bootStartedBy = nil
+            let effect = androidApps.open.request(
+                pending.request.component, label: pending.request.label, in: androidAppOpenSituation, now: Date())
+            performAndroidAppEffect(effect)
+        }
     }
 
     /// Starts Android as the Start button does. A start that is refused after
@@ -421,6 +477,12 @@ extension AppModel {
         state.opening?.cancel()
         state.opening = nil
         state.scheduleExpiry { }
+    }
+
+    /// The application is active again: a first listing that was owed while it
+    /// was away is made now.
+    func androidAppsApplicationBecameActive() {
+        startOwedFirstListing()
     }
 
     /// What held a request ended: a snapshot operation, or the pause for space.

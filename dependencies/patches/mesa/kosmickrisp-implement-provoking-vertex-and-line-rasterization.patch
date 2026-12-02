@@ -16,6 +16,14 @@ The allocator advances the heap's bottom with a compare-exchange, and only by a 
 
 A draw whose provoking vertex cannot show in the result is not rewritten. Vulkan asks for the last vertex and Metal takes the first, so the rewrite rotated every primitive of every rasterized draw, which costs the unroll its heap, a compute dispatch and an indirect draw. Only a flat fragment input, or a layer or viewport index written by the vertex shader, takes a value from one vertex of a primitive; coverage, winding and interpolation do not depend on the order of the vertices. A draw with none of them is drawn as it is, as a first-vertex pipeline would be, and the rest keep the rewrite. MESA_KK_DEBUG=unroll reports each draw and whether it was unrolled and rewritten, which the kosmickrisp_provoking_unroll test reads.
 
+poly_u32_checked_mul, which the setup kernels share for the size checks of
+their buffers, tests the product for overflow with the high word of the
+product in a device kernel and with a division on the host. A 32-bit
+division of the maximum by a size is what KK_WORKAROUND_22 keeps out of
+every kernel, and the helper is where each of them would get it.
+kosmickrisp_poly_checked_mul runs both tests over the edges of the 32-bit
+range and of each divisor's quotient, in both orders.
+
 Checkpoint validation: KosmicKrisp provider links; kosmickrisp_line_raster, poly_passthrough_gs, and poly_gs_side_effects pass. All 96 portable native geometry side-effect cases pass cold and serialized-cache reload across direct, indirect, indexed, XFB, last provoking, and stipple paths. Guest line/provoking qualification, multiview, and dynamic raster variant integration remain pending.
 ---
  src/kosmickrisp/compiler/msl_iomap.c          |    2 +-
@@ -30,7 +38,7 @@ Checkpoint validation: KosmicKrisp provider links; kosmickrisp_line_raster, poly
  src/kosmickrisp/vulkan/kk_physical_device.c   |   13 +-
  src/kosmickrisp/vulkan/kk_shader.c            | 1702 +++++++++++++++--
  src/kosmickrisp/vulkan/kk_shader.h            |   20 +-
- src/kosmickrisp/vulkan/meson.build            |   83 +
+ src/kosmickrisp/vulkan/meson.build            |   92 +
  .../dynamic_points.geom                       |   18 +
  .../dynamic_points.geom.h                     |   74 +
  .../geometry_draw_size_shaders/generate.sh    |    7 +
@@ -70,16 +78,17 @@ Checkpoint validation: KosmicKrisp provider links; kosmickrisp_line_raster, poly
  .../vulkan/tests/test_heap_overflow_gpu.c     |  506 +++++
  .../vulkan/tests/test_line_raster.c           |  292 +++
  .../vulkan/tests/test_line_raster_cache.cpp   |  879 +++++++++
+ .../vulkan/tests/test_poly_checked_mul.c      |  100 +
  .../tests/test_polygon_point_raster.cpp       |  509 +++++
  src/poly/cl/restart.h                         |  122 +-
- src/poly/geometry.h                           |  247 ++-
+ src/poly/geometry.h                           |  280 ++-
  src/poly/nir/meson.build                      |   38 +
  src/poly/nir/poly_nir.h                       |   14 +-
  src/poly/nir/poly_nir_lower_gs.c              |  233 ++-
  src/poly/nir/poly_nir_passthrough_gs.c        |    2 +
  src/poly/nir/tests/test_gs_side_effects.c     |  126 ++
  src/poly/nir/tests/test_passthrough_gs.c      |   72 +
- 61 files changed, 7170 insertions(+), 373 deletions(-)
+ 62 files changed, 7312 insertions(+), 373 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_line_raster.h
  create mode 100644 src/kosmickrisp/vulkan/tests/geometry_draw_size_shaders/dynamic_points.geom
  create mode 100644 src/kosmickrisp/vulkan/tests/geometry_draw_size_shaders/dynamic_points.geom.h
@@ -120,6 +129,7 @@ Checkpoint validation: KosmicKrisp provider links; kosmickrisp_line_raster, poly
  create mode 100644 src/kosmickrisp/vulkan/tests/test_heap_overflow_gpu.c
  create mode 100644 src/kosmickrisp/vulkan/tests/test_line_raster.c
  create mode 100644 src/kosmickrisp/vulkan/tests/test_line_raster_cache.cpp
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_poly_checked_mul.c
  create mode 100644 src/kosmickrisp/vulkan/tests/test_polygon_point_raster.cpp
  create mode 100644 src/poly/nir/tests/test_gs_side_effects.c
  create mode 100644 src/poly/nir/tests/test_passthrough_gs.c
@@ -4488,7 +4498,7 @@ index 7e187015d14c1cc66ca824f4685ebcde07599ca8..305d35e072a40f0c3581acc02fac5e28
 +
  #endif /* KK_SHADER_H */
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index af6c3db8d90ca2ff36848f8f65a68389ff37cff2..9d4278b8182a3043479ee173f3f3d443a793df56 100644
+index af6c3db8d90ca2ff36848f8f65a68389ff37cff2..0c9091bffac8d9e8898a6949f1015c43dd3130ee 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -90,6 +90,7 @@ kk_files = files(
@@ -4584,7 +4594,7 @@ index af6c3db8d90ca2ff36848f8f65a68389ff37cff2..9d4278b8182a3043479ee173f3f3d443
    endif
  
    test(
-@@ -298,6 +370,17 @@ if with_tests
+@@ -298,6 +370,26 @@ if with_tests
      ),
      suite : ['kosmickrisp'],
    )
@@ -4595,6 +4605,15 @@ index af6c3db8d90ca2ff36848f8f65a68389ff37cff2..9d4278b8182a3043479ee173f3f3d443
 +      files('tests/test_line_raster.c'),
 +      include_directories : [inc_include, inc_src],
 +      dependencies : [idep_vulkan_runtime_headers],
++    ),
++    suite : ['kosmickrisp'],
++  )
++  test(
++    'kosmickrisp_poly_checked_mul',
++    executable(
++      'test_kosmickrisp_poly_checked_mul',
++      files('tests/test_poly_checked_mul.c'),
++      include_directories : [inc_include, inc_src],
 +    ),
 +    suite : ['kosmickrisp'],
 +  )
@@ -7784,6 +7803,112 @@ index 0000000000000000000000000000000000000000..cbffca7a551e4d65ffb0a28555fc6d83
 +   vkDestroyInstance(instance, nullptr);
 +   std::puts("line-raster cache regression passed");
 +}
+diff --git a/src/kosmickrisp/vulkan/tests/test_poly_checked_mul.c b/src/kosmickrisp/vulkan/tests/test_poly_checked_mul.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..3c3e8b358903affbf53a237ac8f45da6d62e0863
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_poly_checked_mul.c
+@@ -0,0 +1,100 @@
++/* SPDX-License-Identifier: MIT */
++/* poly_u32_checked_mul tests a product for overflow with a division on the
++ * host and with the high word of the product in a device kernel
++ * (KK_WORKAROUND_22). The two tests must agree on every pair, and the
++ * checked multiplication must refuse exactly the products that do not fit.
++ * The host builds both tests from the header's own functions: the device
++ * test differs from the host's only in how mul_hi is spelled, which
++ * poly_mul_hi_u32 checks against a 64-bit product.
++ *
++ * The pairs are the edges of the 32-bit range, of each 16-bit half and of
++ * every divisor the quotient 0xffffffff / b takes a few values around, each
++ * pair in both orders, then a long sequence of pseudo-random ones.
++ */
++
++#include "poly/geometry.h"
++
++#include <inttypes.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++static unsigned checked;
++
++static void
++check_pair(uint32_t a, uint32_t b)
++{
++   const uint64_t product = (uint64_t)a * b;
++   const bool wraps = product > 0xffffffffu;
++
++   const bool by_division = poly_u32_mul_wraps_div(a, b);
++   const bool by_high_word = poly_u32_mul_wraps_hi(a, b);
++   uint32_t result = 0x5a5a5a5au;
++   const bool fits = poly_u32_checked_mul(a, b, &result);
++
++   checked++;
++   if (poly_mul_hi_u32(a, b) != (uint32_t)(product >> 32) ||
++       by_division != wraps || by_high_word != wraps || fits == wraps ||
++       (fits && result != (uint32_t)product)) {
++      fprintf(stderr,
++              "poly_u32_checked_mul(%" PRIu32 ", %" PRIu32 "): product %" PRIu64
++              ", division says wraps=%d, high word says wraps=%d, helper "
++              "fits=%d result=%" PRIu32 "\n",
++              a, b, product, by_division, by_high_word, fits, result);
++      exit(1);
++   }
++}
++
++static void
++check_both_orders(uint32_t a, uint32_t b)
++{
++   check_pair(a, b);
++   check_pair(b, a);
++}
++
++int
++main(void)
++{
++   /* The bounds of the range and of the 16-bit halves, and their
++    * neighbours. */
++   static const uint32_t edges[] = {
++      0u,          1u,          2u,          3u,          0xfffeu,
++      0xffffu,     0x10000u,    0x10001u,    0x7fffffffu, 0x80000000u,
++      0x80000001u, 0xfffffffeu, 0xffffffffu,
++   };
++   const unsigned edge_count = sizeof(edges) / sizeof(edges[0]);
++   for (unsigned i = 0; i < edge_count; i++)
++      for (unsigned j = 0; j < edge_count; j++)
++         check_pair(edges[i], edges[j]);
++
++   /* For every divisor, the largest factor that still fits and its
++    * neighbours: the pairs where a division and a high word could disagree
++    * if either were off by one. */
++   for (uint32_t b = 1; b <= 70000u; b++) {
++      const uint32_t largest = 0xffffffffu / b;
++      for (int32_t delta = -2; delta <= 2; delta++)
++         check_both_orders(largest + (uint32_t)delta, b);
++   }
++   for (unsigned i = 0; i < edge_count; i++) {
++      const uint32_t b = edges[i];
++      if (b == 0)
++         continue;
++      const uint32_t largest = 0xffffffffu / b;
++      for (int32_t delta = -2; delta <= 2; delta++)
++         check_both_orders(largest + (uint32_t)delta, b);
++   }
++
++   uint64_t state = 0x9e3779b97f4a7c15ull;
++   for (unsigned i = 0; i < 2000000; i++) {
++      state ^= state << 13;
++      state ^= state >> 7;
++      state ^= state << 17;
++      /* A random width for each factor, so that products near and far from
++       * the limit are both common. */
++      const uint32_t a = (uint32_t)state >> ((state >> 40) & 31);
++      const uint32_t b = (uint32_t)(state >> 32) >> ((state >> 45) & 31);
++      check_pair(a, b);
++   }
++
++   printf("poly_u32_checked_mul: %u pairs agree in both forms\n", checked);
++   return 0;
++}
 diff --git a/src/kosmickrisp/vulkan/tests/test_polygon_point_raster.cpp b/src/kosmickrisp/vulkan/tests/test_polygon_point_raster.cpp
 new file mode 100644
 index 0000000000000000000000000000000000000000..adc46cb439e08101cd776875c862e459df65a609
@@ -8500,10 +8625,10 @@ index 995720da0ea0f92afe47ca0056a352e14316754a..5f8347e5e2120f5f7ec248105868d23e
     }
  
 diff --git a/src/poly/geometry.h b/src/poly/geometry.h
-index b732add2fd235424dbb45f0d024838cb2c8b7dd5..b9f1affa4b5c13a303277e26e2db9e219f6aa460 100644
+index b732add2fd235424dbb45f0d024838cb2c8b7dd5..ecf6de938d73c1abfec841987a385d83c39d98b6 100644
 --- a/src/poly/geometry.h
 +++ b/src/poly/geometry.h
-@@ -19,6 +19,94 @@
+@@ -19,6 +19,127 @@
  #define POLY_MAX_SO_BUFFERS     4
  #define POLY_MAX_VERTEX_STREAMS 4
  
@@ -8550,10 +8675,43 @@ index b732add2fd235424dbb45f0d024838cb2c8b7dd5..b9f1affa4b5c13a303277e26e2db9e21
 +   }
 +}
 +
++/* The high 32 bits of the 64-bit product of two 32-bit values: OpenCL's
++ * mul_hi in a device kernel. */
++static inline uint32_t
++poly_mul_hi_u32(uint32_t a, uint32_t b)
++{
++#ifdef __OPENCL_VERSION__
++   return mul_hi(a, b);
++#else
++   return (uint32_t)(((uint64_t)a * b) >> 32);
++#endif
++}
++
++/* Whether a * b does not fit in 32 bits, tested two ways that agree on every
++ * pair (kosmickrisp_poly_checked_mul checks the edges).  The host divides.  A
++ * device kernel tests the high word of the product instead, because a 32-bit
++ * division of the maximum by a size is what KK_WORKAROUND_22 is about, and
++ * every kernel that checks a size with poly_u32_checked_mul would carry it. */
++static inline bool
++poly_u32_mul_wraps_div(uint32_t a, uint32_t b)
++{
++   return b != 0 && a > 0xffffffffu / b;
++}
++
++static inline bool
++poly_u32_mul_wraps_hi(uint32_t a, uint32_t b)
++{
++   return poly_mul_hi_u32(a, b) != 0u;
++}
++
 +static inline bool
 +poly_u32_checked_mul(uint32_t a, uint32_t b, uint32_t *result)
 +{
-+   if (b != 0 && a > 0xffffffffu / b)
++#ifdef __OPENCL_VERSION__
++   if (poly_u32_mul_wraps_hi(a, b))
++#else
++   if (poly_u32_mul_wraps_div(a, b))
++#endif
 +      return false;
 +
 +   *result = a * b;
@@ -8598,7 +8756,7 @@ index b732add2fd235424dbb45f0d024838cb2c8b7dd5..b9f1affa4b5c13a303277e26e2db9e21
  enum poly_gs_shape {
     /* Indexed, where indices are encoded as:
      *
-@@ -111,24 +199,101 @@ poly_gs_index_size(enum poly_gs_shape shape)
+@@ -111,24 +232,101 @@ poly_gs_index_size(enum poly_gs_shape shape)
  struct poly_heap {
     DEVICE(uchar) base;
     uint32_t bottom, size;
@@ -8711,7 +8869,7 @@ index b732add2fd235424dbb45f0d024838cb2c8b7dd5..b9f1affa4b5c13a303277e26e2db9e21
  
        abort();
     }
-@@ -192,9 +357,25 @@ struct poly_vertex_params {
+@@ -192,9 +390,25 @@ struct poly_vertex_params {
  
     /* Mask of outputs present in the output buffer */
     uint64_t outputs;
@@ -8739,7 +8897,7 @@ index b732add2fd235424dbb45f0d024838cb2c8b7dd5..b9f1affa4b5c13a303277e26e2db9e21
  
  static inline void
  poly_vertex_params_init(struct poly_vertex_params *p,
-@@ -206,6 +387,10 @@ poly_vertex_params_init(struct poly_vertex_params *p,
+@@ -206,6 +420,10 @@ poly_vertex_params_init(struct poly_vertex_params *p,
           0, 0, 1, /* x/y are set by poly_vertex_params_set_draw() */
           wg_size[0], wg_size[1], wg_size[2],
        },
@@ -8750,7 +8908,7 @@ index b732add2fd235424dbb45f0d024838cb2c8b7dd5..b9f1affa4b5c13a303277e26e2db9e21
     };
  }
  
-@@ -217,6 +402,7 @@ poly_vertex_params_set_draw(struct poly_vertex_params *p,
+@@ -217,6 +435,7 @@ poly_vertex_params_set_draw(struct poly_vertex_params *p,
     p->verts_per_instance = vertex_count;
     p->grid[0] = vertex_count;
     p->grid[1] = instance_count;
@@ -8758,7 +8916,7 @@ index b732add2fd235424dbb45f0d024838cb2c8b7dd5..b9f1affa4b5c13a303277e26e2db9e21
  }
  
  static inline uint
-@@ -314,9 +500,15 @@ struct poly_geometry_params {
+@@ -314,9 +533,15 @@ struct poly_geometry_params {
      * layout() declared input class.
      */
     uint32_t input_topology;
@@ -8776,7 +8934,7 @@ index b732add2fd235424dbb45f0d024838cb2c8b7dd5..b9f1affa4b5c13a303277e26e2db9e21
  
  static inline void
  poly_geometry_params_init(struct poly_geometry_params *p,
-@@ -599,7 +791,9 @@ poly_increment_ia(global uint32_t *ia_vertices, global uint32_t *ia_primitives,
+@@ -599,7 +824,9 @@ poly_increment_ia(global uint32_t *ia_vertices, global uint32_t *ia_primitives,
     poly_increment_counters(ia_primitives, c_prims, c_invs, prims);
  }
  
@@ -8787,7 +8945,7 @@ index b732add2fd235424dbb45f0d024838cb2c8b7dd5..b9f1affa4b5c13a303277e26e2db9e21
  poly_gs_setup_indirect(uint64_t index_buffer, constant uint *draw,
                         global struct poly_vertex_params *vp /* output */,
                         global struct poly_geometry_params *p /* output */,
-@@ -636,21 +830,28 @@ poly_gs_setup_indirect(uint64_t index_buffer, constant uint *draw,
+@@ -636,21 +863,28 @@ poly_gs_setup_indirect(uint64_t index_buffer, constant uint *draw,
     uint vertex_buffer_size =
        poly_tcs_in_size(vertex_count * instance_count, vs_outputs);
  

@@ -55,6 +55,10 @@ python3 tests/perf/run_ios_device_android.py --device DEVICE-UDID \
   --app Andarium.app --launch-app settings
 ```
 
+`--launch-app` starts each application with `am start -S`, and a launch the
+guest does not report as COLD fails the run without waiting for its marker.
+A launch that fails keeps its start output, the log it read and the log buffer
+sizes beside the summary, and the run's problem names the files.
 An Android guest on a device is provisioned after boot when `--erase` starts
 a fresh data disk, so the Setup Wizard is not part of the measurement;
 `--keep-setup-wizard` measures it. The Steam bench keeps the user-data disk of

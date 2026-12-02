@@ -34,7 +34,7 @@ void current_host_barriers_execute() {
     backing.put32(index * sizeof(std::uint32_t), code[index]);
   JitMapping mapping{generation, base, backing, 1};
 
-  uml::cpu::arm64::JitExecutor executor;
+  uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState cpu{};
   for (unsigned reg = 0; reg < cpu.registers.size(); ++reg)

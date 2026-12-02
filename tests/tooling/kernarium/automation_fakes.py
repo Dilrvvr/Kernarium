@@ -29,8 +29,9 @@ Scenario kinds:
   was not given: XCTest's timeout line, or the authentication cancelled with
   an English or a localized description, `relaunch_after` seconds after the
   runner came up, 0.3 by default), `silent` (the runner stops
-  beating and xcodebuild stays) or `busy` (a command that never ends shows in
-  the heartbeat, which keeps beating).
+  beating and xcodebuild stays), `busy` (a command that never ends shows in
+  the heartbeat, which keeps beating) or `mute` (the heartbeat keeps beating
+  and the serve loop answers nothing: a host whose main thread hangs).
 - `serve` also takes the control `forged-diagnostic` (a command's failure text
   that carries the lost-connection lines of another process: a healthy host),
   `launch-failed` (xcodebuild reports a failed launch, CoreDevice error 10002,
@@ -427,6 +428,10 @@ while True:
         time.sleep(3600)
     if now == "busy" and busy is None:
         busy = time.time()
+    if now == "mute":
+        write_state(started, served[0], command=busy)
+        time.sleep(0.1)
+        continue
     if answer(served):
         write_state(started, served[0], finished=True)
         sys.exit(0)
@@ -513,7 +518,7 @@ class FakeDevice:
 
     def control(self, nonce: str, action: str) -> None:
         """Tells the fake host that has `nonce` to `go` (leave its hold) or to
-        `die`, `lifetime`, `relaunch`, `silent` or `busy`."""
+        `die`, `lifetime`, `relaunch`, `silent`, `busy` or `mute`."""
         directory = self.root / "control"
         directory.mkdir(exist_ok=True)
         (directory / nonce).write_text(action)

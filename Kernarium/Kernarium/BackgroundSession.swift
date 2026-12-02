@@ -82,8 +82,7 @@ struct GuestRestart: Equatable {
     var title: String { "Guest restarted" }
 
     var message: String {
-        "Kernarium was closed while it was in the background, so the guest " +
-            "started again from boot."
+        "Kernarium was closed in the background, so the guest booted again."
     }
 
     var systemName: String { "arrow.clockwise" }

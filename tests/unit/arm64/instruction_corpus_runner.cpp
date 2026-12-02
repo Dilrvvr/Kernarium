@@ -4,18 +4,29 @@
  * and JIT engines in one process. tests/unit/arm64/corpus/README.md owns the
  * pack format and the named validator relations; tools/arm64-tests/
  * build-unit-corpus.py defines the state fields, option bits and fills.
+ *
+ * The jit-v2 lane exists only in the diagnostics build of this runner
+ * (UML_JIT_RUNTIME_DIAGNOSTICS): its v2 engine is an executor the lane owns
+ * and whose own counters prove that the backend ran what the lane claims.
  */
 #include "a64_register_operands.hpp"
 #include "architecture_difference.hpp"
 #include "arm64_exclusive_retry.hpp"
 #include "cpu/arm64/cpu_state.hpp"
+#include "cpu/arm64/detail/floating_exception.hpp"
 #include "cpu/arm64/detail/sme_decode.hpp"
 #include "cpu/arm64/engine_execution.hpp"
 #include "cpu/arm64/floating_controls.hpp"
 #include "cpu/arm64/gadgets/executor.hpp"
 #include "cpu/arm64/gadgets/sme_support.hpp"
 #include "cpu/arm64/jit/jit_sme_support.hpp"
+#include "cpu/arm64/jit/jit_cache_geometry.hpp"
+#include "cpu/arm64/jit/jit_executor.hpp"
 #include "cpu/arm64/jit/jit_test_api.hpp"
+#include "cpu/arm64/jit/jit_exclusive_run.hpp"
+#include "cpu/arm64/jit/v2/v2_compiler.hpp"
+#include "cpu/arm64/jit/v2/v2_exclusive.hpp"
+#include "cpu/arm64/jit/v2/v2_memory.hpp"
 #include "cpu/arm64/sme_profile.hpp"
 #include "cpu/engine.hpp"
 #include "cpu/engine_factory.hpp"
@@ -26,6 +37,9 @@
 #include "uml_darwin_guest.h"
 #include "uml_darwin_static_mmu.h"
 #include "static_mmu_test_support.hpp"
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+#include "runtime_test_route.hpp"
+#endif
 
 #include <zlib.h>
 
@@ -75,6 +89,8 @@ using ::uml::memory::StaticGuestMemory;
 constexpr std::uint64_t code_base = 0x4f00'0000;
 constexpr std::size_t page_size = DARWIN_UML_GUEST_PAGE_SIZE;
 constexpr std::size_t execution_limit = 64;
+/* The most entries a case may take: its own and the renewals of its run. */
+constexpr unsigned renewal_entries = 8;
 constexpr unsigned long generation = 0x10000;
 constexpr std::array<char, 8> pack_magic{'U', 'M', 'L', 'A',
                                          '6', '4', 'C', '\0'};
@@ -1065,8 +1081,10 @@ private:
 /* ------------------------------------------------------------------------ */
 /* Engines                                                                    */
 
-/* The production engines. */
-enum class Lane : std::uint8_t { gadgets, jit };
+/* The production engines: the gadget engine, the JIT with its legacy
+ * backend, and (the diagnostics build only) the JIT with the v2 backend
+ * (DARWIN_UML_A64_JIT_BACKEND), as an executor of the lane's own. */
+enum class Lane : std::uint8_t { gadgets, jit, jit_v2 };
 
 [[nodiscard]] std::string_view lane_name(Lane lane) noexcept {
   switch (lane) {
@@ -1074,6 +1092,8 @@ enum class Lane : std::uint8_t { gadgets, jit };
     return "gadgets";
   case Lane::jit:
     return "jit";
+  case Lane::jit_v2:
+    return "jit-v2";
   }
   return "?";
 }
@@ -1084,6 +1104,7 @@ enum class Lane : std::uint8_t { gadgets, jit };
   case Lane::gadgets:
     return arm64::gadgets::sme_support;
   case Lane::jit:
+  case Lane::jit_v2:
     return arm64::jit::sme_support;
   }
   return arm64::SmeSupport::none;
@@ -1093,6 +1114,164 @@ enum class Lane : std::uint8_t { gadgets, jit };
 constexpr std::array<ArmFeature, 4> sme_features{
     ArmFeature::sme, ArmFeature::sme2, ArmFeature::sme_f64f64,
     ArmFeature::sme_i16i64};
+
+/* What the v2 lane's executor counted (its cache_validation_diagnostics),
+ * zero in a build without them. */
+struct V2Counts final {
+  /* Units compiled, their guest instructions and code words. */
+  std::uint64_t units_compiled{};
+  std::uint64_t guest_instructions{};
+  std::uint64_t words{};
+  /* Units entered, a cache hit included. */
+  std::uint64_t units_entered{};
+  /* The dispatches the executor handed to the legacy backend, by reason. */
+  std::uint64_t handed_zero_length{};
+  /* Of the zero-length handoffs, those at an SVC. */
+  std::uint64_t handed_zero_length_svc{};
+  std::uint64_t handed_refused{};
+  std::uint64_t handed_sme{};
+  std::uint64_t handed_step{};
+  std::uint64_t handed_trap{};
+  /* A hit on a legacy translation that an earlier handoff left cached. */
+  std::uint64_t handed_cached{};
+  /* A unit with stores that ran as the legacy backend's tracked variant
+   * while a reservation was held, and the single instruction it fell back to
+   * when it could not be had. */
+  std::uint64_t handed_tracked{};
+  std::uint64_t handed_tracked_single{};
+  /* What the units' memory accesses did, as the runtime counted it: units
+   * entered that hold a load or store, the TLB misses that took the refill
+   * and the accesses that took the terminal exit to the legacy helper. */
+  std::uint64_t memory_units{};
+  std::uint64_t refills{};
+  std::uint64_t terminals{};
+  /* The units compiled that are a fused exclusive run, and the entries into
+   * them, a cache hit included: a run the executor gave to the legacy
+   * backend (a tracked variant, a single instruction) is not an entry. */
+  std::uint64_t exclusive_runs{};
+  std::uint64_t exclusive_run_entries{};
+  /* The links between units, as the dispatcher made them: the sites it
+   * patched, the entries that came from an unlinked site (the dispatches a
+   * link then took away from the next traversal) and from an indirect
+   * branch's miss, the entries it trained, the links it refused and the
+   * units a change retired. */
+  std::uint64_t links_made{};
+  std::uint64_t link_site_exits{};
+  std::uint64_t link_refusals{};
+  std::uint64_t indirect_misses{};
+  std::uint64_t indirect_trains{};
+  std::uint64_t units_retired{};
+  /* The units compiled that hold a conditional branch that does not end them
+   * (superblocks), the entries into them, and the guest instructions retired
+   * by the entries of every unit and by those. */
+  std::uint64_t superblock_units{};
+  std::uint64_t superblock_entries{};
+  std::uint64_t retired{};
+  std::uint64_t superblock_retired{};
+
+  /* Whether the handoffs these counts hold are the executor's design for a
+   * case entered in the state `entry`: an SME mode, which the executor
+   * counts on every dispatch, a cached one too, or an enabled
+   * floating-point trap outside streaming mode (a single step is no state
+   * of a case), after which the program may go on, to its SVC, which v2 does
+   * not lower, once the entry word has cleared the trap: the one zero-length
+   * handoff that is design is at an SVC. Anything else, a refused unit, a
+   * zero-length handoff at another word and a hit on the legacy translation
+   * that left behind, is v2 declining a word it should lower; a handoff the
+   * entry state does not explain is not design. */
+  [[nodiscard]] bool by_design(const arm64::CpuState &entry) const noexcept {
+    const bool sme = (entry.svcr & arm64::svcr_mask) != 0U;
+    const bool trap =
+        arm64::detail::enabled_exception_flags(entry.effective_fpcr()) != 0U &&
+        (entry.svcr & arm64::svcr_sm) == 0U;
+    return handed_refused == 0U && handed_step == 0U && handed_cached == 0U &&
+           handed_zero_length == handed_zero_length_svc &&
+           handed_sme + handed_trap != 0U &&
+           (handed_sme == 0U || sme) && (handed_trap == 0U || trap);
+  }
+  [[nodiscard]] V2Counts since(const V2Counts &before) const noexcept {
+    return {units_compiled - before.units_compiled,
+            guest_instructions - before.guest_instructions,
+            words - before.words,
+            units_entered - before.units_entered,
+            handed_zero_length - before.handed_zero_length,
+            handed_zero_length_svc - before.handed_zero_length_svc,
+            handed_refused - before.handed_refused,
+            handed_sme - before.handed_sme,
+            handed_step - before.handed_step,
+            handed_trap - before.handed_trap,
+            handed_cached - before.handed_cached,
+            handed_tracked - before.handed_tracked,
+            handed_tracked_single - before.handed_tracked_single,
+            memory_units - before.memory_units,
+            refills - before.refills,
+            terminals - before.terminals,
+            exclusive_runs - before.exclusive_runs,
+            exclusive_run_entries - before.exclusive_run_entries,
+            links_made - before.links_made,
+            link_site_exits - before.link_site_exits,
+            link_refusals - before.link_refusals,
+            indirect_misses - before.indirect_misses,
+            indirect_trains - before.indirect_trains,
+            units_retired - before.units_retired,
+            superblock_units - before.superblock_units,
+            superblock_entries - before.superblock_entries,
+            retired - before.retired,
+            superblock_retired - before.superblock_retired};
+  }
+  V2Counts &operator+=(const V2Counts &other) noexcept {
+    units_compiled += other.units_compiled;
+    guest_instructions += other.guest_instructions;
+    words += other.words;
+    units_entered += other.units_entered;
+    handed_zero_length += other.handed_zero_length;
+    handed_zero_length_svc += other.handed_zero_length_svc;
+    handed_refused += other.handed_refused;
+    handed_sme += other.handed_sme;
+    handed_step += other.handed_step;
+    handed_trap += other.handed_trap;
+    handed_cached += other.handed_cached;
+    handed_tracked += other.handed_tracked;
+    handed_tracked_single += other.handed_tracked_single;
+    memory_units += other.memory_units;
+    refills += other.refills;
+    terminals += other.terminals;
+    exclusive_runs += other.exclusive_runs;
+    exclusive_run_entries += other.exclusive_run_entries;
+    links_made += other.links_made;
+    link_site_exits += other.link_site_exits;
+    link_refusals += other.link_refusals;
+    indirect_misses += other.indirect_misses;
+    indirect_trains += other.indirect_trains;
+    units_retired += other.units_retired;
+    superblock_units += other.superblock_units;
+    superblock_entries += other.superblock_entries;
+    retired += other.retired;
+    superblock_retired += other.superblock_retired;
+    return *this;
+  }
+};
+
+/* The rules `by_design` applies, on the counts of the reviewer's two cases:
+ * a program that starts with a floating-point trap enabled and clears it
+ * with its entry word, then ends on an SVC that v2 does not lower (one
+ * zero-length handoff, at the SVC), and one whose word after the clearing
+ * write, a register move v2 lowers, was declined (one zero-length handoff,
+ * at the move). Only the first is design. */
+[[nodiscard]] bool by_design_excuses_only_an_svc() {
+  arm64::CpuState trapped_entry{};
+  trapped_entry.fpcr = 0x0000'0100U;
+  V2Counts trapped{};
+  trapped.handed_trap = 1;
+  V2Counts at_svc = trapped;
+  at_svc.handed_zero_length = 1;
+  at_svc.handed_zero_length_svc = 1;
+  V2Counts at_move = trapped;
+  at_move.handed_zero_length = 1;
+  return trapped.by_design(trapped_entry) && at_svc.by_design(trapped_entry) &&
+         !at_move.by_design(trapped_entry) &&
+         !trapped.by_design(arm64::CpuState{});
+}
 
 struct Outcome final {
   Event event{Event::fatal};
@@ -1105,8 +1284,13 @@ struct Outcome final {
 /* The production engines for one harness option set. */
 class Engines final {
 public:
-  Engines(std::uint16_t options, ::uml::platform::HostCapabilities host)
-      : host_{std::move(host)} {
+  /* `with_v2` makes the v2 backend's executor too, a second live one (the
+   * diagnostics build only); `force_legacy` makes it with the legacy backend
+   * instead, the control that the lane must fail. */
+  Engines(std::uint16_t options, ::uml::platform::HostCapabilities host,
+          bool with_v2 = false, bool force_legacy = false)
+      : host_{std::move(host)}, with_v2_{with_v2} {
+    (void)force_legacy;
     if ((options & without_afp_option) != 0U)
       host_.supported.reset(static_cast<std::size_t>(ArmFeature::afp));
     if ((options & without_sme_option) != 0U) {
@@ -1117,14 +1301,78 @@ public:
     /* No virtual CPU has SVE, whatever the host reports. */
     host_ = ::uml::platform::without_sve(std::move(host_));
     gadgets_ = Gadgets{options, host_};
-    if (::uml::cpu::cpu_engine_available(EngineKind::jit))
+    if (::uml::cpu::cpu_engine_available(EngineKind::jit)) {
       jit_ = ::uml::cpu::make_cpu_engine(
           EngineKind::jit, ::uml::cpu::EngineConfiguration{
                                .host_capabilities = host_,
+                               .jit_backend = ::uml::cpu::JitBackend::legacy,
                            });
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      if (with_v2) {
+        jit_v2_ = std::make_unique<arm64::JitExecutor>(
+            ::uml::cpu::EngineConfiguration{
+                .host_capabilities = host_,
+                .jit_backend = force_legacy ? ::uml::cpu::JitBackend::legacy
+                                            : ::uml::cpu::JitBackend::v2,
+            },
+            arm64::JitExecutorDiagnosticsOptions{});
+        /* The lane runs the plain block loop: the AOT step has its own rows
+         * (arm64_jit_v2_executor_tests.cpp, arm64_jit_v2_runtime_tests.cpp). */
+        if (jit_v2_->aot_selected())
+          throw std::runtime_error{
+              "the jit-v2 lane runs without the ahead-of-time step"};
+      }
+#endif
+    }
   }
 
-  [[nodiscard]] bool jit_available() const noexcept { return jit_ != nullptr; }
+  [[nodiscard]] bool jit_available() const noexcept {
+    if (jit_ == nullptr)
+      return false;
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    if (with_v2_)
+      return jit_v2_ != nullptr && arm64::native_jit_available();
+#endif
+    return true;
+  }
+
+  /* The v2 executor's own counts so far. */
+  [[nodiscard]] V2Counts v2_counts() const noexcept {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    if (jit_v2_ != nullptr) {
+      const auto seen = jit_v2_->cache_validation_diagnostics();
+      return {seen.v2_units,
+              seen.v2_guest_instructions,
+              seen.v2_words,
+              seen.v2_dispatches,
+              seen.v2_handoffs_zero_length,
+              seen.v2_handoffs_zero_length_svc,
+              seen.v2_handoffs_refused,
+              seen.v2_handoffs_sme,
+              seen.v2_handoffs_step,
+              seen.v2_handoffs_trap,
+              seen.v2_handoffs_cached,
+              seen.v2_handoffs_tracked,
+              seen.v2_handoffs_tracked_single,
+              seen.v2_memory_units,
+              seen.v2_refills,
+              seen.v2_terminals,
+              seen.v2_exclusive_runs,
+              seen.v2_exclusive_run_entries,
+              seen.v2_links_made,
+              seen.v2_link_site_exits,
+              seen.v2_link_refusals,
+              seen.v2_indirect_misses,
+              seen.v2_indirect_trains,
+              seen.v2_units_retired,
+              seen.v2_superblock_units,
+              seen.v2_superblock_entries,
+              seen.v2_retired,
+              seen.v2_superblock_retired};
+    }
+#endif
+    return {};
+  }
 
   /* The host the engines translate for. */
   [[nodiscard]] const ::uml::platform::HostCapabilities &host() const noexcept {
@@ -1143,7 +1391,19 @@ public:
     outcome.cpu.defer_fp_load(saved.data(), initial.fpcr, initial.fpsr,
                               ~std::uint32_t{0});
     outcome.cpu.vectors = {};
-    const auto result = run_engine(lane, outcome.cpu, memory, execution_limit);
+    auto result = run_engine(lane, outcome.cpu, memory, execution_limit);
+    /* An engine may end a run before its budget so that the next starts with
+     * a fresh one (the JIT does after the store-exclusive that learned a
+     * site, jit_reservation_life.hpp), and the runtime enters again at once.
+     * The guest sees nothing of it, so the case goes on, a bounded number of
+     * times. */
+    for (unsigned entry = 1; entry < renewal_entries &&
+         result.reason == ::uml::cpu::ExitReason::instruction_budget &&
+         result.retired_instructions < execution_limit; ++entry) {
+      const auto retired = result.retired_instructions;
+      result = run_engine(lane, outcome.cpu, memory, execution_limit);
+      result.retired_instructions += retired;
+    }
     if (outcome.cpu.fp_dirty)
       saved = outcome.cpu.vectors;
     outcome.cpu.fpcr = outcome.cpu.effective_fpcr();
@@ -1174,6 +1434,16 @@ private:
     };
     if (lane == Lane::jit)
       return jit_->run(request);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    if (lane == Lane::jit_v2) {
+      /* As the engine's own run(): the executor of the lane's own. */
+      try {
+        return arm64::detail::run_translated(*jit_v2_, request);
+      } catch (...) {
+        return {.reason = ::uml::cpu::ExitReason::fatal};
+      }
+    }
+#endif
     return gadgets_->run(request);
   }
 
@@ -1220,6 +1490,10 @@ private:
   ::uml::platform::HostCapabilities host_;
   std::optional<Gadgets> gadgets_;
   std::unique_ptr<::uml::cpu::CpuEngine> jit_;
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  std::unique_ptr<arm64::JitExecutor> jit_v2_;
+#endif
+  [[maybe_unused]] bool with_v2_{};
 };
 
 /* ------------------------------------------------------------------------ */
@@ -1495,6 +1769,15 @@ struct Options final {
   std::vector<std::uint32_t> ordinals;
   bool run_gadgets{true};
   bool run_jit{true};
+  /* The v2 backend's lane (--engine jit-v2): it runs every case against the
+   * gadget and legacy lanes it is compared with, on the default
+   * configuration: the words v2 lowers, and the legacy backend's blocks for
+   * every other. */
+  bool run_jit_v2{};
+  /* The control (--force-legacy-v2): the lane's executor is made with the
+   * legacy backend, and the run passes only if the lane then fails for the
+   * reason it must, that no unit was entered where the entry word lowers. */
+  bool force_legacy_v2{};
   std::size_t max_failures{25};
   bool list{};
   bool emitted_registers{};
@@ -1508,11 +1791,246 @@ struct Options final {
   std::size_t passes{1};
 };
 
+/* Of the program words in the load/store class, by the v2 lowering
+ * predicate: the ones v2 lowers (by form) and the ones it does not
+ * (prefetches, the exclusive forms outside a run, the pair atomics). The
+ * forms count by what they are, so a word of the SIMD&FP registers, a
+ * structure, an ordered or atomic access or DC ZVA is in its own tally as
+ * well as in the load, store and pair ones. */
+struct V2MemoryWords final {
+  std::size_t lowered{};
+  std::size_t loads{};
+  std::size_t stores{};
+  std::size_t pairs{};
+  std::size_t literals{};
+  std::size_t register_offsets{};
+  std::size_t indexed{};
+  std::size_t vectors{};
+  std::size_t structures{};
+  std::size_t ordered{};
+  std::size_t atomics{};
+  std::size_t zero_blocks{};
+  std::size_t handed{};
+
+  V2MemoryWords &operator+=(const V2MemoryWords &other) noexcept {
+    lowered += other.lowered;
+    loads += other.loads;
+    stores += other.stores;
+    pairs += other.pairs;
+    literals += other.literals;
+    register_offsets += other.register_offsets;
+    indexed += other.indexed;
+    vectors += other.vectors;
+    structures += other.structures;
+    ordered += other.ordered;
+    atomics += other.atomics;
+    zero_blocks += other.zero_blocks;
+    handed += other.handed;
+    return *this;
+  }
+};
+
+/* The program words of the classes that are no memory access, by the same
+ * predicate: the SIMD&FP data-processing words, the system words (barriers,
+ * the system registers v2 reads and writes, DC and IC) and the words that
+ * begin an exclusive run v2 fuses. */
+struct V2OtherWords final {
+  std::size_t simd_fp_lowered{};
+  std::size_t simd_fp_handed{};
+  std::size_t system_lowered{};
+  std::size_t system_handed{};
+  std::size_t exclusive_runs{};
+
+  V2OtherWords &operator+=(const V2OtherWords &other) noexcept {
+    simd_fp_lowered += other.simd_fp_lowered;
+    simd_fp_handed += other.simd_fp_handed;
+    system_lowered += other.system_lowered;
+    system_handed += other.system_handed;
+    exclusive_runs += other.exclusive_runs;
+    return *this;
+  }
+};
+
+/* The plain accesses the jit-v2 lane pins: one case for each form v2 lowers,
+ * whose one access has a mapped page and fits it. The lane fails unless the
+ * runtime counted a unit with a memory access entered for each, and no
+ * terminal exit and no tracked handoff of either kind: the access was v2's
+ * own, and the legacy backend's helper did not run it. A pinned exclusive
+ * run is told by the runtime's count of the entries into a fused run
+ * instead. `record` is the name of
+ * the pack's record up to the producer's file, `name` the case's own, and
+ * `entry`, when it is not zero, the word the case enters at: a case family
+ * that holds several forms is pinned by one of them. */
+struct PinnedAccess final {
+  enum class Kind : std::uint8_t {
+    plain,
+    vector,
+    structure,
+    ordered,
+    atomic,
+    compare_swap,
+    zero_block,
+    exclusive_run,
+  };
+  std::string_view record;
+  std::string_view name;
+  ::uml::cpu::arm64::jit::v2::MemoryForm::Mode mode;
+  bool pair;
+  bool load;
+  Kind kind{Kind::plain};
+  std::uint32_t entry{};
+};
+
+inline constexpr std::size_t pinned_total = 45;
+
+[[nodiscard]] const std::array<PinnedAccess, pinned_total> &pinned_accesses() {
+  using Mode = ::uml::cpu::arm64::jit::v2::MemoryForm::Mode;
+  using Kind = PinnedAccess::Kind;
+  static constexpr std::string_view immediate =
+      "arm64-base-immediate-memory-behavior/";
+  static constexpr std::string_view reg = "arm64-base-load-store-register/";
+  static constexpr std::string_view pair = "arm64-base-load-store-pair/";
+  static constexpr std::string_view literal = "arm64-literal-load-behavior/";
+  static constexpr std::string_view simd_immediate =
+      "arm64-simd-ordinary-memory-immediate/";
+  static constexpr std::string_view simd_register =
+      "arm64-simd-ordinary-memory-register/";
+  static constexpr std::string_view simd_pair = "arm64-simd-load-store-pair/";
+  static constexpr std::string_view structure_multiple =
+      "arm64-simd-structure-multiple-behavior/";
+  static constexpr std::string_view structure_lane =
+      "arm64-simd-structure-lane-behavior/";
+  static constexpr std::string_view ordered = "arm64-base-ordered-behavior/";
+  static constexpr std::string_view swap = "arm64-base-atomic-swap/";
+  static constexpr std::string_view bit = "arm64-base-atomic-bit/";
+  static constexpr std::string_view compare_swap = "arm64-base-compare-swap/";
+  static constexpr std::string_view cache_zero = "arm64-base-cache-zero/";
+  static constexpr std::string_view exclusive = "arm64-base-exclusive/";
+  static constexpr std::string_view exclusive_pair =
+      "arm64-base-exclusive-pair/";
+  static constexpr std::array<PinnedAccess, pinned_total> table{{
+      {immediate, "str-x unscaled SP/XZR", Mode::offset, false, false},
+      {immediate, "ldr-x unscaled SP/XZR", Mode::offset, false, true},
+      {immediate, "str-x pre-index SP/XZR", Mode::pre_index, false, false},
+      {immediate, "ldr-w pre-index Rt=0", Mode::pre_index, false, true},
+      {immediate, "str-w post-index Rt=0", Mode::post_index, false, false},
+      {immediate, "ldr-w post-index Rt=0", Mode::post_index, false, true},
+      {reg, "str-w option=2 scaled=0 rm=0", Mode::register_offset, false,
+       false},
+      {reg, "ldr-w option=2 scaled=0 rm=0", Mode::register_offset, false,
+       true},
+      {literal, "ldr-x reads code page", Mode::literal, false, true},
+      {pair, "store-32 mode=0 imm7=0", Mode::offset, true, false},
+      {pair, "load-32 mode=0 imm7=0", Mode::offset, true, true},
+      {pair, "store-32 mode=3 imm7=0", Mode::pre_index, true, false},
+      {pair, "load-32 mode=3 imm7=0", Mode::pre_index, true, true},
+      {pair, "store-32 mode=1 imm7=0", Mode::post_index, true, false},
+      {pair, "load-32 mode=1 imm7=0", Mode::post_index, true, true},
+      /* The SIMD&FP registers. */
+      {simd_immediate, "store-d signed mode=0 imm9=0", Mode::offset, false,
+       false, Kind::vector},
+      {simd_immediate, "load-d signed mode=0 imm9=0", Mode::offset, false, true,
+       Kind::vector},
+      {simd_immediate, "store-d signed mode=3 imm9=0", Mode::pre_index, false,
+       false, Kind::vector},
+      {simd_immediate, "load-d signed mode=3 imm9=0", Mode::pre_index, false,
+       true, Kind::vector},
+      {simd_immediate, "store-d signed mode=1 imm9=0", Mode::post_index, false,
+       false, Kind::vector},
+      {simd_immediate, "load-d signed mode=1 imm9=0", Mode::post_index, false,
+       true, Kind::vector},
+      {simd_register, "store-d option=2 scaled=0 raw=0", Mode::register_offset,
+       false, false, Kind::vector},
+      {simd_register, "load-d option=2 scaled=0 raw=0", Mode::register_offset,
+       false, true, Kind::vector},
+      {literal, "ldr-d reads code page", Mode::literal, false, true,
+       Kind::vector},
+      {simd_pair, "vector-store-64 mode=0 imm7=0", Mode::offset, true, false,
+       Kind::vector},
+      {simd_pair, "vector-load-64 mode=0 imm7=0", Mode::offset, true, true,
+       Kind::vector},
+      {simd_pair, "vector-store-64 mode=3 imm7=0", Mode::pre_index, true, false,
+       Kind::vector},
+      {simd_pair, "vector-load-64 mode=3 imm7=0", Mode::pre_index, true, true,
+       Kind::vector},
+      {simd_pair, "vector-store-64 mode=1 imm7=0", Mode::post_index, true,
+       false, Kind::vector},
+      {simd_pair, "vector-load-64 mode=1 imm7=0", Mode::post_index, true, true,
+       Kind::vector},
+      /* The structure loads and stores, to every lane and to one. */
+      {structure_multiple, "LD1/ST1 one-register layout q=0 size=3 load=0 mode=0",
+       Mode::offset, false, false, Kind::structure},
+      {structure_multiple, "LD1/ST1 one-register layout q=0 size=3 load=1 mode=0",
+       Mode::offset, false, true, Kind::structure},
+      {structure_lane,
+       "lane q=0 load=0 count=1 width=1 lane=7 opcode=0 r=0 s=1 size=3 mode=0",
+       Mode::offset, false, false, Kind::structure},
+      {structure_lane,
+       "lane q=0 load=1 count=1 width=1 lane=7 opcode=0 r=0 s=1 size=3 mode=0",
+       Mode::offset, false, true, Kind::structure},
+      /* The ordered loads and stores. */
+      {ordered, "ldar-x behavior offset=0 rn=0 rt=7", Mode::offset, false, true,
+       Kind::ordered},
+      {ordered, "stlr-x behavior offset=0 rn=0 rt=7", Mode::offset, false, false,
+       Kind::ordered},
+      {ordered, "ldapr-x behavior offset=0 rn=0 rt=7", Mode::offset, false,
+       true, Kind::ordered},
+      {ordered, "ldapur-x behavior offset=0 rn=0 rt=7", Mode::offset, false,
+       true, Kind::ordered},
+      {ordered, "stlur-x behavior offset=0 rn=0 rt=7", Mode::offset, false,
+       false, Kind::ordered},
+      /* The atomic read-modify-writes and the compare-and-swap, and DC ZVA. */
+      {swap, "32-bit acquire swap same source and destination with return",
+       Mode::offset, false, true, Kind::atomic},
+      {bit, "BASE-0392 STADD STADDL", Mode::offset, false, false, Kind::atomic},
+      {compare_swap, "scalar compare-and-swap behavior", Mode::offset, false,
+       true, Kind::compare_swap, 0x08a3'7c44U},
+      {cache_zero, "cache-zero page boundary block", Mode::offset, false, false,
+       Kind::zero_block},
+      /* The fused exclusive runs, scalar and pair. */
+      {exclusive, "scalar exclusive successful sequence", Mode::offset, false,
+       true, Kind::exclusive_run},
+      {exclusive_pair, "pair exclusive successful sequence", Mode::offset, true,
+       true, Kind::exclusive_run},
+  }};
+  static_assert(!table.back().name.empty(), "a pinned case is missing");
+  return table;
+}
+
 struct Counts final {
   std::size_t records{};
   std::size_t cases{};
   std::size_t gadgets{};
   std::size_t jit{};
+  /* The v2 lane. By the lowering predicate over the pack's words (v2::lowers,
+   * not observed): the cases it ran; of them, those whose first word v2
+   * lowers and those whose first word the legacy backend runs; the program
+   * words it lowers and does not; and the cases that hold no word v2 lowers,
+   * which its executor hands to the legacy backend from the first word. */
+  std::size_t jit_v2{};
+  std::size_t v2_entry_lowered{};
+  std::size_t v2_entry_handed{};
+  std::size_t v2_words_lowered{};
+  std::size_t v2_words_handed{};
+  V2MemoryWords v2_memory;
+  V2OtherWords v2_other;
+  std::size_t v2_cases_without_lowered_words{};
+  /* As the executor counted it, over the cases it ran. Of the cases whose
+   * first word v2 lowers: those where it entered a unit, those where it
+   * handed the entry to the legacy backend by design (an SME mode, a single
+   * step, a floating-point trap), and those where it entered none and gave
+   * no such reason, which fail the lane. */
+  V2Counts v2_observed;
+  std::size_t v2_entry_entered{};
+  std::size_t v2_entry_by_design{};
+  std::size_t v2_not_run{};
+  std::size_t v2_lane_comparisons{};
+  std::size_t v2_mismatches{};
+  /* The pinned accesses (pinned_accesses()) that ran, and those among them
+   * the runtime counted as v2's own. */
+  std::array<bool, pinned_total> v2_pinned_run{};
+  std::array<bool, pinned_total> v2_pinned_served{};
+  std::size_t v2_pinned_failed{};
   std::size_t jit_skipped_host_feature{};
   std::size_t gadgets_skipped_host_feature{};
   std::size_t jit_unavailable{};
@@ -1615,7 +2133,9 @@ public:
     for (const auto *record : records) {
       if (!engine_options.has_value() || *engine_options != record->options) {
         engines.reset();
-        engines = std::make_unique<Engines>(record->options, host_);
+        engines = std::make_unique<Engines>(record->options, host_,
+                                            options_.run_jit_v2,
+                                            options_.force_legacy_v2);
         engine_options = record->options;
       }
       if (!run_record(*record, *engines))
@@ -1702,7 +2222,73 @@ private:
      * implement it. */
     const auto &native = corpus_.native_sets[test_case.native];
 
-    for (const auto lane : {Lane::gadgets, Lane::jit}) {
+    /* The v2 backend lowers a part of the A64 words (v2/v2_compiler.hpp):
+     * its lane runs, with the lanes it is compared with, every case, and
+     * counts the words by who runs them. */
+    std::size_t lowered_words = 0;
+    V2MemoryWords memory_words;
+    V2OtherWords other_words;
+    {
+      std::vector<std::uint32_t> words;
+      for (const auto &word : program.words)
+        words.push_back(word.word);
+      for (std::size_t first = 0; first < words.size(); ++first) {
+        const auto kind = ::uml::cpu::arm64::exclusive_run_word_kind(words[first]);
+        if ((kind == ::uml::cpu::arm64::ExclusiveRunWord::load_exclusive ||
+             kind == ::uml::cpu::arm64::ExclusiveRunWord::load_pair) &&
+            ::uml::cpu::arm64::jit::v2::decode_exclusive_run(
+                std::span<const std::uint32_t>{words}.subspan(first)))
+          ++other_words.exclusive_runs;
+      }
+    }
+    for (const auto &word : program.words) {
+      const bool lowered = ::uml::cpu::arm64::jit::v2::lowers(word.word);
+      lowered_words += lowered;
+      /* The SIMD&FP data-processing class: op0 bits 27:25 are 111. */
+      if ((word.word & 0x0e00'0000U) == 0x0e00'0000U)
+        ++(lowered ? other_words.simd_fp_lowered : other_words.simd_fp_handed);
+      /* The system class, DC ZVA's store of a block among it. */
+      if ((word.word & 0xffc0'0000U) == 0xd500'0000U) {
+        const auto block = ::uml::cpu::arm64::jit::v2::decode_memory(word.word);
+        if (block && block->zero_block)
+          ++memory_words.zero_blocks;
+        else
+          ++(lowered ? other_words.system_lowered : other_words.system_handed);
+      }
+      /* The load/store class: op0 bits 28:25 are x1x0. */
+      if ((word.word & 0x0a00'0000U) != 0x0800'0000U)
+        continue;
+      using Mode = ::uml::cpu::arm64::jit::v2::MemoryForm::Mode;
+      using Ordering = ::uml::cpu::arm64::jit::v2::MemoryForm::Ordering;
+      const auto form = ::uml::cpu::arm64::jit::v2::decode_memory(word.word);
+      if (!form) {
+        ++memory_words.handed;
+        continue;
+      }
+      ++memory_words.lowered;
+      ++(form->load ? memory_words.loads
+                    : memory_words.stores);
+      memory_words.pairs += form->pair;
+      memory_words.literals += form->mode == Mode::literal;
+      memory_words.register_offsets +=
+          form->mode == Mode::register_offset;
+      memory_words.indexed += form->mode == Mode::pre_index ||
+                                        form->mode == Mode::post_index;
+      memory_words.vectors += form->vector;
+      memory_words.structures += form->structure;
+      memory_words.ordered += form->ordering == Ordering::load ||
+                              form->ordering == Ordering::store;
+      memory_words.atomics += form->ordering == Ordering::atomic ||
+                              form->ordering == Ordering::compare_swap;
+      memory_words.zero_blocks += form->zero_block;
+    }
+    if (options_.run_jit_v2 && lowered_words == 0U)
+      ++counts_.v2_cases_without_lowered_words;
+    /* What each lane that passed its own check produced, for the lane
+     * comparison below. */
+    std::array<std::optional<Outcome>, 3> produced;
+
+    for (const auto lane : {Lane::gadgets, Lane::jit, Lane::jit_v2}) {
       const auto lacking =
           virtual_cpu_lacks(record, native, engines.host(), lane);
       if (lane == Lane::gadgets) {
@@ -1732,8 +2318,8 @@ private:
           continue;
         }
       }
-      if (lane == Lane::jit) {
-        if (!options_.run_jit)
+      if (lane == Lane::jit || lane == Lane::jit_v2) {
+        if (!(lane == Lane::jit ? options_.run_jit : options_.run_jit_v2))
           continue;
         if (!engines.jit_available()) {
           ++counts_.jit_unavailable;
@@ -1777,10 +2363,23 @@ private:
       if (fault_ != nullptr &&
           (!lost.has_value() || !fault_fits(fault_->fault, *lost, regions)))
         continue;
-      ++(lane == Lane::gadgets ? counts_.gadgets : counts_.jit);
+      if (lane == Lane::jit_v2) {
+        ++counts_.jit_v2;
+        ++(::uml::cpu::arm64::jit::v2::lowers(program.entry_word)
+               ? counts_.v2_entry_lowered
+               : counts_.v2_entry_handed);
+        counts_.v2_words_lowered += lowered_words;
+        counts_.v2_words_handed += program.words.size() - lowered_words;
+        counts_.v2_memory += memory_words;
+        counts_.v2_other += other_words;
+      } else {
+        ++(lane == Lane::gadgets ? counts_.gadgets : counts_.jit);
+      }
       std::optional<std::string> failure;
+      std::optional<Outcome> last;
       bool lost_attempt = false;
       unsigned attempts = 0;
+      const auto v2_before = engines.v2_counts();
       do {
         ++attempts;
         for (const auto &region : regions)
@@ -1812,7 +2411,65 @@ private:
                               outcome, regions, sme, &*lost);
         if (lost_attempt)
           ++counts_.exclusive_lost;
+        last = std::move(outcome);
       } while (lost_attempt && attempts < exclusive_attempts);
+      if (!failure.has_value() && last.has_value()) {
+        /* The v2 lane's outcome must be the others': a case that loses a
+         * store-exclusive may not (it runs on the legacy backend either
+         * way), SME state is compared with the pack's alone, and a case with
+         * a validator names results (a host counter) that differ by run. */
+        if (lane == Lane::jit_v2 && !lost.has_value() && record.svl == 0U &&
+            test_case.validator == no_validator) {
+          for (const auto reference : {Lane::gadgets, Lane::jit}) {
+            const auto &other = produced[static_cast<std::size_t>(reference)];
+            if (!other.has_value())
+              continue;
+            ++counts_.v2_lane_comparisons;
+            failure = lane_difference(test_case, reference, *other, *last);
+            if (failure.has_value())
+              break;
+          }
+        }
+        if (!failure.has_value())
+          produced[static_cast<std::size_t>(lane)] = std::move(last);
+      }
+      /* The lane proves that v2 ran what it claims: the executor's own
+       * counts over the case's runs. A case whose entry word v2 lowers must
+       * have entered a unit, or been handed off for the state it entered
+       * with; otherwise the lane's outcome came from the legacy backend. */
+      bool v2_not_run = false;
+      bool v2_pinned_failed = false;
+      if (lane == Lane::jit_v2) {
+        const auto seen = engines.v2_counts().since(v2_before);
+        counts_.v2_observed += seen;
+        if (::uml::cpu::arm64::jit::v2::lowers(program.entry_word)) {
+          if (seen.units_entered != 0U) {
+            ++counts_.v2_entry_entered;
+          } else if (seen.by_design(*initial)) {
+            ++counts_.v2_entry_by_design;
+          } else if (!failure.has_value()) {
+            v2_not_run = true;
+            failure = "v2 did not run: the entry word lowers, but the "
+                      "executor entered no unit (compiled " +
+                      std::to_string(seen.units_compiled) +
+                      ", handed off: zero-length " +
+                      std::to_string(seen.handed_zero_length) + " (" +
+                      std::to_string(seen.handed_zero_length_svc) +
+                      " at an SVC)" +
+                      ", refused " + std::to_string(seen.handed_refused) +
+                      ", sme " + std::to_string(seen.handed_sme) +
+                      ", step " + std::to_string(seen.handed_step) +
+                      ", trap " + std::to_string(seen.handed_trap) +
+                      ", cached legacy " +
+                      std::to_string(seen.handed_cached) + ")";
+          }
+        }
+        /* A pinned plain access must have been v2's own. */
+        if (!failure.has_value())
+          failure = check_pinned(record, test_case, program, seen);
+        if (failure.has_value() && !v2_not_run)
+          v2_pinned_failed = true;
+      }
       if (attempts > 1U) {
         ++counts_.exclusive_retried;
         if (!failure.has_value())
@@ -1825,11 +2482,111 @@ private:
                             "each of " + std::to_string(attempts) + " attempts)"
                           : " (attempt " + std::to_string(attempts) + ")";
         report(record, index, lane, *failure);
+        if (lane == Lane::jit_v2)
+          ++(v2_not_run ? counts_.v2_not_run
+             : v2_pinned_failed ? counts_.v2_pinned_failed
+                                : counts_.v2_mismatches);
         if (++counts_.failures == options_.max_failures)
           return false;
       }
     }
     return true;
+  }
+
+  /* The pinned access of `test_case` (pinned_accesses()), if it is one: its
+   * entry word is the form the table says, and the runtime counted a unit
+   * with a memory access entered, no terminal exit and no tracked handoff,
+   * the single-instruction one included (for an exclusive run: a fused run
+   * entered, and the same three). A case the table does not name passes. */
+  [[nodiscard]] std::optional<std::string>
+  check_pinned(const Record &record, const CorpusCase &test_case,
+               const Program &program, const V2Counts &seen) {
+    using Kind = PinnedAccess::Kind;
+    namespace v2 = ::uml::cpu::arm64::jit::v2;
+    const auto &table = pinned_accesses();
+    for (std::size_t index = 0; index < table.size(); ++index) {
+      const auto &pin = table[index];
+      if (!record.name.starts_with(pin.record) || test_case.name != pin.name ||
+          (pin.entry != 0U && program.entry_word != pin.entry))
+        continue;
+      bool is_form = false;
+      if (pin.kind == Kind::exclusive_run) {
+        /* The program holds a run the compiler fuses: it begins at a
+         * load-exclusive, and the words after it are a run. */
+        std::vector<std::uint32_t> words;
+        for (const auto &word : program.words)
+          words.push_back(word.word);
+        for (std::size_t first = 0; first < words.size() && !is_form; ++first)
+          is_form = ::uml::cpu::arm64::exclusive_run_word_kind(words[first]) ==
+                        (pin.pair ? ::uml::cpu::arm64::ExclusiveRunWord::load_pair
+                                  : ::uml::cpu::arm64::ExclusiveRunWord::
+                                        load_exclusive) &&
+                    v2::decode_exclusive_run(
+                        std::span<const std::uint32_t>{words}.subspan(first))
+                        .has_value();
+      } else {
+        const auto form = v2::decode_memory(program.entry_word);
+        using Ordering = v2::MemoryForm::Ordering;
+        /* An atomic's load flag says nothing: it reads and writes. */
+        const bool read_write =
+            pin.kind == Kind::atomic || pin.kind == Kind::compare_swap;
+        is_form = form && form->mode == pin.mode && form->pair == pin.pair &&
+                  (read_write || form->load == pin.load);
+        if (is_form) {
+          switch (pin.kind) {
+          case Kind::plain:
+            is_form = !form->vector && !form->structure && !form->zero_block &&
+                      form->ordering == Ordering::none;
+            break;
+          case Kind::vector:
+            is_form = form->vector && !form->structure;
+            break;
+          case Kind::structure:
+            is_form = form->structure;
+            break;
+          case Kind::ordered:
+            is_form = form->ordering == (pin.load ? Ordering::load
+                                                  : Ordering::store);
+            break;
+          case Kind::atomic:
+            is_form = form->ordering == Ordering::atomic;
+            break;
+          case Kind::compare_swap:
+            is_form = form->ordering == Ordering::compare_swap;
+            break;
+          case Kind::zero_block:
+            is_form = form->zero_block;
+            break;
+          case Kind::exclusive_run:
+            break;
+          }
+        }
+      }
+      if (!is_form)
+        return "pinned access \"" + std::string{pin.name} +
+               "\" is no longer the form the lane pins";
+      counts_.v2_pinned_run[index] = true;
+      const bool entered = pin.kind == Kind::exclusive_run
+                               ? seen.exclusive_run_entries != 0U
+                               : seen.memory_units != 0U;
+      if (entered && seen.terminals == 0U && seen.handed_tracked == 0U &&
+          seen.handed_tracked_single == 0U) {
+        counts_.v2_pinned_served[index] = true;
+        return std::nullopt;
+      }
+      return "v2 did not serve the pinned access \"" +
+             std::string{pin.name} + "\" itself: units with a memory access "
+             "entered " + std::to_string(seen.memory_units) +
+             ", exclusive runs compiled " +
+             std::to_string(seen.exclusive_runs) + " and entered " +
+             std::to_string(seen.exclusive_run_entries) +
+             ", terminal exits " + std::to_string(seen.terminals) +
+             ", tracked handoffs " + std::to_string(seen.handed_tracked) +
+             " and single-instruction " +
+             std::to_string(seen.handed_tracked_single) + " (refills " +
+             std::to_string(seen.refills) + ")";
+    }
+    return std::nullopt;
   }
 
   /* A run's SME register files: expected and actual, at the record's SVL. */
@@ -1926,6 +2683,39 @@ private:
     for (const auto &region : regions)
       if (auto failure = region->check(unwritten))
         return failure;
+    return std::nullopt;
+  }
+
+  /* How the v2 lane's outcome differs from a reference lane's, which both
+   * agree with the pack on: the event, the faulting address and access, the
+   * floating-point syndrome, the instructions retired where the pack counts
+   * them exactly, and the architectural state. */
+  [[nodiscard]] static std::optional<std::string>
+  lane_difference(const CorpusCase &test_case, Lane reference,
+                  const Outcome &expected, const Outcome &actual) {
+    const std::string against = "differs from the " +
+                                std::string{lane_name(reference)} + " lane: ";
+    if (actual.event != expected.event)
+      return against + "event " + std::string{event_name(expected.event)} +
+             " against " + std::string{event_name(actual.event)};
+    if (test_case.retired.kind == Retirement::Kind::exact &&
+        actual.instructions != expected.instructions)
+      return against + "retired " + std::to_string(expected.instructions) +
+             " against " + std::to_string(actual.instructions);
+    if (actual.event == Event::memory_fault &&
+        (actual.fault.address != expected.fault.address ||
+         actual.fault.access != expected.fault.access))
+      return against + "fault " + hex(expected.fault.address) + " against " +
+             hex(actual.fault.address);
+    if (actual.syndrome != expected.syndrome)
+      return against + "syndrome " + hex(expected.syndrome) + " against " +
+             hex(actual.syndrome);
+    auto left = expected.cpu;
+    auto right = actual.cpu;
+    left.access_fp_state();
+    right.access_fp_state();
+    if (const auto difference = first_architecture_difference(left, right))
+      return against + *difference;
     return std::nullopt;
   }
 
@@ -2207,7 +2997,14 @@ void usage() {
       "  --case TEXT        run cases whose name contains TEXT (repeatable)\n"
       "  --ordinal N        run the case exported by producer check N\n"
       "                     (repeatable, with --producer)\n"
-      "  --engine NAME      run only the gadgets or jit lane\n"
+      "  --engine NAME      run only the gadgets or jit lane; jit-v2 (the\n"
+      "                     diagnostics build) runs the v2 backend's lane\n"
+      "                     against both, on every case, and fails a case\n"
+      "                     whose entry word v2 lowers where the executor\n"
+      "                     entered no unit\n"
+      "  --force-legacy-v2  with jit-v2: make the lane's executor with the\n"
+      "                     legacy backend; passes only if the lane then fails\n"
+      "                     with nothing but that failure (the control)\n"
       "  --assume-host-feature TOKEN\n"
       "                     translate as if the host had feature TOKEN\n"
       "                     (repeatable); cases needing it natively still\n"
@@ -2259,10 +3056,16 @@ void usage() {
       else if (argument == "--case")
         options.cases.push_back(*text);
       else if (argument == "--engine") {
-        if (*text != "gadgets" && *text != "jit")
+        if (*text != "gadgets" && *text != "jit" && *text != "jit-v2")
           return std::nullopt;
-        options.run_gadgets = *text == "gadgets";
-        options.run_jit = *text == "jit";
+        options.run_jit_v2 = *text == "jit-v2";
+#if !UML_JIT_RUNTIME_DIAGNOSTICS
+        /* Its executor's counts are what the lane stands on. */
+        if (options.run_jit_v2)
+          return std::nullopt;
+#endif
+        options.run_gadgets = *text == "gadgets" || options.run_jit_v2;
+        options.run_jit = *text == "jit" || options.run_jit_v2;
       } else {
         char *end = nullptr;
         const auto number = std::strtoull(argv[index], &end, 10);
@@ -2288,6 +3091,8 @@ void usage() {
       }
     } else if (argument == "--fail-fast") {
       options.max_failures = 1;
+    } else if (argument == "--force-legacy-v2") {
+      options.force_legacy_v2 = true;
     } else if (argument == "--emitted-registers") {
       options.emitted_registers = true;
     } else if (argument == "--interrupt") {
@@ -2303,6 +3108,8 @@ void usage() {
     }
   }
   if (options.pack == nullptr)
+    return std::nullopt;
+  if (options.force_legacy_v2 && !options.run_jit_v2)
     return std::nullopt;
   return options;
 }
@@ -2493,6 +3300,11 @@ int main(int argc, char **argv) {
     return 2;
   }
   try {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    /* The diagnostics build composes the runtime's objects directly, not the
+     * emulator: its callbacks answer through a route of the test's own. */
+    const ::uml::testing::RuntimeTestRoute runtime_route;
+#endif
     const auto started = std::chrono::steady_clock::now();
     const auto corpus = load_corpus(options->pack);
     std::vector<const Record *> records;
@@ -2525,6 +3337,15 @@ int main(int argc, char **argv) {
     }
     if (options->inject)
       return inject_faults(corpus, *options, records) ? 0 : 1;
+    if (options->run_jit_v2 && !by_design_excuses_only_an_svc()) {
+      std::fprintf(stderr, "jit-v2 lane: a handoff after a trap is excused "
+                           "at a word other than the SVC\n");
+      return 1;
+    }
+    /* The v2 lane runs beside the legacy JIT's, two live executors. */
+    if (options->run_jit_v2 &&
+        !arm64::set_jit_cache_budget(std::size_t{2} * 256U * 1024U * 1024U, 2))
+      throw std::runtime_error{"cannot publish a two-executor JIT budget"};
     /* The runner owns a full software TLB; keep it off the main stack. */
     const auto runner = std::make_unique<Runner>(corpus, *options);
     std::optional<InterruptStorm> storm;
@@ -2554,6 +3375,99 @@ int main(int argc, char **argv) {
                 counts.gadgets_skipped_host_feature, counts.jit,
                 counts.jit_skipped_host_feature, counts.jit_unavailable,
                 counts.failures, completed ? "" : " (stopped at the failure limit)", elapsed);
+    if (options->run_jit_v2) {
+      /* The first line is the lowering predicate over the pack's words, a
+       * static count; the second is what the lane's executor counted. */
+      std::printf("jit-v2 lane, by the lowering predicate over the pack's "
+                  "words (not observed): cases-run=%zu first-word-lowered=%zu "
+                  "first-word-handed-to-legacy=%zu program-words-lowered=%zu "
+                  "program-words-handed-to-legacy=%zu "
+                  "cases-without-a-lowered-word=%zu\n",
+                  counts.jit_v2, counts.v2_entry_lowered,
+                  counts.v2_entry_handed, counts.v2_words_lowered,
+                  counts.v2_words_handed,
+                  counts.v2_cases_without_lowered_words);
+      std::printf("jit-v2 lane, memory words by the lowering predicate "
+                  "(not observed): lowered=%zu (loads=%zu stores=%zu "
+                  "pairs=%zu literals=%zu register-offset=%zu "
+                  "pre-or-post-indexed=%zu) handed-to-legacy=%zu\n",
+                  counts.v2_memory.lowered, counts.v2_memory.loads,
+                  counts.v2_memory.stores, counts.v2_memory.pairs,
+                  counts.v2_memory.literals, counts.v2_memory.register_offsets,
+                  counts.v2_memory.indexed, counts.v2_memory.handed);
+      std::printf("jit-v2 lane, of them by form (not observed): "
+                  "simd-fp-registers=%zu structures=%zu ordered=%zu "
+                  "atomics=%zu dc-zva=%zu\n",
+                  counts.v2_memory.vectors, counts.v2_memory.structures,
+                  counts.v2_memory.ordered, counts.v2_memory.atomics,
+                  counts.v2_memory.zero_blocks);
+      std::printf("jit-v2 lane, other classes by the lowering predicate "
+                  "(not observed): simd-fp-data lowered=%zu "
+                  "handed-to-legacy=%zu; system lowered=%zu "
+                  "handed-to-legacy=%zu; exclusive-runs-fused=%zu\n",
+                  counts.v2_other.simd_fp_lowered,
+                  counts.v2_other.simd_fp_handed,
+                  counts.v2_other.system_lowered,
+                  counts.v2_other.system_handed,
+                  counts.v2_other.exclusive_runs);
+      const auto &seen = counts.v2_observed;
+      std::printf("jit-v2 lane, counted by its executor: "
+                  "entry-lowered-and-a-unit-entered=%zu "
+                  "entry-lowered-handed-off-by-design=%zu "
+                  "entry-lowered-and-no-unit-entered=%zu "
+                  "units-entered=%" PRIu64 " units-compiled=%" PRIu64
+                  " guest-instructions-compiled=%" PRIu64
+                  " words-compiled=%" PRIu64
+                  " handoffs(zero-length=%" PRIu64 " of-them-at-an-svc=%" PRIu64
+                  " refused-install=%" PRIu64
+                  " sme-mode=%" PRIu64 " step=%" PRIu64 " trap=%" PRIu64
+                  " cached-legacy=%" PRIu64 " tracked=%" PRIu64
+                  " tracked-single=%" PRIu64
+                  ") lane-comparisons=%zu mismatches=%zu\n",
+                  counts.v2_entry_entered, counts.v2_entry_by_design,
+                  counts.v2_not_run, seen.units_entered, seen.units_compiled,
+                  seen.guest_instructions, seen.words, seen.handed_zero_length,
+                  seen.handed_zero_length_svc, seen.handed_refused, seen.handed_sme, seen.handed_step,
+                  seen.handed_trap, seen.handed_cached, seen.handed_tracked,
+                  seen.handed_tracked_single, counts.v2_lane_comparisons,
+                  counts.v2_mismatches);
+      std::printf("jit-v2 lane, memory accesses counted by its runtime: "
+                  "units-with-a-memory-access-entered=%" PRIu64
+                  " refills=%" PRIu64 " terminal-exits=%" PRIu64
+                  " exclusive-runs-compiled=%" PRIu64
+                  " exclusive-runs-entered=%" PRIu64
+                  " pinned-plain-accesses-served=%zu of %zu\n",
+                  seen.memory_units, seen.refills, seen.terminals,
+                  seen.exclusive_runs, seen.exclusive_run_entries,
+                  static_cast<std::size_t>(
+                      std::count(counts.v2_pinned_served.begin(),
+                                 counts.v2_pinned_served.end(), true)),
+                  pinned_accesses().size());
+      std::printf("jit-v2 lane, links counted by its executor: "
+                  "links-made=%" PRIu64 " link-site-exits=%" PRIu64
+                  " links-refused=%" PRIu64
+                  " indirect-misses=%" PRIu64 " indirect-trains=%" PRIu64
+                  " units-retired=%" PRIu64 "\n",
+                  seen.links_made, seen.link_site_exits, seen.link_refusals,
+                  seen.indirect_misses, seen.indirect_trains,
+                  seen.units_retired);
+      std::printf("jit-v2 lane, superblocks counted by its executor: "
+                  "superblock-units-compiled=%" PRIu64
+                  " superblock-units-entered=%" PRIu64
+                  " (%.2f%% of units entered)"
+                  " guest-instructions-retired=%" PRIu64
+                  " by-superblocks=%" PRIu64 " (%.2f%%)\n",
+                  seen.superblock_units, seen.superblock_entries,
+                  seen.units_entered == 0
+                      ? 0.0
+                      : 100.0 * static_cast<double>(seen.superblock_entries) /
+                            static_cast<double>(seen.units_entered),
+                  seen.retired, seen.superblock_retired,
+                  seen.retired == 0
+                      ? 0.0
+                      : 100.0 * static_cast<double>(seen.superblock_retired) /
+                            static_cast<double>(seen.retired));
+    }
     if (!counts.gadgets_missing_features.empty()) {
       std::printf("gadgets host-feature skips:");
       for (const auto &[feature, count] : counts.gadgets_missing_features)
@@ -2578,6 +3492,62 @@ int main(int argc, char **argv) {
       std::fprintf(stderr, "--interrupt: no store-exclusive lost its "
                            "reservation, so none was interrupted\n");
       return 1;
+    }
+    if (options->run_jit_v2) {
+      /* A lane that was skipped or that entered no unit proved nothing. */
+      if (!options->force_legacy_v2 &&
+          (counts.jit_unavailable != 0U || counts.jit_v2 == 0U ||
+           counts.v2_observed.units_entered == 0U)) {
+        std::fprintf(stderr, "jit-v2 lane: the executor entered no unit "
+                             "(JIT unavailable %zu, cases run %zu, units "
+                             "entered %" PRIu64 "), so nothing was proved\n",
+                     counts.jit_unavailable, counts.jit_v2,
+                     counts.v2_observed.units_entered);
+        return 1;
+      }
+      /* The whole pack's lane stands on v2's memory code having run: a unit
+       * with a memory access was entered, and every pinned access ran and
+       * was served by it. A selection of records or cases may hold none. */
+      const bool whole_pack = options->records.empty() &&
+                              options->producers.empty() &&
+                              options->cases.empty() &&
+                              options->ordinals.empty() && !options->inject;
+      if (!options->force_legacy_v2 && whole_pack) {
+        std::size_t unrun = 0;
+        for (std::size_t index = 0; index < counts.v2_pinned_run.size();
+             ++index) {
+          if (!counts.v2_pinned_run[index]) {
+            ++unrun;
+            std::fprintf(stderr, "jit-v2 lane: the pinned access \"%.*s\" "
+                                 "did not run\n",
+                         static_cast<int>(pinned_accesses()[index].name.size()),
+                         pinned_accesses()[index].name.data());
+          }
+        }
+        if (counts.v2_observed.memory_units == 0U || unrun != 0U) {
+          std::fprintf(stderr, "jit-v2 lane: no unit with a memory access "
+                               "was entered (%" PRIu64 "), or a pinned access "
+                               "did not run (%zu), so v2's memory code was "
+                               "not proved\n",
+                       counts.v2_observed.memory_units, unrun);
+          return 1;
+        }
+      }
+      /* The control: every failure must be the lane's own proof failing. */
+      if (options->force_legacy_v2) {
+        const bool failed_as_required =
+            counts.v2_not_run != 0U && counts.v2_mismatches == 0U &&
+            counts.failures == counts.v2_not_run &&
+            counts.v2_observed.units_entered == 0U;
+        std::printf("jit-v2 forced-legacy control: %s (%zu cases entered no "
+                    "unit, %zu other failures, %" PRIu64
+                    " units entered)\n",
+                    failed_as_required ? "the lane failed as required"
+                                       : "THE LANE DID NOT FAIL AS REQUIRED",
+                    counts.v2_not_run, counts.failures - counts.v2_not_run,
+                    counts.v2_observed.units_entered);
+        return failed_as_required ? 0 : 1;
+      }
     }
     return counts.failures == 0U ? 0 : 1;
   } catch (const std::exception &error) {

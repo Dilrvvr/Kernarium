@@ -24,9 +24,8 @@ AudioInterrupter/     test-support application that takes the audio session
 scripts/              launch, packaging, bundle assembly, and automation tools
 ```
 
-The runtime loader, the guest display and its input, the zstd utility
-(`ZstdUtil`), the microphone permission and the shader-cache bound are not in
-this directory: [`GuestHost/`](../GuestHost/README.md) holds them, compiled
+The runtime loader, the guest display and its input, the microphone
+permission and the shader-cache bound are not in this directory: [`GuestHost/`](../GuestHost/README.md) holds them, compiled
 into this application and into Andarium.
 
 ## Runtimes and runs
@@ -95,6 +94,23 @@ The loader queues each report to the main queue as its own block and setting or
 clearing its handler does not cancel the ones queued. Neither application sets
 a callback; the runtime API keeps it for an application that wants the reports.
 
+## Audio background and activity
+
+The runtime API tells the guest's sound how to behave while the application is
+not in front (`set_audio_background`, runtime API 47: front, paused or media),
+whether the media session it keeps is paused (`set_audio_media_paused`, runtime API 55),
+how much sound the output may hold ahead for that media (`set_audio_cushion`) and what became of it
+(`audio_cushion_command`: hold, resume, flush; runtime API 57), and reports what the sound does (`set_audio_activity_callback`, runtime API 47):
+the stream's start, stop and release, a minute of digital silence and the sound
+that ends it. `get_audio_activity` reads the state those events leave, as one
+pair the output published. The loader registers its forwarder once, when it
+selects the runtime, and queues each event, at most 32, to the main queue for
+the handler that is set when the queue runs; the handler asks the query for
+the state when it is set. Kernarium sets neither and keeps its mixing session as
+before; the runtime API holds them for an application that keeps a guest
+playing in the background. The device side is in
+[`../darwin/device/audio/README.md`](../darwin/device/audio/README.md#background).
+
 ## Guest storage
 
 A Linux guest boots an image file in the application's Documents directory:
@@ -119,8 +135,7 @@ boot request; the runtime creates the disk or grows it to that capacity, keeps
 a disk that is already larger, and attaches exactly the system disk and the
 data disk (the
 [static disk contract](../android/lineage-24/README.md#static-disk-and-boot-contract)
-owns the layout). Compressed delivery is an application concern: `ZstdUtil`
-publishes its destination only after a complete decode.
+owns the layout). Compressed delivery is an application concern.
 
 ## Guest boot
 
@@ -171,10 +186,14 @@ runtime carries none of the settings below.
   processes of the device and by no guest process: the user network gives the
   guest no path to the host's loopback or to any address of the host
   ([`darwin/README.md`](../darwin/README.md#user-network)).
-- Both automation runtimes also read `KERNARIUM_BACKGROUND_JOB_AT_START` and
-  `KERNARIUM_BACKGROUND_HOLD_DELAY_MS`, which start a background job with the
-  guest and move the GPU hold for a measurement; the packaging script refuses a
-  release runtime that contains their names.
+
+Every Simulator runtime, release or automation, and no device runtime, also
+reads `KERNARIUM_AUDIO_OUTPUT` so that a Simulator test run makes no sound on
+the Mac: `null` gives the guest the audio output that plays nothing, and `host`
+(or no value) the real one. The runtime prints which output a launch got. The
+packaging script and Andarium's archive check refuse a device runtime or an
+application that carries the name; the test action of both schemes and
+`scripts/run-ios-simulator-tests.sh` state `null`.
 
 The launcher alone tells an Android guest how adbd is reached, on its kernel
 command line; a release's command-line file cannot set these arguments. The
@@ -192,21 +211,41 @@ device-orientation sensor; the compass bit, API 38, becomes
 `androidboot.kernarium.compass=1`, which lists its magnetometer; the
 high-refresh bit, API 44, becomes `androidboot.kernarium.high_refresh=1` and
 also makes the display's one mode 120 Hz on an iOS device whose screen can show
-it, see [Display refresh rate](#display-refresh-rate)), and ignores the others;
-Kernarium sends none. The
+it, see [Display refresh rate](#display-refresh-rate); the Bluetooth bit, API
+48, becomes `androidboot.kernarium.bluetooth=1`, which tells the guest that the
+application serves it a Bluetooth Low Energy controller, and the runtime does
+nothing more with it), and ignores the others; Kernarium sends none. The
 runtime validates the values (`KernariumAdbChannel.hpp`,
 `KernariumGuestTimeZone.hpp`). An Android guest has its own serial number and
-eth0 address, which the runtime keeps in `identity.json` beside the data disk
+eth0 address, which the runtime keeps in `identity.json` beside the data disk,
+and the Bluetooth address and salt that the application's controller reads, kept
+in `identity.json.bluetooth` beside it; no request states them and no guest
+argument carries them
 ([the identity](../darwin/device/block/README.md#installation-identity)); a
 request states values only for a run that needs fixed ones
 (`android_serial_number` and `android_ethernet_mac`, API 42). The launcher
 states the release an Android guest boots to the emulator, which the
 ahead-of-time component needs; a request keeps it out with
-`android_aot_disabled` (API 45), as Andarium's Home switch does, and Kernarium
-sends none. It also asks whether the guest boots the release's root ramdisk
+`android_aot_disabled` (API 45), as Andarium's automation setting
+`ANDARIUM_AOT=0` does, and Kernarium sends none. It also asks whether the guest boots the release's root ramdisk
 (`android_root`, API 46; zero, which Kernarium sends, boots the release's own):
 the ramdisk is the release's Magisk-patched file and no request names a path
-([the boot selection](../darwin/device/block/README.md#boot-selection)).
+([the boot selection](../darwin/device/block/README.md#boot-selection)). A
+nonzero `android_safe_mode` (API 47) adds `androidboot.kernarium.safe_mode=1`
+to the run's first boot only, never to a recovery boot or a restart, which a
+release that carries the init file for it turns into Android's own safe mode
+for that boot ([Android](../android/lineage-24/README.md#root-files)); Kernarium
+sends none. The request also states the shape of the screen's edges Android is
+told at boot (`android_display_edges`, API 53), the text of
+`androidboot.kernarium.edges`: the display edges request body made safe for a
+command line, `1/<W>x<H>/<top>/<bottom>/<rt>/<rb>/<pad>`, at most 70 bytes
+(`uml::android::checkDisplayEdges`, shared with the macOS launcher's
+`--android-display-edges`; the vectors are
+`tests/unit/andarium/fixtures/edges-golden.txt`). It is the run's first boot's
+value whatever is called while the run starts, and `set_android_display_edges`
+(API 53) gives every restart its own, a recovery boot excepted. The runtime drops a value that is not valid with a
+line and never fails a boot over it; a release's command-line file cannot set
+the argument. Kernarium sends none.
 
 ## Devices and display
 
@@ -425,14 +464,9 @@ for an Android guest a camera video that runs, which the hold ends and waits for
 the guest to stop, two seconds at most, are taken out of it); the quiesce carries
 on under the `guest-sync` background task. The hold is given the edge's deadline,
 and its camera wait takes what that leaves after the drain's second, two seconds
-at most (the drain always has its second): the main path of a kept-running job,
-which waits up to 1.5 s for the screen to go off first, waits for the camera for
-1.5 s at most, so the gate is drained at the deadline at the latest, less the
-wake-up of its timers. A kept-running job's bound (`gpuHoldBound`, 1.5 s) takes the hold
-without the camera's wait, so on that path the gate is closed 1.5 s after the edge
-and drained 2.5 s after it at the latest, and a bound that fires while the main
-path waits for the camera holds at once and ends that wait. A guest that restarts
-while a hold is pending boots after the requests are given back. Guest page-cache
+at most (the drain always has its second), so the gate is drained at the
+deadline at the latest. A guest that restarts while a hold is pending boots
+after the requests are given back. Guest page-cache
 trimming stays off in the foreground, and quiescing trims once by itself.
 
 On a device the quiesce ends by hibernating the guest's RAM, so that a paused
@@ -447,7 +481,8 @@ Kernarium was closed in the background.
 
 A guest pauses in the background unless its owner chose otherwise. Settings
 holds one mode per guest, stored under the guest's root filesystem name, and
-`off` is the default because running costs battery. `BackgroundController`
+`off` is the default because running costs battery, and a stored value that
+is no mode reads as `off`. `BackgroundController`
 decides what the lifecycle edges do and acts only through
 `BackgroundEffects`, which the unit tests replace.
 
@@ -459,18 +494,12 @@ decides what the lifecycle edges do and acts only through
   on the host clock from iOS 27, and by enqueueing on the layer's renderer,
   each frame marked to show at once, before it. It needs the `audio` background mode in
   `Info.plist` and a playback audio session that mixes with other audio.
-- `keepRunning` keeps a guest working without a window for a time its owner
-  chose, through one `BGContinuedProcessingTask` (`BackgroundJob`) that the
-  user starts with a button tap (submitted through `submitTaskRequest` from
-  iOS 27 and `submit(_:)` before). iOS grants that task no GPU, so the guest's GPU
-  requests stay held for the whole stay.
 - A guest kept running has its vCPU threads at background priority
-  (`set_background_throttle`) and trims its page cache periodically
-  (`set_page_cache_trimming`). An Android guest in `keepRunning` has its screen
-  turned off with its power key before the GPU is held, so it can suspend
-  itself; work that should make progress there has to hold a wakelock.
-  `BackgroundPolicy.swift` and `GuestGPUHold.swift` document the order of the
-  edges.
+  (`set_background_throttle`; `set_background_qos` raises them to the
+  user-initiated quality of service instead, which Andarium asks for while a
+  sound plays) and trims its page cache periodically
+  (`set_page_cache_trimming`). `BackgroundPolicy.swift` and `GuestGPUHold.swift`
+  document the order of the edges.
 
 ### Low space on the device
 
@@ -503,8 +532,7 @@ purgeable space iOS Settings counts.
 - No lifecycle edge wakes a paused guest. While `BackgroundController
   .spaceHeld`, an edge holds the guest's GPU and does nothing else, in every
   background mode, so the guest stays suspended and resident in the
-  background; the Picture in Picture window and the keep-running job end when
-  the pause begins. The watch reads the space only while the policy leaves
+  background; the Picture in Picture window ends when the pause begins. The watch reads the space only while the policy leaves
   the guest running.
 - `KERNARIUM_SPACE_HARNESS=1` makes a file `free-space-mib` in Documents,
   holding a number, stand for the device's free space while it exists, and a
@@ -530,6 +558,8 @@ runtime API 27), which Andarium shows as VRAM; Kernarium reads none of them.
 process, and whether the guest's own low-memory killer reclaims them
 (`guest_reclaims`, API 29;
 [`docs/graphics.md`](../docs/graphics.md#device-memory-budget)).
+`read_gpu_waiters` names the guest processes with a request waiting behind a
+closed GPU hold.
 
 ## Simulator
 

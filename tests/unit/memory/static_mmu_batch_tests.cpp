@@ -375,6 +375,46 @@ void test_allocation_failures_are_balanced_and_retryable()
 	require(active_backing_mappings() == 0);
 }
 
+void test_a_failed_activation_leaves_the_previous_one_in_force()
+{
+	using uml::memory::testing::AllocationSite;
+	using uml::memory::testing::fail_next_allocation;
+	constexpr unsigned long kept = 4001;
+	constexpr unsigned long switched = 4002;
+	constexpr unsigned long kept_base = 0xa0'0000;
+	constexpr unsigned long switched_base = 0xb0'0000;
+	ScratchBacking in_kept{backing_name, DARWIN_UML_GUEST_PAGE_SIZE};
+	ScratchBacking in_switched{backing_name, DARWIN_UML_GUEST_PAGE_SIZE};
+	const auto resolves = [](unsigned long address) {
+		return darwin_uml_static_vm_retry_fault(address, 0, 0);
+	};
+
+	require(darwin_uml_static_vm_activate(kept) == 0);
+	require(darwin_uml_static_vm_map_generation(
+			kept, reinterpret_cast<void *>(kept_base), in_kept.descriptor(), 0,
+			DARWIN_UML_GUEST_PAGE_SIZE, PROT_READ | PROT_WRITE, 0, 1) == 0);
+	require(resolves(kept_base) == 1);
+
+	/* The switch fails to allocate the new generation's state: the thread keeps
+	 * the activation it had. */
+	fail_next_allocation(AllocationSite::generation);
+	require(darwin_uml_static_vm_activate(switched) == -1);
+	require(resolves(kept_base) == 1);
+
+	/* Repeating it must install the new generation, not find it already
+	 * recorded: the thread's calls that name none resolve in it now. */
+	require(darwin_uml_static_vm_activate(switched) == 0);
+	require(darwin_uml_static_vm_map_generation(
+			switched, reinterpret_cast<void *>(switched_base),
+			in_switched.descriptor(), 0, DARWIN_UML_GUEST_PAGE_SIZE,
+			PROT_READ | PROT_WRITE, 0, 1) == 0);
+	require(resolves(switched_base) == 1);
+	require(resolves(kept_base) == 0);
+
+	require(darwin_uml_static_vm_destroy(switched) == 0);
+	require(darwin_uml_static_vm_destroy(kept) == 0);
+}
+
 void test_multi_page_and_history_failures_are_atomic()
 {
 	using uml::memory::testing::AllocationSite;
@@ -1195,6 +1235,7 @@ int main()
 	test_ranges_cannot_cross_generation_boundary_or_wrap();
 	test_split_ios_address_layout_keeps_native_kernel_hole_disjoint();
 	test_allocation_failures_are_balanced_and_retryable();
+	test_a_failed_activation_leaves_the_previous_one_in_force();
 	test_multi_page_and_history_failures_are_atomic();
 	test_nth_batch_operation_failure_rolls_back_every_operation();
 	test_large_overlapping_batch_preserves_last_operation();

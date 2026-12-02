@@ -353,11 +353,10 @@ public enum MemoryRisk: Equatable, Sendable {
 public enum MemoryWarning {
     public static let title = String(localized: "Virtual machine memory is high", bundle: .module)
 
-    /// Home's notice: the guest's size, the size that is safer, and where to
-    /// lower it.
-    public static func explanation(memoryMiB: Int, safeMiB: Int, deviceName: String) -> String {
+    /// Home's notice: the size that is safer, and where to lower it.
+    public static func explanation(safeMiB: Int) -> String {
         String(
-            localized: "iOS is likely to close Andarium with \(Formats.size(mib: memoryMiB)) of virtual machine memory on this \(deviceName). \(Formats.size(mib: safeMiB)) or less is safer. Lower it with Edit under Virtual machine.",
+            localized: "iOS may close Andarium. Lower memory to \(Formats.size(mib: safeMiB)) or less with Edit under Virtual machine.",
             bundle: .module)
     }
 

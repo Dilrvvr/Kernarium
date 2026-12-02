@@ -19,20 +19,7 @@ nonisolated enum AdbActivity {
         case .installApp: String(localized: "The virtual machine isn\u{2019}t ready to install apps. Try again in a moment.")
         case .bugReport: String(localized: "The virtual machine isn\u{2019}t ready to make a bug report. Try again in a moment.")
         case .files: String(localized: "The virtual machine isn\u{2019}t ready to open its files. Try again in a moment.")
-        case .screenReader: String(localized: "The virtual machine isn\u{2019}t ready to change Android\u{2019}s screen reader. Try again in a moment.")
-        }
-    }
-
-    fileprivate var restarted: String {
-        switch self {
-        case .installApp:
-            String(localized: "The virtual machine\u{2019}s debugging service restarted before the app was installed. Try again.")
-        case .bugReport:
-            String(localized: "The virtual machine\u{2019}s debugging service restarted before the bug report was finished. Try again.")
-        case .files:
-            String(localized: "The virtual machine\u{2019}s debugging service restarted before the transfer finished. Try again.")
-        case .screenReader:
-            String(localized: "The virtual machine\u{2019}s debugging service restarted before Android\u{2019}s screen reader changed. Try again.")
+        case .screenReader: String(localized: "The virtual machine isn\u{2019}t ready yet. Try again in a moment.")
         }
     }
 
@@ -72,11 +59,11 @@ nonisolated struct AdbFailure: LocalizedError, Equatable {
         case .notAnswering:
             message = String(localized: "The virtual machine isn\u{2019}t answering yet. Try again once it has started.")
         case .keyRejected:
-            message = String(localized: "The virtual machine didn\u{2019}t accept Andarium\u{2019}s key. Restart the virtual machine and try again.")
+            message = String(localized: "Android didn\u{2019}t accept Andarium\u{2019}s key. Restart Android and try again.")
         case .guestGone, .streamClosed:
             // adbd restarts when the guest's USB debugging turns off, which
             // ends a connection in use; the next try reaches the new one.
-            message = activity.restarted
+            message = String(localized: "The connection to Android was reset. Try again.")
         case .timedOut:
             message = activity.stoppedResponding
         case let .remote(text):
@@ -104,8 +91,7 @@ nonisolated struct AdbFailure: LocalizedError, Equatable {
     }
 }
 
-/// Why ADB over network did not start, and what its row says without an
-/// address.
+/// Why ADB over network did not start.
 nonisolated enum AdbNetworkMessages {
     static func cannotStart(_ error: Error) -> String {
         if let adb = error as? AdbError, adb == .io(EADDRINUSE) {
@@ -115,6 +101,4 @@ nonisolated enum AdbNetworkMessages {
         }
         return String(localized: "ADB over network could not start.")
     }
-
-    static let noAddress = String(localized: "This device has no Wi-Fi address. Connect to Wi-Fi to use ADB over network.")
 }

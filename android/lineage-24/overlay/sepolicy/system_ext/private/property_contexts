@@ -37,3 +37,11 @@ ctl.oneshot_on$kernarium_sms_wake       u:object_r:ctl_kernarium_sms_locked_prop
 ctl.oneshot_off$kernarium_sms_wake      u:object_r:ctl_kernarium_sms_locked_prop:s0 exact
 ctl.oneshot_on$kernarium_sms_listener   u:object_r:ctl_kernarium_sms_locked_prop:s0 exact
 ctl.oneshot_off$kernarium_sms_listener  u:object_r:ctl_kernarium_sms_locked_prop:s0 exact
+
+# The display edges helper's answer to the host (overlay/edges, kernarium_edges.te).
+sys.kernarium.edges.state    u:object_r:kernarium_edges_prop:s0 exact string
+
+# The shape of the host's screen at boot (overlay manager, route p0007; kernarium_edges_boot.te): the host's value and
+# what came of it.
+ro.boot.kernarium.edges    u:object_r:kernarium_edges_boot_prop:s0 exact string
+sys.kernarium.edges.boot    u:object_r:kernarium_edges_boot_state_prop:s0 exact string

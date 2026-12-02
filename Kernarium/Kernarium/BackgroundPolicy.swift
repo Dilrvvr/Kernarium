@@ -11,10 +11,6 @@ enum BackgroundMode: String, CaseIterable, Identifiable {
     /// Keep the guest running while its display shows in a Picture in Picture
     /// window, which iOS keeps alive for as long as the user leaves it open.
     case pictureInPicture
-    /// Keep the guest running for a time the user chose, which they start with
-    /// a button: iOS runs the app as a continued task and shows its progress.
-    /// The guest's graphics wait meanwhile, because iOS withholds the GPU.
-    case keepRunning
 
     var id: String { rawValue }
 
@@ -22,24 +18,16 @@ enum BackgroundMode: String, CaseIterable, Identifiable {
         switch self {
         case .off: "Pause the guest"
         case .pictureInPicture: "Keep running in Picture in Picture"
-        case .keepRunning: "Keep running for a set time"
         }
     }
 
     var explanation: String {
         switch self {
         case .off:
-            "The guest is paused while Kernarium is in the background and " +
-                "continues when you return."
+            "The guest pauses while you are away."
         case .pictureInPicture:
-            "The guest keeps running while its display shows in a small " +
-                "floating window. Close the window to pause the guest. This " +
-                "uses the battery as the guest does in the foreground."
-        case .keepRunning:
-            "Tap the keep running button, then leave Kernarium: the guest " +
-                "keeps working, with its graphics paused, until the time " +
-                "is up. iOS shows the progress and lets you stop it at any " +
-                "time. Android turns its screen off meanwhile."
+            "The guest keeps running in a small window. Close it to " +
+                "pause the guest."
         }
     }
 }
@@ -54,15 +42,6 @@ struct BackgroundSettings {
     /// "0" keeps the vCPUs at full priority while the guest is kept running,
     /// so a measurement can compare the two.
     static let throttleEnvironmentKey = "KERNARIUM_BACKGROUND_THROTTLE"
-    static let limitKeyPrefix = "background.limitMinutes."
-    /// Automation's way to run one launch with another time limit, in whole
-    /// minutes, so a test does not wait out a user's choice.
-    static let limitEnvironmentKey = "KERNARIUM_BACKGROUND_LIMIT_MINUTES"
-    /// The times offered for a kept-running job, and the one a guest has until
-    /// it chooses.
-    static let limitChoicesMinutes = [15, 30, 60, 120]
-    static let defaultLimitMinutes = 30
-    static let limitRangeMinutes = 1...(24 * 60)
 
     private let defaults: UserDefaults
     private let environment: [String: String]
@@ -88,35 +67,6 @@ struct BackgroundSettings {
     /// background priority. It does unless automation says otherwise.
     var throttlesKeptGuest: Bool {
         environment[Self.throttleEnvironmentKey] != "0"
-    }
-
-    /// How long a kept-running job lasts for this guest, in minutes.
-    func limitMinutes(forGuest guest: String) -> Int {
-        if let forced = environment[Self.limitEnvironmentKey].flatMap(Int.init),
-           Self.limitRangeMinutes.contains(forced) {
-            return forced
-        }
-        let stored = defaults.integer(forKey: Self.limitKeyPrefix + guest)
-        return Self.limitRangeMinutes.contains(stored) ?
-            stored : Self.defaultLimitMinutes
-    }
-
-    /// A time limit as its owner reads it: "1 hour", "2 hours", "90 minutes"
-    /// or "1 minute".
-    static func limitTitle(minutes: Int) -> String {
-        if minutes % 60 == 0 {
-            return minutes == 60 ? "1 hour" : "\(minutes / 60) hours"
-        }
-        return minutes == 1 ? "1 minute" : "\(minutes) minutes"
-    }
-
-    func setLimitMinutes(_ minutes: Int, forGuest guest: String) {
-        if minutes == Self.defaultLimitMinutes ||
-            !Self.limitRangeMinutes.contains(minutes) {
-            defaults.removeObject(forKey: Self.limitKeyPrefix + guest)
-        } else {
-            defaults.set(minutes, forKey: Self.limitKeyPrefix + guest)
-        }
     }
 
     func setMode(_ mode: BackgroundMode, forGuest guest: String) {
@@ -153,26 +103,6 @@ protocol BackgroundEffects: AnyObject {
     /// runs unseen, so it keeps going on a fraction of the power.
     func setBackgroundThrottle(_ enabled: Bool)
 
-    /// Whether the user started a job that iOS is running, so the app may keep
-    /// the guest running in the background without a window.
-    var jobActive: Bool { get }
-    /// Whether the running guest is Android, which has a screen to turn off.
-    var guestIsAndroid: Bool { get }
-    /// Presses and releases the guest's power key, which turns an Android
-    /// screen off or on and wakes a guest that suspended itself.
-    func pressPowerKey()
-    /// Whether the guest's display is on, or nil when the runtime cannot say.
-    /// The guest's display is on while it has its primary scanout.
-    var guestDisplayActive: Bool? { get }
-    /// Waits until `deadline` for the guest's display to go off, and returns
-    /// whether it did. The wait ends at once when it is off already.
-    func waitForGuestDisplayOff(until deadline: DispatchTime) -> Bool
-    /// How long after the edge an automation launch asked for the guest's GPU
-    /// to be held, so a measurement can find how long the host GPU stays
-    /// usable in the background. Zero, the only value a release build has,
-    /// holds it at the edge.
-    var automationHoldDelay: TimeInterval { get }
-
     /// Whether iOS will start the Picture in Picture window as the app leaves.
     var pictureInPictureCanStart: Bool { get }
     var pictureInPictureActive: Bool { get }
@@ -197,7 +127,7 @@ protocol BackgroundEffects: AnyObject {
 /// (it issues nothing), or kept alive by a Picture in Picture window that
 /// iOS has started.
 @MainActor
-final class BackgroundController {
+final class BackgroundController: PictureInPictureEvents {
     enum Phase: Equatable {
         case foreground
         /// In the background with the GPU held, waiting for the Picture in
@@ -205,9 +135,6 @@ final class BackgroundController {
         case awaitingPictureInPicture
         /// In the background, the guest running behind its window.
         case keptRunning
-        /// In the background, the guest running for a job the user started,
-        /// with the GPU held: iOS gives a continued task no GPU.
-        case jobRunning
         /// In the background with the guest paused.
         case quiesced
     }
@@ -218,22 +145,6 @@ final class BackgroundController {
     /// What the edge handler's own work may take: the watchdog answers to the
     /// handler as a whole.
     static let edgeBudget = DispatchTimeInterval.seconds(4)
-    /// The latest the GPU of a kept-running job is held after the edge. An
-    /// Android guest gets this long to turn its screen off first: a screen
-    /// that is still drawing when the hold lands leaves its threads waiting on
-    /// a GPU that does not answer, so the screen goes off while the GPU still
-    /// works. The bound is a timer off the main thread, so what the main
-    /// thread is doing cannot move it.
-    ///
-    /// iOS first denies the app the GPU 2.73 s after the edge at the earliest
-    /// (measured over five edges on an iPad: 2.73 to 3.26 s, and 4.1 to 4.7 s
-    /// after the app resigns active), and a hold that lands before that costs
-    /// the guest nothing. 1.5 s leaves 1.2 s. The hold is not taken when the
-    /// app resigns active, 0.8 to 1.7 s before the edge, because the app
-    /// resigns active for a pulled-down shade or a call banner as well, and
-    /// freezing the guest's graphics for a user who stays would be wrong.
-    static let gpuHoldBound = DispatchTimeInterval.milliseconds(1500)
-
     private(set) var phase = Phase.foreground {
         didSet {
             guard phase != oldValue else { return }
@@ -251,11 +162,6 @@ final class BackgroundController {
     /// would end the suspension, and a quiesce would write the RAM image the
     /// device has no room for.
     private(set) var spaceHeld = false
-    /// The Android screen this controller turned off, to turn on again.
-    private var screenTurnedOff = false
-    /// What keeps the process scheduled while a hold an automation launch put
-    /// off has not landed.
-    private var holdDelayScheduled: (any BackgroundCancellable)?
 
     init(
         effects: any BackgroundEffects,
@@ -279,10 +185,6 @@ final class BackgroundController {
             phase = .quiesced
             return
         }
-        if chosen == .keepRunning && effects.jobActive {
-            enterBackgroundWithJob(until: deadline)
-            return
-        }
         holdGPU(before: deadline)
         switch chosen {
         case .pictureInPicture
@@ -294,70 +196,9 @@ final class BackgroundController {
             } else {
                 awaitPictureInPicture()
             }
-        case .off, .pictureInPicture, .keepRunning:
+        case .off, .pictureInPicture:
             quiesce(reason: "background", until: deadline)
         }
-    }
-
-    /// The guest keeps running for a job, with the GPU held for the whole stay.
-    /// An Android screen that stays on keeps the guest busy, and with it off
-    /// the guest suspends itself and only its wakelock holders and alarms run,
-    /// as on a phone. The screen goes off before the GPU is held: its
-    /// turning off draws, and a visible app that is drawing when the hold
-    /// lands has its render and upload threads waiting on a GPU that does not
-    /// answer, so it cannot handle the framework's pause and the screen-off
-    /// broadcast, and Android kills it as not responding. A screen that is off
-    /// already is left as it is, which the return leaves as well.
-    ///
-    /// The hold has its own bound, armed before anything here can wait: it is
-    /// taken when the screen is off or `gpuHoldBound` after the edge, whichever
-    /// comes first, and neither the wait for the screen nor the guest's
-    /// storage settling afterwards can delay it.
-    private func enterBackgroundWithJob(until deadline: DispatchTime) {
-        let delay = effects.automationHoldDelay
-        armGPUHold(delay: delay)
-        if effects.guestIsAndroid {
-            turnAndroidScreenOff(before: deadline)
-        }
-        // A launch that asked for a later hold keeps it later.
-        if delay <= 0 {
-            holdGPU(before: deadline)
-        }
-        effects.flushGuest(until: deadline)
-        effects.setPageCacheTrimming(true)
-        phase = .jobRunning
-    }
-
-    private func turnAndroidScreenOff(before deadline: DispatchTime) {
-        guard effects.guestDisplayActive != false else {
-            print("Kernarium: guest display already off")
-            return
-        }
-        effects.pressPowerKey()
-        screenTurnedOff = true
-        // A launch that puts the hold off to measure it does not wait for the
-        // screen, which would move the hold it asked for.
-        guard effects.automationHoldDelay <= 0 else { return }
-        let limit = min(deadline, DispatchTime.now() + Self.gpuHoldBound)
-        let started = DispatchTime.now()
-        let off = effects.waitForGuestDisplayOff(until: limit)
-        let milliseconds = (
-            DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds
-        ) / 1_000_000
-        print(
-            off
-                ? "Kernarium: guest display off after \(milliseconds) ms"
-                : "Kernarium: guest display still on after \(milliseconds) ms; holding the GPU"
-        )
-    }
-
-    /// The job ended: its time ran out, the user stopped it, or iOS
-    /// expired it. In the background nothing keeps the process running any
-    /// more, so the guest pauses; in the foreground it carries on.
-    func jobDidEnd() {
-        guard phase == .jobRunning else { return }
-        effects.setPageCacheTrimming(false)
-        quiesce(reason: "job ended")
     }
 
     /// Whether the guest is running as far as the policy can say: it has not
@@ -380,10 +221,6 @@ final class BackgroundController {
             holdGPU()
             effects.stopPictureInPicture()
             phase = .quiesced
-        case .jobRunning:
-            // The job's GPU hold stays; the guest no longer needs trimming.
-            effects.setPageCacheTrimming(false)
-            phase = .quiesced
         case .awaitingPictureInPicture:
             endWait()
             phase = .quiesced
@@ -404,11 +241,15 @@ final class BackgroundController {
         }
     }
 
-    /// The Picture in Picture window is on screen.
-    func pictureInPictureDidStart() {
-        guard phase == .awaitingPictureInPicture else { return }
+    /// The Picture in Picture window is on screen. A window iOS shows after the
+    /// policy gave up waiting for it (the guest is quiesced) is not taken, and
+    /// the window closes.
+    @discardableResult
+    func pictureInPictureDidStart() -> Bool {
+        guard phase == .awaitingPictureInPicture else { return phase != .quiesced }
         endWait()
         keepGuestRunning()
+        return true
     }
 
     /// iOS would not show the window.
@@ -429,7 +270,7 @@ final class BackgroundController {
             endKeptRunning()
             holdGPU()
             quiesce(reason: "picture in picture closed")
-        case .foreground, .jobRunning, .quiesced:
+        case .foreground, .quiesced:
             break
         }
     }
@@ -453,9 +294,6 @@ final class BackgroundController {
         case .keptRunning:
             effects.setPageCacheTrimming(true)
             effects.setBackgroundThrottle(true)
-        case .jobRunning:
-            // iOS already runs a continued task at background priority.
-            effects.setPageCacheTrimming(true)
         case .foreground, .awaitingPictureInPicture, .quiesced:
             break
         }
@@ -463,22 +301,13 @@ final class BackgroundController {
 
     func willEnterForeground() {
         endWait()
-        endHoldDelay()
         if phase == .keptRunning {
             endKeptRunning()
-        }
-        if phase == .jobRunning {
-            effects.setPageCacheTrimming(false)
         }
         effects.gpuHold.release()
         if guestQuiesced {
             effects.resumeGuest()
             guestQuiesced = false
-        }
-        // The screen needs the GPU and a running guest, so it comes last.
-        if screenTurnedOff {
-            effects.pressPowerKey()
-            screenTurnedOff = false
         }
         phase = .foreground
     }
@@ -487,31 +316,6 @@ final class BackgroundController {
     /// `deadline`, the edge's, when there is one.
     private func holdGPU(before deadline: DispatchTime? = nil) {
         effects.gpuHold.hold(before: deadline)
-        endHoldDelay()
-    }
-
-    /// Arms the bound of a job's hold: `gpuHoldBound` after the edge, or, when
-    /// an automation launch asked for the hold after a delay, that long after
-    /// it. Only a job is delayed: the other modes release or keep the GPU on
-    /// their own terms.
-    private func armGPUHold(delay: TimeInterval) {
-        guard delay > 0 else {
-            effects.gpuHold.arm(after: Self.gpuHoldBound.seconds)
-            return
-        }
-        print("Kernarium: automation holds the GPU \(delay) s after the edge")
-        let scheduled = effects.keepScheduled(named: "gpu-hold-delay")
-        holdDelayScheduled = scheduled
-        // Ending the wait twice is harmless, so the hold that landed may end
-        // it here and the return again.
-        effects.gpuHold.arm(after: delay) {
-            Task { @MainActor in scheduled.cancel() }
-        }
-    }
-
-    private func endHoldDelay() {
-        holdDelayScheduled?.cancel()
-        holdDelayScheduled = nil
     }
 
     private func awaitPictureInPicture() {
@@ -556,19 +360,5 @@ final class BackgroundController {
         startDeadline = nil
         keepScheduled?.cancel()
         keepScheduled = nil
-    }
-}
-
-private extension DispatchTimeInterval {
-    /// The interval in seconds, for the timers that take them.
-    var seconds: TimeInterval {
-        switch self {
-        case .seconds(let value): TimeInterval(value)
-        case .milliseconds(let value): TimeInterval(value) / 1_000
-        case .microseconds(let value): TimeInterval(value) / 1_000_000
-        case .nanoseconds(let value): TimeInterval(value) / 1_000_000_000
-        case .never: .infinity
-        @unknown default: .infinity
-        }
     }
 }

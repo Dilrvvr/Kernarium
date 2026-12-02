@@ -8,6 +8,7 @@
 namespace {
 
 using uml::audio::OutputCycle;
+using uml::audio::OutputCycles;
 using uml::audio::PlaybackParameters;
 using uml::testing::require;
 
@@ -61,6 +62,88 @@ void degenerateParametersAreHarmless()
         "a stream without a rate asks for nothing");
 }
 
+// The output device keeps one cycle for the process: with two outputs it is the
+// shortest either asks, so that a stream with a deep buffer never lengthens
+// the cycle of one that needs a short one, and an output that asks nothing
+// does not count.
+void theProcessRunsAtTheShortestCycleAsked()
+{
+    OutputCycles cycles;
+    require(cycles.shortest() == 0.0, "nothing asked, nothing set");
+    const double deep = OutputCycle::seconds(stream(1920, 4));
+    const double quick = OutputCycle::seconds(stream(240, 4));
+    cycles.ask(1, deep);
+    require(cycles.shortest() == deep, "a lone deep stream runs at its cycle");
+    cycles.ask(0, quick);
+    require(cycles.shortest() == quick,
+        "the stream that needs the short cycle gets it");
+    cycles.ask(1, quick / 2.0);
+    require(cycles.shortest() == quick / 2.0, "either stream may be the shorter");
+    cycles.ask(1, 0.0);
+    require(cycles.shortest() == quick, "an output that ends asks nothing");
+    cycles.ask(0, 0.0);
+    cycles.ask(1, deep);
+    require(cycles.shortest() == deep,
+        "the deep stream's cycle returns once the other has ended");
+    cycles.ask(1, -1.0);
+    require(cycles.shortest() == 0.0, "a negative ask is no ask");
+}
+
+// A request that ends leaves the device at a cycle some output no longer asks:
+// the cycle of the outputs that remain is the one to set. With no output left
+// the device keeps what it has.
+void aWithdrawnRequestLetsTheSurvivorApply()
+{
+    OutputCycles cycles;
+    const double deep = OutputCycle::seconds(stream(1920, 4));
+    const double quick = OutputCycle::seconds(stream(240, 4));
+    require(cycles.set(0, quick) == quick,
+        "the first stream's cycle is set when it asks");
+    cycles.applied(quick);
+    require(cycles.set(1, deep) == 0.0,
+        "a deeper stream leaves the device at the short cycle");
+    require(cycles.set(0, 0.0) == deep,
+        "the first stream's release lets the second's cycle apply");
+    cycles.applied(deep);
+    require(cycles.set(1, 0.0) == 0.0,
+        "the last request that ends leaves the device where it is");
+}
+
+// A guest that recovers from an underrun releases its stream and starts it
+// again without setting it up: the request its release withdrew is asked
+// again, and sets the cycle the other stream's request had left.
+void aStreamThatStartsAgainAsksAgain()
+{
+    OutputCycles cycles;
+    const double deep = OutputCycle::seconds(stream(1920, 4));
+    const double quick = OutputCycle::seconds(stream(240, 4));
+    require(cycles.set(0, quick) == quick);
+    cycles.applied(quick);
+    require(cycles.set(1, deep) == 0.0);
+    require(cycles.set(0, 0.0) == deep);
+    cycles.applied(deep);
+    require(cycles.set(0, quick) == quick,
+        "the stream that starts again gets its short cycle back");
+    cycles.applied(quick);
+    require(cycles.set(0, quick) == 0.0,
+        "an ask for the cycle the device runs at changes nothing");
+}
+
+// A write the device refused leaves it at the cycle it had: the output that
+// asked is not told the device is where it asked, and asks again.
+void aRefusedCycleIsAskedAgain()
+{
+    OutputCycles cycles;
+    const double quick = OutputCycle::seconds(stream(240, 4));
+    require(cycles.set(0, quick) == quick);
+    // The device refused: nothing is recorded as applied.
+    require(cycles.set(0, quick) == quick,
+        "the cycle is asked for again until the device takes it");
+    cycles.applied(quick);
+    require(cycles.set(0, quick) == 0.0,
+        "and not again once it has");
+}
+
 } // namespace
 
 int main()
@@ -68,5 +151,9 @@ int main()
     cycleIsAQuarterOfTheGuestBuffer();
     cycleIsBounded();
     degenerateParametersAreHarmless();
+    theProcessRunsAtTheShortestCycleAsked();
+    aWithdrawnRequestLetsTheSurvivorApply();
+    aStreamThatStartsAgainAsksAgain();
+    aRefusedCycleIsAskedAgain();
     return 0;
 }

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <vector>
 
 using uml::testing::a64::indirect_branch;
 
@@ -290,6 +291,35 @@ void frame_shape_saves_and_restores_host_chain_registers() {
           "persistent linked-block epilogue changed");
 }
 
+void exits_share_one_epilogue() {
+  constexpr std::uint64_t pc = 0x5a00'8000;
+  constexpr std::array guest{
+      0xb400'0040U, // cbz x0, #8
+      0xd400'0001U, // svc #0
+  };
+  const auto compiled = jit_test::compile_block(pc, guest);
+  const auto code = std::span<const std::uint32_t>{compiled.words}.first(
+      compiled.executable_words);
+  constexpr std::uint32_t ret = 0xd65f'03c0U;
+  constexpr std::uint32_t store_budget = 0xf900'0274U; // str x20, [x19]
+  /* The block's two exits restore the frame in one place. */
+  require(count_word(code, ret) == 1 && count_word(code, store_budget) == 1,
+          "exits repeat the frame epilogue");
+  const auto release = static_cast<std::size_t>(
+      std::find(code.begin(), code.end(), ret) - code.begin());
+  require(release >= 4 && code[release - 4] == store_budget,
+          "epilogue does not begin at the budget store");
+  std::size_t branches_to_it = 0;
+  for (std::size_t index = 0; index < code.size(); ++index) {
+    if ((code[index] & 0xfc00'0000U) != 0x1400'0000U)
+      continue;
+    const auto target = immediate_branch_target(code[index], index);
+    branches_to_it += target.has_value() &&
+        *target == static_cast<std::int64_t>(release - 4U);
+  }
+  require(branches_to_it >= 1, "a later exit does not reach the epilogue");
+}
+
 void memory_base_x8_loads_from_cpu_state() {
   constexpr std::uint64_t pc = 0x5a00'4000;
   constexpr std::array guest{
@@ -314,20 +344,23 @@ void direct_success_path_has_scheduled_remaining_budget() {
 
   const auto resident_words =
       successful_path_words(resident, resident_literal.source);
-  require(resident_words == 11,
+  require(resident_words == 9,
           "direct successful path word count changed");
   require(resident_literal.source + 2U < resident.size() &&
               resident[resident_literal.source + 1U] == 0xd100'0694U &&
-              resident[resident_literal.source + 2U] == 0xa940'2590U,
-          "direct path does not schedule SUB before its paired metadata load");
-  require(count_word(resident, 0xb940'298dU) == 1 &&
-              count_word(resident, 0x9ad5'25adU) == 1 &&
-              count_word(resident, 0xf940'098dU) == 1,
-          "direct path does not validate and load the compact link record");
+              resident[resident_literal.source + 2U] == 0xa940'b589U,
+          "direct path does not schedule SUB before its paired link load");
+  /* ldr w16, [x12, #40]; lsrv x16, x16, x21: the selector test. The entry
+   * comes with the count in the pair and has no test of its own. */
+  require(count_word(resident, 0xb940'2990U) == 1 &&
+              count_word(resident, 0x9ad5'2610U) == 1 &&
+              count_word(resident, 0xf940'098dU) == 0,
+          "direct path does not validate the compact link record by its "
+          "selector alone");
   require(count_word(resident, 0xeb09'029fU) == 1,
           "direct path does not compare remaining budget with target count");
   const auto selector_fallback = require_unique_instruction(
-      resident, 0xff00'001fU, 0xb400'000dU,
+      resident, 0xff00'001fU, 0x3600'0010U,
       "direct path does not have one selector fallback");
   const auto fairness_fallback = require_unique_instruction(
       resident, 0xff00'001fU, 0x5400'0003U,
@@ -360,10 +393,10 @@ void conditional_arms_each_use_the_persistent_path() {
   constexpr std::array guest{0x5400'0040U}; // b.eq pc + 8
   const auto compiled = jit_test::compile_linked_block(pc, guest);
   const auto hot = hot_code(compiled);
-  require(count_word(hot, 0xa940'2590U) == 2 &&
-              count_word(hot, 0xb940'298dU) == 2 &&
-              count_word(hot, 0x9ad5'25adU) == 2 &&
-              count_word(hot, 0xf940'098dU) == 2,
+  require(count_word(hot, 0xa940'b589U) == 2 &&
+              count_word(hot, 0xb940'2990U) == 2 &&
+              count_word(hot, 0x9ad5'2610U) == 2 &&
+              count_word(hot, 0xf940'098dU) == 0,
           "conditional branch does not validate both compact link records");
   require(count_word(hot, 0xd100'0694U) == 2 &&
               count_word(hot, 0x9100'0694U) == 2,
@@ -426,7 +459,7 @@ void pic_success_path_has_scheduled_remaining_budget() {
 
   const auto resident_words =
       successful_path_words(resident, resident_literal.source);
-  require(resident_words == 17,
+  require(resident_words == 15,
           "PIC successful path word count changed");
   require(resident_literal.source + 2U < resident.size() &&
               resident[resident_literal.source + 1U] == 0xd100'0694U &&
@@ -435,7 +468,7 @@ void pic_success_path_has_scheduled_remaining_budget() {
   require(count_word(resident, 0xeb09'029fU) == 1,
           "PIC path does not compare remaining budget with target count");
   const auto selector_fallback = require_unique_instruction(
-      resident, 0xff00'001fU, 0xb400'000dU,
+      resident, 0xff00'001fU, 0x3600'0010U,
       "PIC path does not have one selector fallback");
   const auto fairness_fallback = require_unique_instruction(
       resident, 0xff00'001fU, 0x5400'0003U,
@@ -448,11 +481,23 @@ void pic_success_path_has_scheduled_remaining_budget() {
   const auto undo = require_unique_instruction(
       resident, 0xffff'ffffU, 0x9100'0694U,
       "PIC path does not have exactly one cold budget undo");
-  const auto miss_jump = require_unique_instruction(
-      resident, 0x7c00'0000U, 0x1400'0000U,
-      "PIC miss does not have one branch to the shared undo");
-  require(require_branch_target(resident, miss_jump,
-                                "PIC miss undo branch is invalid") == undo,
+  /* Two unconditional branches: the miss to the shared undo, and the hit of
+   * the executor's target table back to the matched path, which the lookup
+   * placed after the BR rejoins. */
+  std::vector<std::size_t> jumps;
+  for (std::size_t index = 0; index < resident.size(); ++index)
+    if ((resident[index] & 0x7c00'0000U) == 0x1400'0000U)
+      jumps.push_back(index);
+  require(jumps.size() == 2, "PIC does not have its miss and table-hit jumps");
+  const auto matched = require_unique_instruction(
+      resident, 0xffff'ffffU, 0xa940'b589U, // ldp x9, x13, [x12, #8]
+      "PIC path does not have one matched-record load");
+  const auto first_target = require_branch_target(
+      resident, jumps[0], "PIC jump is invalid");
+  const auto second_target = require_branch_target(
+      resident, jumps[1], "PIC jump is invalid");
+  require((first_target == undo && second_target == matched) ||
+              (first_target == matched && second_target == undo),
           "PIC miss does not rejoin at the shared cold undo");
   const auto fallback_target = require_branch_target(
       resident, selector_fallback, "PIC fallback target is invalid");
@@ -475,6 +520,7 @@ int main() {
   two_pointer_literals_use_the_fixed_capacity_pool();
   two_out_of_range_literals_use_independent_cold_fallbacks();
   frame_shape_saves_and_restores_host_chain_registers();
+  exits_share_one_epilogue();
   memory_base_x8_loads_from_cpu_state();
   direct_success_path_has_scheduled_remaining_budget();
   conditional_arms_each_use_the_persistent_path();

@@ -135,46 +135,24 @@
         }
       }
     },
-    "%@ is installed in the virtual machine, but not all of its data files were copied. The app may not work without them." : {
+    "%@ is free. Free up space, then resume: %@ needs %@ free." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@を仮想マシンにインストールしましたが、一部のデータファイルはコピーされていません。データファイルがないと、アプリが動作しない場合があります。"
+            "value" : "空き容量は%1$@です。容量を空けてから再開してください。%2$@には%3$@の空き容量が必要です。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@已安装到虚拟机中，但并非所有数据文件都已拷贝。没有这些文件，应用可能无法运行。"
+            "value" : "可用空间为%1$@。请释放空间后继续，%2$@需要%3$@可用空间。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@已安裝到虛擬機器中，但並非所有資料檔案都已拷貝。沒有這些檔案，應用程式可能無法運作。"
-          }
-        }
-      }
-    },
-    "%@ is installed in the virtual machine, but not all of its data files were copied. The app may not work without them. Install the file again to copy them." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@を仮想マシンにインストールしましたが、一部のデータファイルはコピーされていません。データファイルがないと、アプリが動作しない場合があります。コピーするには、このファイルをもう一度インストールしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@已安装到虚拟机中，但并非所有数据文件都已拷贝。没有这些文件，应用可能无法运行。请再次安装此文件以拷贝这些文件。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@已安裝到虛擬機器中，但並非所有資料檔案都已拷貝。沒有這些檔案，應用程式可能無法運作。請再次安裝此檔案以拷貝這些檔案。"
+            "value" : "可用空間為%1$@。請釋出空間後繼續，%2$@需要%3$@可用空間。"
           }
         }
       }
@@ -1109,7 +1087,7 @@
       }
     },
     "120 Hz" : {
-      "comment" : "The title of the first group in Home's Performance section, above AOT and JIT, on a screen that can show more than 60 frames a second: the display Android gets is 120 Hz. The unit is kept by every language.",
+      "comment" : "The title of a group in Home's Performance section, below JIT's status and above AOT, on a screen that can show more than 60 frames a second: the display Android gets is 120 Hz. The unit is kept by every language.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1127,6 +1105,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "120 Hz"
+          }
+        }
+      }
+    },
+    "A copy signed by someone else is installed. Uninstall it in Android first." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "別の署名者によるバージョンがインストールされています。先にAndroidでアンインストールしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已安装由他人签名的版本。请先在Android中将其卸载。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已安裝由他人簽署的版本。請先在Android中將其解除安裝。"
           }
         }
       }
@@ -1175,28 +1175,6 @@
         }
       }
     },
-    "A message sent earlier may or may not have reached Android. Check before you send it again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "以前に送信したSMSがAndroidに届いたかどうかはわかりません。もう一度送信する前に、届いていないか確認してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "之前发送的短信可能已送达Android，也可能没有。再次发送前，请先查看是否已收到。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "先前傳送的簡訊可能已送達Android，也可能沒有。再次傳送前，請先查看是否已收到。"
-          }
-        }
-      }
-    },
     "A name can have at most %lld characters." : {
       "localizations" : {
         "ja" : {
@@ -1241,68 +1219,24 @@
         }
       }
     },
-    "A name has at most %lld characters, and no line breaks, tabs or other control characters." : {
+    "A new snapshot takes no space. It grows as Android changes data, by a lot after an Android update." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "名前は%lld文字以内で、改行、タブ、その他の制御文字は使用できません。"
+            "value" : "新しいスナップショットは容量を使いません。Androidがデータを変更するにつれて増え、Androidのアップデート後は大きく増えます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "名称最多%lld个字符，且不能包含换行符、制表符或其他控制字符。"
+            "value" : "新快照不占用空间。它会随着Android更改数据而增大，Android更新后会增大很多。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "名稱最多%lld個字元，且不能包含換行、定位字元或其他控制字元。"
-          }
-        }
-      }
-    },
-    "A new snapshot takes no space. It grows as the virtual machine changes after it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新しいスナップショットは容量を使いません。そのあと仮想マシンが変化するにつれて増えていきます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新快照不占用空间，之后随着虚拟机的变化而增大。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新快照不佔用空間，之後會隨著虛擬機器的變化而增加。"
-          }
-        }
-      }
-    },
-    "A new snapshot takes no space. When Android later changes or deletes data, the snapshot keeps the old version, so it grows as the virtual machine is used, and by a lot after an update of Android." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新しいスナップショットは容量を使いません。その後Androidがデータを変更または削除すると、スナップショットは古いバージョンを保持するため、仮想マシンを使うにつれて増え、Androidをアップデートしたあとは大きく増えます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新快照不占用空间。之后Android更改或删除数据时，快照会保留旧版本，因此它会随着虚拟机的使用而增大，Android更新后会增大很多。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新快照不佔用空間。之後Android變更或刪除資料時，快照會保留舊版本，因此會隨著虛擬機器的使用而增加，Android更新後會大幅增加。"
+            "value" : "新快照不佔用空間。它會隨著Android變更資料而增加，Android更新後會大幅增加。"
           }
         }
       }
@@ -1435,50 +1369,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "快照回復未完成，且其快照已遺失或損毀。"
-          }
-        }
-      }
-    },
-    "A tap on the icon opens “%@” in Android, and starts Android first if it isn’t running." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "アイコンをタップするとAndroidで“%@”が開きます。Androidが実行中でなければ先に起動します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "轻点图标会在Android中打开“%@”；如果Android未运行，会先启动它。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "點一下圖像會在Android中打開「%@」；如果Android未執行，會先啟動它。"
-          }
-        }
-      }
-    },
-    "A version of this app signed by someone else is installed. Uninstall it in the virtual machine first." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "他の署名者によるこのアプリのバージョンがインストールされています。先に仮想マシンでアンインストールしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已安装由他人签名的此应用版本。请先在虚拟机中将其卸载。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已安裝由他人簽署的此應用程式版本。請先在虛擬機器中將其解除安裝。"
           }
         }
       }
@@ -1638,6 +1528,72 @@
         }
       }
     },
+    "All its data and its %lld snapshots are deleted. This can’t be undone." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべてのデータと%lld件のスナップショットが削除されます。この操作は取り消せません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其所有数据和%lld个快照都将被删除。此操作无法撤销。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其所有資料和%lld個快照都會被刪除。此動作無法還原。"
+          }
+        }
+      }
+    },
+    "All its data and its snapshot are deleted. This can’t be undone." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべてのデータとスナップショットが削除されます。この操作は取り消せません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其所有数据和快照都将被删除。此操作无法撤销。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其所有資料和快照都會被刪除。此動作無法還原。"
+          }
+        }
+      }
+    },
+    "All its data is deleted. This can’t be undone." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべてのデータが削除されます。この操作は取り消せません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其所有数据都将被删除。此操作无法撤销。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其所有資料都會被刪除。此動作無法還原。"
+          }
+        }
+      }
+    },
     "All snapshots" : {
       "localizations" : {
         "ja" : {
@@ -1656,6 +1612,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "所有快照"
+          }
+        }
+      }
+    },
+    "Allow Bluetooth access" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bluetoothへのアクセスを許可"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许访问蓝牙"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允許取用藍牙"
           }
         }
       }
@@ -1726,6 +1704,28 @@
         }
       }
     },
+    "An earlier message may not have reached Android. Check before sending it again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以前のSMSがAndroidに届いていない可能性があります。もう一度送信する前に確認してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "之前的短信可能未送达Android。再次发送前请先查看。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先前的簡訊可能未送達Android。再次傳送前請先查看。"
+          }
+        }
+      }
+    },
     "Andarium" : {
       "comment" : "The name of the app.",
       "localizations" : {
@@ -1749,6 +1749,29 @@
         }
       }
     },
+    "Andarium can’t use the location" : {
+      "comment" : "Title of the notice shown when Android asks for the location and iOS does not allow Andarium to use it.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andariumは位置情報を使用できません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium无法使用位置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium無法使用位置"
+          }
+        }
+      }
+    },
     "Andarium contains machine code translated from the libraries of the Android system it runs, so that those libraries start and run faster. The translated code is derived from the original libraries and stays under their licences: Apache License 2.0 for the Android Open Source Project and LineageOS, and the BSD, MIT, zlib and other licences of the libraries they include. Every notice that applies to a translated library is listed under Translated system libraries." : {
       "comment" : "Paragraph on the Android Open Source Project page of Acknowledgements about the translated system libraries. The last words are the title of the row below it, Translated system libraries.",
       "localizations" : {
@@ -1768,56 +1791,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium包含由其所執行之Android系統的程式庫轉譯而成的機器碼，使這些程式庫啟動更快、執行更快。轉譯後的程式碼衍生自原始程式庫，仍受其授權約束：Android Open Source Project和LineageOS採用Apache License 2.0，它們所含的程式庫則採用BSD、MIT、zlib及其他授權。適用於每個轉譯後的程式庫的所有聲明，皆列於「轉譯的系統程式庫」之下。"
-          }
-        }
-      }
-    },
-    "Andarium could not finish restoring the snapshot from %@. Starting finishes it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andariumは%@のスナップショットの復元を完了できませんでした。起動すると復元が完了します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium未能完成恢复%@的快照。启动将完成恢复。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium未能完成回復%@的快照。啟動將完成回復。"
-          }
-        }
-      }
-    },
-    "Andarium could not finish restoring “%@” from %@. Starting finishes it." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Andarium could not finish restoring “%1$@” from %2$@. Start finishes it."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andariumは“%1$@”（%2$@）の復元を完了できませんでした。起動すると復元が完了します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium未能完成恢复“%1$@”（%2$@）。启动将完成恢复。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium未能完成回復「%1$@」（%2$@）。啟動將完成回復。"
           }
         }
       }
@@ -1888,6 +1861,28 @@
         }
       }
     },
+    "Andarium is not allowed to use Bluetooth. Turning this on offers to open Settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AndariumはBluetoothの使用を許可されていません。オンにすると“設定”を開くよう案内されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium未获准使用蓝牙。打开此开关会提示你前往“设置”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium未獲允許使用藍牙。開啟此開關會提示你前往「設定」。"
+          }
+        }
+      }
+    },
     "Andarium is not allowed to use the camera. Turning this on offers to open Settings." : {
       "localizations" : {
         "ja" : {
@@ -1950,28 +1945,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium未獲允許使用麥克風。開啟此開關會提示你前往「設定」。"
-          }
-        }
-      }
-    },
-    "Andarium system image is updated to %@. The next start finishes the update and takes a little longer." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andariumのシステムイメージが%@にアップデートされました。次回の起動でアップデートが完了するため、通常より少し時間がかかります。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium系统镜像已更新到%@。下次启动将完成更新，耗时会稍长一些。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium系統映像檔已更新到%@。下次啟動將完成更新，所需時間會稍長一些。"
           }
         }
       }
@@ -2064,70 +2037,93 @@
         }
       }
     },
-    "Android apps appear in Search while this is on. They stay available in Shortcuts and Siri when it’s off." : {
+    "Android asked for it. Allow Location for Andarium in Settings." : {
+      "comment" : "Detail of the notice shown when iOS does not allow Andarium the location. Settings is the iOS Settings app; Location is the name of the setting under Andarium there.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "オンの間は、Androidアプリが検索に表示されます。オフにしても、“ショートカット”とSiriでは引き続き使えます。"
+            "value" : "Androidが位置情報を要求しました。“設定”でAndariumの“位置情報”を許可してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "开启时，Android应用会出现在搜索中。关闭后，仍可在“快捷指令”和Siri中使用。"
+            "value" : "Android请求了位置。请在“设置”中允许Andarium使用“位置”。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "開啟時，Android應用程式會出現在「搜尋」中。關閉後，仍可在「捷徑」和Siri中使用。"
+            "value" : "Android要求取得位置。請在「設定」中允許Andarium使用「位置」。"
           }
         }
       }
     },
-    "Android can’t reach the internet over %@. Allow wireless data for Andarium in Settings." : {
-      "comment" : "Text of the notice shown when iOS blocks Andarium's Wi-Fi. The argument is the name Wi-Fi. Wireless Data is the name of the setting under Andarium in the iOS Settings app.",
+    "Android asked for this device’s location." : {
+      "comment" : "Detail of the notice shown when Android asks for the location while Location is off. It has a Turn On button.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidは%@でインターネットに接続できません。“設定”でAndariumにワイヤレスデータの使用を許可してください。"
+            "value" : "Androidがこのデバイスの位置情報を要求しました。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android无法通过%@访问互联网。请在“设置”中允许Andarium使用无线数据。"
+            "value" : "Android请求获取此设备的位置。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android無法透過%@連線到網際網路。請在「設定」中允許Andarium使用無線數據。"
+            "value" : "Android要求取得此裝置的位置。"
           }
         }
       }
     },
-    "Android can’t reach the internet over cellular data. Turn on Cellular Data for Andarium in Settings." : {
-      "comment" : "Text of the notice shown when iOS blocks Andarium's cellular data. Cellular Data is the name of the switch under Andarium in the iOS Settings app.",
+    "Android asked for your location. Turn them on in Settings, under Privacy & Security." : {
+      "comment" : "Detail of the notice shown when Android asks for the location and Location Services are off on the device. Settings is the iOS Settings app; Privacy & Security is its page.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidはモバイルデータ通信でインターネットに接続できません。“設定”でAndariumの“モバイルデータ通信”をオンにしてください。"
+            "value" : "Androidが位置情報を要求しました。“設定”の“プライバシーとセキュリティ”で位置情報サービスをオンにしてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android无法通过蜂窝数据访问互联网。请在“设置”中为Andarium打开“蜂窝数据”。"
+            "value" : "Android请求了位置。请在“设置”的“隐私与安全性”中打开定位服务。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android無法透過行動數據連線到網際網路。請在「設定」中為Andarium開啟「行動數據」。"
+            "value" : "Android要求取得位置。請在「設定」的「隱私權與安全性」中開啟定位服務。"
+          }
+        }
+      }
+    },
+    "Android asks before a new computer or app connects. This turns off when Android stops or USB debugging goes off." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいコンピュータやアプリが接続するときは、Androidが許可を求めます。Androidが停止するかUSBデバッグがオフになると、この機能はオフになります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新的电脑或应用连接时，Android会请求允许。Android停止或USB调试关闭后，此功能会关闭。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新的電腦或應用程式連線時，Android會要求允許。Android停止或USB偵錯關閉後，此功能會關閉。"
           }
         }
       }
@@ -2176,52 +2172,6 @@
         }
       }
     },
-    "Android did not finish starting with root, so it starts without root until you choose. Try root again, or turn it off." : {
-      "comment" : "Text of Home's card after a start with root ended before Android finished starting.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "rootでのAndroidの起動が完了しなかったため、選択するまでrootなしで起動します。もう一度rootを試すか、オフにしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用Root启动Android未能完成，因此在你做出选择之前将不使用Root启动。你可以再次尝试Root，或将其关闭。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用Root啟動Android未能完成，因此在你做出選擇之前將不使用Root啟動。你可以再次嘗試Root，或將其關閉。"
-          }
-        }
-      }
-    },
-    "Android did not finish starting with root, so root was turned off. You can turn it on again under Root." : {
-      "comment" : "Text of Home's card after a start with root failed and root was turned off with it.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "rootでのAndroidの起動が完了しなかったため、rootをオフにしました。「root」の項目からもう一度オンにできます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用Root启动Android未能完成，因此已关闭Root。你可以在“Root”中重新开启。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用Root啟動Android未能完成，因此已關閉Root。你可以在「Root」中重新開啟。"
-          }
-        }
-      }
-    },
     "Android did not power off." : {
       "localizations" : {
         "ja" : {
@@ -2244,6 +2194,28 @@
         }
       }
     },
+    "Android didn’t accept Andarium’s key. Restart Android and try again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AndroidがAndariumのキーを受け付けませんでした。Androidを再起動してからお試しください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android未接受Andarium的密钥。请重启Android后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android未接受Andarium的密鑰。請重新啟動Android後再試一次。"
+          }
+        }
+      }
+    },
     "Android didn’t answer. Showing the list from %@." : {
       "localizations" : {
         "ja" : {
@@ -2262,28 +2234,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android沒有回應，目前顯示%@的列表。"
-          }
-        }
-      }
-    },
-    "Android didn’t confirm the message. Send it again to ask whether it arrived; it won’t arrive twice." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "AndroidでSMSの受信を確認できませんでした。もう一度送信すると届いたかどうかを確認でき、二重に届くことはありません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android未确认收到此短信。再次发送即可询问是否已送达，短信不会重复送达。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android未確認收到此簡訊。再次傳送即可詢問是否已送達，簡訊不會重複送達。"
           }
         }
       }
@@ -2372,6 +2322,74 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android處於復原模式"
+          }
+        }
+      }
+    },
+    "Android is offline. Allow wireless data for Andarium in Settings." : {
+      "comment" : "Text of the notice shown when iOS blocks Andarium's Wi-Fi. Wireless Data is the name of the setting under Andarium in the iOS Settings app.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidはオフラインです。“設定”でAndariumにワイヤレスデータの使用を許可してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android无法联网。请在“设置”中允许Andarium使用无线数据。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android無法連線。請在「設定」中允許Andarium使用無線數據。"
+          }
+        }
+      }
+    },
+    "Android is offline. Turn on Cellular Data for Andarium in Settings." : {
+      "comment" : "Text of the notice shown when iOS blocks Andarium's cellular data. Cellular Data is the name of the switch under Andarium in the iOS Settings app.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidはオフラインです。“設定”でAndariumの“モバイルデータ通信”をオンにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android无法联网。请在“设置”中为Andarium打开“蜂窝数据”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android無法連線。請在「設定」中為Andarium開啟「行動數據」。"
+          }
+        }
+      }
+    },
+    "Android is out of space. Free some up in Android, or add storage with Resize." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidの空き容量が足りません。Android内で容量を空けるか、“サイズを変更”でストレージを増やしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android的可用空间不足。请在Android中释放空间，或使用“调整大小”增加存储空间。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android的可用空間不足。請在Android中釋出空間，或使用「調整大小」增加儲存空間。"
           }
         }
       }
@@ -2508,6 +2526,75 @@
         }
       }
     },
+    "Android keeps running in a small window. Close it to pause Android." : {
+      "comment" : "The note under Home's Background section while Picture in Picture is chosen.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidは小さなウインドウで実行を続けます。閉じると一時停止します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android在小窗口中继续运行。关闭即可暂停。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android在小視窗中繼續執行。關閉即可暫停。"
+          }
+        }
+      }
+    },
+    "Android pauses while you are away." : {
+      "comment" : "The note under Home's Background section while Pause Android is chosen.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離れている間、Androidは一時停止します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开期间Android会暂停。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離開期間Android會暫停。"
+          }
+        }
+      }
+    },
+    "Android reaches every edge of the screen." : {
+      "comment" : "The line under the Whole screen choice of Screen area, on a display with no camera cutout (an iPad, the folding phone's inner display).",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidは画面の端まで表示されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android延伸到屏幕的每一边。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android延伸至螢幕的每一邊。"
+          }
+        }
+      }
+    },
     "Android receives it as an incoming text." : {
       "localizations" : {
         "ja" : {
@@ -2574,6 +2661,98 @@
         }
       }
     },
+    "Android stays clear of the bar at the bottom." : {
+      "comment" : "The line under the Safe area choice of Screen area, on a display with no camera cutout (an iPad, the folding phone's inner display).",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidは下部のバーを避けて表示されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android避开底部横条。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android避開底部橫條。"
+          }
+        }
+      }
+    },
+    "Android stays clear of the camera and the bar at the bottom." : {
+      "comment" : "The line under the Safe area choice of Screen area, on a display with a camera cutout. Android is the virtual machine's system.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidはカメラと下部のバーを避けて表示されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android避开摄像头和底部横条。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android避開相機和底部橫條。"
+          }
+        }
+      }
+    },
+    "Android stays in a small window" : {
+      "comment" : "The line under \"Picture in Picture\" in the \"When you leave\" menu.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidは小さなウインドウに表示されます"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android显示在小窗口中"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android顯示在小視窗中"
+          }
+        }
+      }
+    },
+    "Android takes every edge and is told where the camera is." : {
+      "comment" : "The line under the Whole screen choice of Screen area, on a display with a camera cutout.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidは画面の端まで使い、カメラの位置を伝えられます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android使用屏幕的每一边，并获知摄像头的位置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android使用螢幕的每一邊，並得知相機的位置。"
+          }
+        }
+      }
+    },
     "Android took too long. Try again, or open it from Android’s home screen." : {
       "localizations" : {
         "ja" : {
@@ -2618,47 +2797,24 @@
         }
       }
     },
-    "Android wasn’t shut down when the virtual machine last ran. Start the virtual machine and shut it down from Android, then take a snapshot." : {
+    "Android wasn’t shut down last time. Start it and shut it down from Android first." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仮想マシンが前回動作したとき、Androidは正常にシャットダウンされませんでした。仮想マシンを起動してAndroidからシャットダウンしてから、スナップショットを作成してください。"
+            "value" : "前回Androidは正常にシャットダウンされませんでした。先に起動して、Androidからシャットダウンしてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "虚拟机上次运行时，Android未正常关机。请启动虚拟机并从Android中将其关机，然后再创建快照。"
+            "value" : "Android上次未正常关机。请先启动它，然后从Android中关机。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "虛擬機器上次執行時，Android未正常關機。請啟動虛擬機器並從Android中將其關機，然後再建立快照。"
-          }
-        }
-      }
-    },
-    "Android will run this app more like older versions did. This may help an app that crashes, but it can also make the app behave differently. You can turn it off again here." : {
-      "comment" : "The message of the alert that asks before Old app compatibility is turned on for an app.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidがこのアプリを以前のバージョンに近い方法で実行します。クラッシュの解消に役立つことがありますが、アプリの動作が変わることもあります。ここでいつでもオフに戻せます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android会以更接近旧版本的方式运行此应用。这可能有助于解决闪退问题，但也可能让此应用表现不同。你可以随时在此处将其关闭。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android會以更接近舊版本的方式執行此應用程式。這可能有助於解決閃退問題，但也可能讓此應用程式表現不同。你可以隨時在這裡將其關閉。"
+            "value" : "Android上次未正常關機。請先啟動它，然後從Android中關機。"
           }
         }
       }
@@ -2707,24 +2863,24 @@
         }
       }
     },
-    "Android’s screen reader can: it speaks in its own voice, and your touches on Android’s screen go to it." : {
+    "Android’s screen reader can." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidのスクリーンリーダーなら読み上げられます。独自の音声で話し、Androidの画面へのタッチを受け取ります。"
+            "value" : "Androidのスクリーンリーダーなら読み上げられます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android的屏幕阅读器可以：它会用自己的声音朗读，你在Android屏幕上的触摸也会交给它。"
+            "value" : "Android的屏幕阅读器可以读取。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android的螢幕閱讀器可以：它會用自己的聲音朗讀，你在Android畫面上的觸碰也會交給它。"
+            "value" : "Android的螢幕閱讀器可以讀取。"
           }
         }
       }
@@ -2861,24 +3017,47 @@
         }
       }
     },
-    "Android’s screen reader speaks what you touch on Android’s screen. While it is on, VoiceOver is silent there and your touches go to the screen reader." : {
+    "Android’s screen reader replaces VoiceOver on Android’s screen." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidのスクリーンリーダーは、Androidの画面でタッチしたものを読み上げます。オンの間、その画面ではVoiceOverは読み上げず、タッチはスクリーンリーダーに届きます。"
+            "value" : "Androidの画面では、AndroidのスクリーンリーダーがVoiceOverの代わりになります。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android的屏幕阅读器会朗读你在Android屏幕上触摸的内容。开启后，旁白不再朗读Android屏幕，你的触摸会交给屏幕阅读器。"
+            "value" : "在Android屏幕上，Android的屏幕阅读器会取代旁白。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android的螢幕閱讀器會朗讀你在Android畫面上觸碰的內容。開啟後，旁白不再朗讀Android畫面，你的觸碰會交給螢幕閱讀器。"
+            "value" : "在Android畫面上，Android的螢幕閱讀器會取代旁白。"
+          }
+        }
+      }
+    },
+    "Android’s status bar stays below the camera." : {
+      "comment" : "The line under the Extend to bottom choice of Screen area, on a display with a camera cutout.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのステータスバーはカメラの下に表示されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android的状态栏保持在摄像头下方。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android的狀態列維持在相機下方。"
           }
         }
       }
@@ -3016,6 +3195,29 @@
         }
       }
     },
+    "Applies at the next start. Turn it off here, not with Magisk’s Uninstall." : {
+      "comment" : "Note under the Root section. Magisk's own button is Uninstall (アンインストール, 卸载, 解除安裝).",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次回の起動から有効です。オフにするときはここを使い、Magiskの“アンインストール”は使わないでください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次启动时生效。请在此处关闭，不要使用Magisk中的“卸载”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次啟動時生效。請在此處關閉，不要使用Magisk中的「解除安裝」。"
+          }
+        }
+      }
+    },
     "Approximate location" : {
       "localizations" : {
         "ja" : {
@@ -3061,48 +3263,47 @@
         }
       }
     },
-    "Apps you allow in Magisk can read and change everything in the virtual machine, including other apps’ data. Some apps don’t run on a rooted device. The official Magisk app is installed at the next start. You can turn root off whenever the virtual machine is stopped." : {
+    "Apps and files go into iCloud and computer backups." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アプリとファイルがiCloudとコンピュータのバックアップに含まれます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用和文件会纳入iCloud云备份和电脑备份。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "應用程式和檔案會納入iCloud備份和電腦備份。"
+          }
+        }
+      }
+    },
+    "Apps you allow in Magisk can read and change everything in the virtual machine, including other apps’ data. Some apps don’t run on a rooted device. You can turn root off whenever the virtual machine is stopped." : {
       "comment" : "Body of the alert that asks before root access is turned on.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Magiskで許可したアプリは、ほかのアプリのデータを含め、仮想マシン内のすべてを読み取り、変更できます。root化された端末では動作しないアプリもあります。次回の起動時に公式のMagiskアプリがインストールされます。rootは仮想マシンの停止中にいつでもオフにできます。"
+            "value" : "Magiskで許可したアプリは、ほかのアプリのデータを含め、仮想マシン内のすべてを読み取り、変更できます。root化された端末では動作しないアプリもあります。rootは仮想マシンの停止中にいつでもオフにできます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你在Magisk中允许的应用可以读取和更改虚拟机中的所有内容，包括其他应用的数据。有些应用无法在已Root的设备上运行。下次启动时会安装官方Magisk应用。虚拟机停止时，你可以随时关闭Root。"
+            "value" : "你在Magisk中允许的应用可以读取和更改虚拟机中的所有内容，包括其他应用的数据。有些应用无法在已Root的设备上运行。虚拟机停止时，你可以随时关闭Root。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你在Magisk中允許的應用程式可以讀取和更改虛擬機器中的所有內容，包括其他應用程式的資料。有些應用程式無法在已Root的裝置上執行。下次啟動時會安裝官方Magisk應用程式。虛擬機器停止時，你可以隨時關閉Root。"
-          }
-        }
-      }
-    },
-    "Apps you allow in Magisk can run as root. Takes effect at the next start." : {
-      "comment" : "Note under the Root section.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Magiskで許可したアプリがrootで動作できます。次回の起動から有効です。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你在Magisk中允许的应用可以以Root身份运行。下次启动时生效。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你在Magisk中允許的應用程式可以以Root身分執行。下次啟動時生效。"
+            "value" : "你在Magisk中允許的應用程式可以讀取和更改虛擬機器中的所有內容，包括其他應用程式的資料。有些應用程式無法在已Root的裝置上執行。虛擬機器停止時，你可以隨時關閉Root。"
           }
         }
       }
@@ -3243,6 +3444,29 @@
         }
       }
     },
+    "Background" : {
+      "comment" : "Home section: what Android does when the person leaves Andarium.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンド"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "后台"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "背景"
+          }
+        }
+      }
+    },
     "Backup" : {
       "comment" : "Home section about backups of the virtual machine's data.",
       "localizations" : {
@@ -3262,6 +3486,73 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "備份"
+          }
+        }
+      }
+    },
+    "Bluetooth is restricted" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bluetoothが制限されています"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "蓝牙受限"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "藍牙受到限制"
+          }
+        }
+      }
+    },
+    "Bluetooth is restricted on this device. Turning this on explains why." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスではBluetoothが制限されています。オンにすると理由が表示されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备上的蓝牙受到限制。打开此开关会说明原因。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此裝置上的藍牙受到限制。開啟此開關會說明原因。"
+          }
+        }
+      }
+    },
+    "Bluetooth LE" : {
+      "comment" : "The row under Capabilities that lets the virtual machine use Bluetooth Low Energy devices. LE stands for Low Energy.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bluetooth LE"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "低功耗蓝牙"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "低功耗藍牙"
           }
         }
       }
@@ -3646,6 +3937,29 @@
         }
       }
     },
+    "Change screen area" : {
+      "comment" : "What VoiceOver says for the Change button of the Screen area row.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画面の範囲を変更"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更改屏幕区域"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更改螢幕範圍"
+          }
+        }
+      }
+    },
     "Check again" : {
       "localizations" : {
         "ja" : {
@@ -3712,24 +4026,24 @@
         }
       }
     },
-    "Choose what to do with the unfinished update below. The app opens once Android has started." : {
+    "Choose what to do with the update below. The app opens once Android starts." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "下で未完了のアップデートへの対応を選んでください。Androidの起動後にアプリが開きます。"
+            "value" : "下のアップデートへの対応を選んでください。Androidの起動後にアプリが開きます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请在下方选择如何处理未完成的更新。Android启动后会打开该应用。"
+            "value" : "请在下方选择如何处理该更新。Android启动后会打开该应用。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "請在下方選擇如何處理未完成的更新。Android啟動後會打開該應用程式。"
+            "value" : "請在下方選擇如何處理該更新。Android啟動後會打開該應用程式。"
           }
         }
       }
@@ -3818,6 +4132,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "關閉"
+          }
+        }
+      }
+    },
+    "Close and reopen Andarium to try again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "もう一度試すには、Andariumを閉じてから開き直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请关闭并重新打开Andarium后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請關閉並重新打開Andarium後再試一次。"
           }
         }
       }
@@ -4264,6 +4600,28 @@
         }
       }
     },
+    "Current data is replaced by this snapshot from %@, and anything not in it is deleted. Some apps may ask you to sign in again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "現在のデータは、%@のこのスナップショットで置き換えられ、スナップショットにないものは削除されます。一部のアプリでは、もう一度サインインが必要になることがあります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前数据将被%@的此快照替换，不在快照中的内容都会被删除。部分应用可能会要求你重新登录。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目前的資料將由%@的此快照取代，不在快照中的內容都會被刪除。部分應用程式可能會要求你重新登入。"
+          }
+        }
+      }
+    },
     "Current size" : {
       "localizations" : {
         "ja" : {
@@ -4462,24 +4820,24 @@
         }
       }
     },
-    "Deleting files in Android frees nothing a snapshot still keeps. Deleting or restoring a snapshot gives space back." : {
+    "Deleting files in Android frees nothing a snapshot still keeps." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidでファイルを削除しても、スナップショットが保持している分の容量は解放されません。スナップショットを削除または復元すると、容量が戻ります。"
+            "value" : "Androidでファイルを削除しても、スナップショットが保持している分は解放されません。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "删除Android中的文件不会释放快照仍保留的空间。删除或恢复快照才会归还空间。"
+            "value" : "删除Android中的文件不会释放快照仍保留的空间。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "刪除Android中的檔案不會釋出快照仍保留的空間。刪除或回復快照才會歸還空間。"
+            "value" : "刪除Android中的檔案不會釋出快照仍保留的空間。"
           }
         }
       }
@@ -4950,68 +5308,25 @@
         }
       }
     },
-    "Everything the virtual machine has stored is deleted, and its %lld snapshots with it. This can’t be undone." : {
+    "Everything pauses" : {
+      "comment" : "The line under \"Pause Android\" in the \"When you leave\" menu.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仮想マシンに保存されているすべての内容と%lld件のスナップショットが削除されます。この操作は取り消せません。"
+            "value" : "すべて一時停止"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "虚拟机存储的所有内容及其%lld个快照都将被删除。此操作无法撤销。"
+            "value" : "全部暂停"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "虛擬機器儲存的所有內容及其%lld個快照都會被刪除。此動作無法還原。"
-          }
-        }
-      }
-    },
-    "Everything the virtual machine has stored is deleted, and its snapshot with it. This can’t be undone." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンに保存されているすべての内容とスナップショットが削除されます。この操作は取り消せません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机存储的所有内容及其快照都将被删除。此操作无法撤销。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器儲存的所有內容及其快照都會被刪除。此動作無法還原。"
-          }
-        }
-      }
-    },
-    "Everything the virtual machine has stored is deleted. This can’t be undone." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンに保存されているすべての内容が削除されます。この操作は取り消せません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机存储的所有内容都将被删除。此操作无法撤销。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器儲存的所有內容都會被刪除。此動作無法還原。"
+            "value" : "全部暫停"
           }
         }
       }
@@ -5056,6 +5371,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在匯出%@"
+          }
+        }
+      }
+    },
+    "Extend to bottom" : {
+      "comment" : "A choice of Screen area: the virtual machine's display is carried down to the bottom edge of the screen, the bar at the bottom where the home indicator is included, and stays clear of the camera.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下端まで"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "延伸到底部"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "延伸至底部"
           }
         }
       }
@@ -5194,6 +5532,29 @@
         }
       }
     },
+    "For old apps that crash: Android runs the app more like older versions did." : {
+      "comment" : "The first paragraph of the Old app compatibility page's footer: what the feature is for.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "クラッシュする古いアプリ向けです。Androidがそのアプリを以前のバージョンに近い方法で実行します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "适用于会闪退的旧应用：Android会以更接近旧版本的方式运行它。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "適用於會閃退的舊應用程式：Android會以更接近舊版本的方式執行它。"
+          }
+        }
+      }
+    },
     "Frame rate" : {
       "localizations" : {
         "ja" : {
@@ -5261,24 +5622,24 @@
         }
       }
     },
-    "Free up space on this %@, then tap Start. The app opens once Android has started." : {
+    "Free up space on this %@, then tap Start." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この%@の空き容量を増やしてから“起動”をタップしてください。Androidの起動後にアプリが開きます。"
+            "value" : "この%@の空き容量を増やしてから“起動”をタップしてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请释放此%@上的空间，然后轻点“启动”。Android启动后会打开该应用。"
+            "value" : "请释放此%@上的空间，然后轻点“启动”。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "請釋出此%@上的空間，然後點一下「啟動」。Android啟動後會打開該應用程式。"
+            "value" : "請釋出此%@上的空間，然後點一下「啟動」。"
           }
         }
       }
@@ -5461,6 +5822,29 @@
         }
       }
     },
+    "Games run at a lower frame rate while this device is hot." : {
+      "comment" : "The footnote of the Performance section while the choice is Limit frame rate and the device is not hot.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスが高温の間、ゲームのフレームレートが下がります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备过热时，游戏会以较低的帧速率运行。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "裝置過熱時，遊戲會以較低的影格速率執行。"
+          }
+        }
+      }
+    },
     "Getting the file…" : {
       "localizations" : {
         "ja" : {
@@ -5483,25 +5867,25 @@
         }
       }
     },
-    "Google licenses its apps and Google Play services only to makers of certified devices. Install apps from files you have; many work without them." : {
-      "comment" : "The text of that panel: why (Google licenses its apps and Google Play services only to makers of certified devices) and what to do (install apps from files; many work without these services). The first sentence is the owner's wording; Google stays in Latin letters in every language.",
+    "Google licenses them only to makers of certified devices. Install apps from files; many work without them." : {
+      "comment" : "The text of that panel: why (Google licenses them only to makers of certified devices) and what to do (install apps from files; many work without them). The first sentence is the owner's wording; Google stays in Latin letters in every language.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Googleは、自社のアプリとGoogle Play開発者サービスを、認定済みデバイスのメーカーにのみライセンス供与しています。お持ちのファイルからアプリを追加でき、多くはこれらなしで動作します。"
+            "value" : "Googleは認定済みデバイスのメーカーにのみライセンスしています。アプリはファイルからインストールでき、多くはGoogleのアプリなしで動作します。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Google仅向认证设备的制造商授权其应用和Google Play服务。你可以用已有的文件安装应用，许多应用不需要这些服务也能使用。"
+            "value" : "Google仅向认证设备的制造商授权其应用。你可以用文件安装应用，许多应用无需Google应用也能使用。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Google只向認證裝置的製造商授權其應用程式和Google Play服務。你可以用手邊的檔案安裝應用程式，許多應用程式不需要這些服務也能使用。"
+            "value" : "Google只向認證裝置的製造商授權其應用程式。你可以用檔案安裝應用程式，許多應用程式不需要Google應用程式也能使用。"
           }
         }
       }
@@ -5752,6 +6136,98 @@
         }
       }
     },
+    "If a Magisk module is the problem, start in safe mode; if root is, start once without it." : {
+      "comment" : "Root card after the person stopped a start with root, where the release can start in safe mode.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magiskモジュールが原因ならセーフモードで、rootが原因なら一度rootなしで起動してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果问题出在Magisk模块，请以安全模式启动；如果出在Root，请不使用Root启动一次。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果問題出在Magisk模組，請以安全模式啟動；如果出在Root，請不使用Root啟動一次。"
+          }
+        }
+      }
+    },
+    "If it crashes, try Old app compatibility in Settings." : {
+      "comment" : "The sentence added to the install card after Install anyway installed an app built for an Android before 4.0 that Old app compatibility lists. It follows the sentence that the app is installed; Settings is Andarium's, not Android's Settings app.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "クラッシュする場合は、“設定”の“古いアプリの互換性”を試してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果它闪退，请尝试“设置”中的“旧版应用兼容”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "若它閃退，請嘗試「設定」中的「舊版應用程式相容性」。"
+          }
+        }
+      }
+    },
+    "If root is the problem, start once without it." : {
+      "comment" : "Text of Home's card after the person stopped a start with root before Android finished starting.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootが原因の場合は、一度rootなしで起動してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果问题出在Root，可以不使用Root启动一次。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果問題出在Root，可以不使用Root啟動一次。"
+          }
+        }
+      }
+    },
+    "If the app is still searching, try again in the app." : {
+      "comment" : "Detail of the confirmation shown after Location was turned on from the notice. The app is the one in the virtual machine that asked.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アプリがまだ位置を探している場合は、アプリでもう一度お試しください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果应用仍在查找位置，请在应用中重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果應用程式仍在尋找位置，請在應用程式中再試一次。"
+          }
+        }
+      }
+    },
     "Import" : {
       "localizations" : {
         "ja" : {
@@ -5814,6 +6290,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "位於%@"
+          }
+        }
+      }
+    },
+    "In an app on this device, run:" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイス上のアプリで、次のコマンドを実行してください:"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此设备上的应用中运行："
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此裝置上的應用程式中執行："
           }
         }
       }
@@ -5948,6 +6446,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "安裝APK…"
+          }
+        }
+      }
+    },
+    "Install apps from Settings › Install APK." : {
+      "comment" : "Second line of the side keys' tip, shown where Settings has Install APK.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アプリは“設定”＞“APKをインストール”からインストールできます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可在“设置”>“安装APK”中安装应用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可在「設定」>「安裝APK」中安裝應用程式。"
           }
         }
       }
@@ -6130,112 +6651,24 @@
         }
       }
     },
-    "iOS is giving Andarium only the area you are in, because Precise Location is off for it. Apps in the virtual machine see a wide area. To share the exact position, turn on Precise Location for Andarium in Settings." : {
+    "iOS is not allowing Andarium to use Bluetooth. Turn on Bluetooth for Andarium in Settings, then come back to use it." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Andariumの“正確な位置情報”がオフになっているため、iOSからはおおよその現在地のみがAndariumに提供されています。仮想マシン内のアプリはおおよその範囲しか取得できません。正確な位置を共有するには、“設定”でAndariumの“正確な位置情報”をオンにしてください。"
+            "value" : "iOSはAndariumによるBluetoothの使用を許可していません。“設定”でAndariumの“Bluetooth”をオンにしてから、このアプリに戻って使用してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "由于Andarium的“精确位置”已关闭，iOS仅向其提供你所在的区域。虚拟机中的应用只能看到较大的范围。要共享确切位置，请在“设置”中为Andarium打开“精确位置”。"
+            "value" : "iOS不允许Andarium使用蓝牙。请在“设置”中为Andarium打开“蓝牙”，然后返回使用。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "由於Andarium的「準確位置」已關閉，iOS僅向其提供你所在的區域。虛擬機器中的應用程式只能看到較大的範圍。若要分享確切位置，請在「設定」中為Andarium開啟「準確位置」。"
-          }
-        }
-      }
-    },
-    "iOS is not allowing Andarium to use the camera. Turn on Camera for Andarium in Settings, then come back to use it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOSはAndariumによるカメラの使用を許可していません。“設定”でAndariumの“カメラ”をオンにしてから、このアプリに戻って使用してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS不允许Andarium使用相机。请在“设置”中为Andarium打开“相机”，然后返回使用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS不允許Andarium使用相機。請在「設定」中為Andarium開啟「相機」，然後回來使用。"
-          }
-        }
-      }
-    },
-    "iOS is not allowing Andarium to use the microphone. Turn on Microphone for Andarium in Settings, then come back to use it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOSはAndariumによるマイクの使用を許可していません。“設定”でAndariumの“マイク”をオンにしてから、このアプリに戻って使用してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS不允许Andarium使用麦克风。请在“设置”中为Andarium打开“麦克风”，然后返回使用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS不允許Andarium使用麥克風。請在「設定」中為Andarium開啟「麥克風」，然後回來使用。"
-          }
-        }
-      }
-    },
-    "iOS is not allowing Andarium to use this device’s location. Turn on Location for Andarium in Settings, then come back to use it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOSはAndariumによるこのデバイスの位置情報の使用を許可していません。“設定”でAndariumの“位置情報”をオンにしてから、このアプリに戻って使用してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS不允许Andarium使用此设备的位置。请在“设置”中为Andarium打开“位置”，然后返回使用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS不允許Andarium使用此裝置的位置。請在「設定」中為Andarium開啟「位置」，然後回來使用。"
-          }
-        }
-      }
-    },
-    "It could not be asked to power off. Try again, or close Andarium and open it again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "電源をオフにするよう要求できませんでした。もう一度お試しいただくか、Andariumを閉じてからもう一度開いてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法请求其关机。请重试，或关闭Andarium后重新打开。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法要求其關機。請再試一次，或關閉Andarium後重新打開。"
+            "value" : "iOS不允許Andarium使用藍牙。請在「設定」中為Andarium開啟「藍牙」，然後回來使用。"
           }
         }
       }
@@ -6262,24 +6695,47 @@
         }
       }
     },
-    "It may have been removed from Android. You can remove its icon from the Home Screen." : {
+    "It last ran with a newer Andarium. Install a newer version, restore an older snapshot, or erase the virtual machine to start over." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidから削除された可能性があります。ホーム画面からアイコンを削除できます。"
+            "value" : "前回は新しいバージョンのAndariumで起動されています。新しいバージョンをインストールするか、古いスナップショットを復元するか、仮想マシンを消去して最初からやり直してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "它可能已从Android中移除。你可以将它的图标从主屏幕移除。"
+            "value" : "它上次是用更高版本的Andarium启动的。请安装更高版本、恢复较早的快照，或抹掉虚拟机以重新开始。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "它可能已從Android中移除。你可以將它的圖像從主畫面移除。"
+            "value" : "它上次是以較新版本的Andarium啟動。請安裝較新的版本、回復較早的快照，或清除虛擬機器以重新開始。"
+          }
+        }
+      }
+    },
+    "It may help an app that crashes, but can change how it behaves. You can turn it off here." : {
+      "comment" : "The message of the alert that asks before Old app compatibility is turned on for an app.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "クラッシュの解消に役立つことがありますが、アプリの動作が変わることもあります。ここでオフに戻せます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这可能有助于解决闪退，但也可能改变应用的表现。你可以在此处将其关闭。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這可能有助於解決閃退，但也可能改變應用程式的表現。你可以在這裡將其關閉。"
           }
         }
       }
@@ -6328,25 +6784,24 @@
         }
       }
     },
-    "It was built for an Android version before 4.0. If it crashes, open Settings from the side keys and choose Old app compatibility." : {
-      "comment" : "Two sentences added to the install card after Install anyway installed an app built for an Android before 4.0 that Old app compatibility lists. They follow the sentence that the app is installed and send the reader to Andarium's Settings through the side keys; it is not Android's Settings app.",
+    "It takes no space at first and grows as the virtual machine changes." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このアプリはAndroid 4.0より前のバージョン向けに作られています。クラッシュする場合は、サイドキーから“設定”を開き、“古いアプリの互換性”を選択してください。"
+            "value" : "最初は容量を使いませんが、仮想マシンの変化に伴って増えていきます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "它是为Android 4.0之前的版本开发的。如果它闪退，请从侧边按键打开“设置”，然后选择“旧版应用兼容”。"
+            "value" : "快照起初不占用空间，会随着虚拟机的变化而增大。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "它是為Android 4.0之前的版本開發的。若它閃退，請從側邊按鍵打開「設定」，然後選擇「舊版應用程式相容性」。"
+            "value" : "快照起初不佔用空間，會隨著虛擬機器的變化而增加。"
           }
         }
       }
@@ -6418,6 +6873,50 @@
         }
       }
     },
+    "It’s from %@, newer than this app’s %@. Update Andarium to restore it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアプリの%2$@より新しい%1$@のものです。復元するにはAndariumをアップデートしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它来自%1$@，比此App的%2$@更新。请更新Andarium以恢复它。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它來自%1$@，比此App的%2$@更新。請更新Andarium以回復它。"
+          }
+        }
+      }
+    },
+    "It’s from a release newer than this app’s %@. Update Andarium to restore it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアプリの%@より新しいリリースのものです。復元するにはAndariumをアップデートしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它来自比此App的%@更新的版本。请更新Andarium以恢复它。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它來自比此App的%@更新的版本。請更新Andarium以回復它。"
+          }
+        }
+      }
+    },
     "Keep Going" : {
       "localizations" : {
         "ja" : {
@@ -6436,6 +6935,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "繼續傳輸"
+          }
+        }
+      }
+    },
+    "Keep media playing" : {
+      "comment" : "A choice of Home's \"When you leave\": Android keeps running while one of its apps plays music, a podcast or other media.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "メディアの再生を続ける"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "继续播放媒体"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "持續播放媒體"
           }
         }
       }
@@ -6463,24 +6985,24 @@
         }
       }
     },
-    "Lets a computer on the same network connect to the virtual machine with adb." : {
+    "Lets a computer on your network, or an app on this device, connect with adb." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同じネットワーク上のコンピュータからadbで仮想マシンに接続できるようにします。"
+            "value" : "同じネットワーク上のコンピュータや、このデバイス上のアプリからadbで接続できます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "允许同一网络上的电脑通过adb连接虚拟机。"
+            "value" : "允许同一网络上的电脑或此设备上的应用通过adb连接。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "允許同一網路上的電腦透過adb連線到虛擬機器。"
+            "value" : "允許同一網路上的電腦或此裝置上的應用程式透過adb連線。"
           }
         }
       }
@@ -6642,6 +7164,52 @@
         }
       }
     },
+    "Location is off" : {
+      "comment" : "Title of the notice shown over Android when it asks for the location while the Location switch is off.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位置情報がオフです"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位置已关闭"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位置已關閉"
+          }
+        }
+      }
+    },
+    "Location is on" : {
+      "comment" : "Title of the short confirmation shown after the notice turned Location on.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位置情報がオンになりました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位置已开启"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位置已開啟"
+          }
+        }
+      }
+    },
     "Location is restricted" : {
       "localizations" : {
         "ja" : {
@@ -6704,28 +7272,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此裝置上的定位服務已關閉。開啟此開關會說明如何開啟。"
-          }
-        }
-      }
-    },
-    "Location Services are turned off on this device. Turn them on in Settings, under Privacy & Security, then come back to use Location." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスでは位置情報サービスがオフです。“設定”の“プライバシーとセキュリティ”でオンにしてから、Andariumに戻って位置情報をお使いください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备上的定位服务已关闭。请在“设置”的“隐私与安全性”中将其打开，然后返回Andarium使用位置功能。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置上的定位服務已關閉。請在「設定」的「隱私權與安全性」中將其開啟，然後回到Andarium使用位置功能。"
           }
         }
       }
@@ -6795,6 +7341,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Magisk應用程式未安裝"
+          }
+        }
+      }
+    },
+    "Magisk modules and Zygisk stay off until you turn them on in the Magisk app. Apps you installed don’t open until Android restarts." : {
+      "comment" : "Message of the safe-start alert: what persists.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MagiskモジュールとZygiskは、Magiskアプリでオンにするまでオフのままです。インストールしたアプリは、Androidを再起動するまで開きません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magisk模块和Zygisk会保持关闭，直到你在Magisk应用中重新开启。在Android重启之前，你安装的应用无法打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magisk模組和Zygisk會保持關閉，直到你在Magisk應用程式中重新開啟。在Android重新啟動之前，你安裝的應用程式無法打開。"
+          }
+        }
+      }
+    },
+    "Magisk modules can break this update. Take a snapshot first so you can go back." : {
+      "comment" : "Text of the Root is on card: a snapshot before an update of a virtual machine that starts with root.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magiskモジュールがこのアップデートを妨げることがあります。元に戻せるように、先にスナップショットを作成してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magisk模块可能会破坏此次更新。请先创建快照，以便恢复。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magisk模組可能會破壞此次更新。請先建立快照，以便回復。"
           }
         }
       }
@@ -7090,6 +7682,52 @@
         }
       }
     },
+    "Music and podcasts go on" : {
+      "comment" : "The line under \"Keep media playing\" in the \"When you leave\" menu.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音楽とポッドキャストは再生を続けます"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音乐和播客继续播放"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音樂和Podcast繼續播放"
+          }
+        }
+      }
+    },
+    "Music and podcasts keep playing after you leave. Other apps pause." : {
+      "comment" : "The note under Home's Background section while Keep media playing is chosen.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離れたあとも音楽とポッドキャストは再生が続きます。ほかのアプリは一時停止します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开后音乐和播客继续播放。其他应用会暂停。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離開後音樂和Podcast繼續播放。其他應用程式會暫停。"
+          }
+        }
+      }
+    },
     "Name" : {
       "localizations" : {
         "ja" : {
@@ -7175,6 +7813,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "需要較新版本的Andarium"
+          }
+        }
+      }
+    },
+    "Needs a newer Android version." : {
+      "comment" : "The line under the Whole screen choice of Screen area while the installed Android release cannot be told where the camera is; the choice is dimmed.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいバージョンのAndroidが必要です。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要更新版本的Android。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要較新版本的Android。"
           }
         }
       }
@@ -7312,6 +7973,29 @@
         }
       }
     },
+    "No app can get root until the Magisk app is installed. Andarium tries again at the next start." : {
+      "comment" : "Text of the alert after the official Magisk app could not be put into the virtual machine.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magiskアプリがインストールされるまで、どのアプリにもrootを許可できません。次回の起動時に再試行します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在安装Magisk应用之前，无法为任何应用授予Root。下次启动时会重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在安裝Magisk應用程式之前，無法為任何應用程式授予Root。下次啟動時會重試。"
+          }
+        }
+      }
+    },
     "No app in Android has this name." : {
       "localizations" : {
         "ja" : {
@@ -7330,6 +8014,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android中沒有這個名稱的應用程式。"
+          }
+        }
+      }
+    },
+    "No data from before the update is left to restore. Erase the virtual machine to start over." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復元できるアップデート前のデータは残っていません。仮想マシンを消去して最初からやり直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有更新前的数据可供恢复。请抹掉虚拟机以重新开始。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沒有更新前的資料可供回復。請清除虛擬機器以重新開始。"
           }
         }
       }
@@ -7557,6 +8263,28 @@
         }
       }
     },
+    "Not confirmed. Send it again to check; it won’t arrive twice." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "受信を確認できませんでした。もう一度送信すると確認でき、二重に届くことはありません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未确认收到。再次发送即可确认，短信不会重复送达。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未確認收到。再次傳送即可確認，簡訊不會重複送達。"
+          }
+        }
+      }
+    },
     "Not enough free space" : {
       "localizations" : {
         "ja" : {
@@ -7667,6 +8395,29 @@
         }
       }
     },
+    "Not in Android" : {
+      "comment" : "Line under the Magisk app row on Home: the official app is not installed in the virtual machine.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidにありません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不在Android中"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不在Android中"
+          }
+        }
+      }
+    },
     "Not in this system image" : {
       "localizations" : {
         "ja" : {
@@ -7733,24 +8484,24 @@
         }
       }
     },
-    "Not while the system image update is unfinished. Update and start tries it again, or use Restore on Home." : {
+    "Not while the system image update is unfinished. Finish it or use Restore on Home." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "システムイメージのアップデートが未完了の間は使用できません。“アップデートして起動”で再試行するか、“ホーム”で“復元”を使用してください。"
+            "value" : "システムイメージのアップデートが未完了の間は使えません。“ホーム”で完了するか“復元”を使ってください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "系统镜像更新未完成时不可用。使用“更新并启动”可重试，也可以在“主页”中使用“恢复”。"
+            "value" : "系统镜像更新未完成时不可用。请在“主页”中完成更新或使用“恢复”。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "系統映像檔更新未完成時無法使用。使用「更新並啟動」可重試，也可以在「首頁」中使用「回復」。"
+            "value" : "系統映像檔更新未完成時無法使用。請在「首頁」中完成更新或使用「回復」。"
           }
         }
       }
@@ -7934,28 +8685,6 @@
         }
       }
     },
-    "Only %@ is free, and %@ is still running. Shut it down before the space runs out, or free up more space and check again. %@ needs %@ free to continue." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "空き容量は%1$@しかなく、%2$@はまだ実行中です。空き容量がなくなる前にシャットダウンするか、さらに空き容量を確保してからもう一度確認してください。%3$@が動作を続けるには%4$@の空き容量が必要です。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅有%1$@可用，而且%2$@仍在运行。请在空间用尽前将其关机，或释放更多空间后重新检查。%3$@需要%4$@可用空间才能继续运行。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "僅有%1$@可用，而且%2$@仍在執行。請在空間用盡前將其關機，或釋出更多空間後重新檢查。%3$@需要%4$@可用空間才能繼續執行。"
-          }
-        }
-      }
-    },
     "Only %@ is free. Free up more space, then resume. %@ needs %@ free to continue." : {
       "localizations" : {
         "ja" : {
@@ -7974,6 +8703,94 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "僅有%1$@可用。請釋出更多空間，然後繼續。%2$@需要%3$@可用空間才能恢復執行。"
+          }
+        }
+      }
+    },
+    "Only %@ is free. Shut %@ down before space runs out, or free up more and check again: it needs %@." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "空き容量は%1$@しかありません。容量がなくなる前に%2$@をシャットダウンするか、さらに容量を空けてからもう一度確認してください（必要な空き容量：%3$@）。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅有%1$@可用。请在空间用尽前将%2$@关机，或释放更多空间后重新检查（需要%3$@）。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅有%1$@可用。請在空間用盡前將%2$@關機，或釋出更多空間後重新檢查（需要%3$@）。"
+          }
+        }
+      }
+    },
+    "Only %@ is free. Shut %@ down before space runs out, or free up space and check again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "空き容量は%1$@しかありません。容量がなくなる前に%2$@をシャットダウンするか、容量を空けてからもう一度確認してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅有%1$@可用。请在空间用尽前将%2$@关机，或释放空间后重新检查。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅有%1$@可用。請在空間用盡前將%2$@關機，或釋出空間後重新檢查。"
+          }
+        }
+      }
+    },
+    "Only apps on this device can connect until this device joins Wi-Fi." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスがWi-Fiに接続するまでは、このデバイス上のアプリだけが接続できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此设备连接Wi-Fi之前，只有此设备上的应用可以连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此裝置連接Wi-Fi之前，只有此裝置上的應用程式可以連線。"
+          }
+        }
+      }
+    },
+    "Only Bluetooth Low Energy devices that don’t need pairing." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ペアリング不要のBluetooth Low Energyデバイスのみ使用できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅支持无需配对的低功耗蓝牙设备。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅支援無需配對的低功耗藍牙裝置。"
           }
         }
       }
@@ -8245,6 +9062,29 @@
         }
       }
     },
+    "Pause Android" : {
+      "comment" : "A choice of Home's \"When you leave\": Android pauses while Andarium is out of the foreground.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidを一時停止"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂停Android"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暫停Android"
+          }
+        }
+      }
+    },
     "Paused after a failed start" : {
       "comment" : "Line under the Root access switch while a start with root that failed has paused root until the person chooses.",
       "localizations" : {
@@ -8313,7 +9153,7 @@
       }
     },
     "Performance" : {
-      "comment" : "The header of two sections. In Home it is one heading over a group for each setting, 120 Hz, AOT and JIT, each with its note beneath its panel. In a running session's Settings, after Stats, it holds one row, When hot, which decides whether Android is told that the device is hot and so limits the frame rate.",
+      "comment" : "The header of two sections. In Home it is one heading over JIT's status and a group for each setting, 120 Hz and AOT, each with its note beneath its panel. In a running session's Settings, after Stats, it holds one row, When hot, which decides whether Android is told that the device is hot and so limits the frame rate.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -8331,6 +9171,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "效能"
+          }
+        }
+      }
+    },
+    "Picture in Picture" : {
+      "comment" : "A choice of Home's \"When you leave\": Android keeps running in a small window over the person's other apps. iOS's own name for the feature.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ピクチャ・イン・ピクチャ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画中画"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "子母畫面"
           }
         }
       }
@@ -8398,6 +9261,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "電源選單"
+          }
+        }
+      }
+    },
+    "Precise Location is off, so Android sees only your area. Turn it on for Andarium in Settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“正確な位置情報”がオフのため、Androidにはおおよその範囲しか伝わりません。“設定”でAndariumの“正確な位置情報”をオンにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“精确位置”已关闭，因此Android只能看到你所在的大致区域。请在“设置”中为Andarium打开“精确位置”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「準確位置」已關閉，因此Android只能看到你所在的大致區域。請在「設定」中為Andarium開啟「準確位置」。"
           }
         }
       }
@@ -8535,29 +9420,6 @@
         }
       }
     },
-    "Puts the virtual machine’s apps and files in iCloud and computer backups of this %@." : {
-      "comment" : "%@ is the device name: iPhone, iPad or Mac.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンのアプリとファイルを、この%@のiCloudバックアップとコンピュータのバックアップに含めます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "将虚拟机的应用和文件纳入此%@的iCloud云备份和电脑备份。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "將虛擬機器的應用程式和檔案納入此%@的iCloud備份和電腦備份。"
-          }
-        }
-      }
-    },
     "Reading apps from Android…" : {
       "localizations" : {
         "ja" : {
@@ -8642,6 +9504,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "復原模式正在執行。側邊按鍵中的「向上」和「向下」用於移動，「電源」用於選擇。"
+          }
+        }
+      }
+    },
+    "Reinstall" : {
+      "comment" : "Button on the Magisk app row on Home: starts Android and installs the official Magisk app.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再インストール"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新安装"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新安裝"
+          }
+        }
+      }
+    },
+    "Reinstall Magisk app" : {
+      "comment" : "VoiceOver name of the Reinstall button on the Magisk app row.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magiskアプリを再インストール"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新安装Magisk应用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新安裝Magisk應用程式"
           }
         }
       }
@@ -8734,48 +9642,25 @@
         }
       }
     },
-    "Replaces the virtual machine’s current data with this snapshot, which is from %@." : {
-      "comment" : "%@ is the Android release the snapshot was taken with, as r20.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの現在のデータを、%@のこのスナップショットで置き換えます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "将用此快照（来自%@）替换虚拟机当前的数据。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "將以此快照（來自%@）取代虛擬機器目前的資料。"
-          }
-        }
-      }
-    },
-    "Replaces the virtual machine’s current data with this snapshot." : {
+    "Replaces the current data with this snapshot." : {
       "comment" : "Beneath the Restore button of a snapshot.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仮想マシンの現在のデータをこのスナップショットで置き換えます。"
+            "value" : "現在のデータをこのスナップショットで置き換えます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "将用此快照替换虚拟机当前的数据。"
+            "value" : "用此快照替换当前数据。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "將以此快照取代虛擬機器目前的資料。"
+            "value" : "以此快照取代目前的資料。"
           }
         }
       }
@@ -8936,6 +9821,28 @@
         }
       }
     },
+    "Restore puts back your data from before the update." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“復元”で、データをアップデート前の状態に戻せます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用“恢复”可找回更新前的数据。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用「回復」可找回更新前的資料。"
+          }
+        }
+      }
+    },
     "Restore this snapshot?" : {
       "localizations" : {
         "ja" : {
@@ -8998,6 +9905,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "回復…"
+          }
+        }
+      }
+    },
+    "Restoring it needs a newer Andarium." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復元するには新しいバージョンのAndariumが必要です。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要更高版本的Andarium才能恢复它。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要較新版本的Andarium才能回復它。"
           }
         }
       }
@@ -9114,6 +10043,29 @@
         }
       }
     },
+    "Root is on" : {
+      "comment" : "Title of Home's card under System image updated, for a virtual machine that starts with root.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootはオンです"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root已开启"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root已開啟"
+          }
+        }
+      }
+    },
     "Root is paused" : {
       "comment" : "Title of Home's card after a start with root ended before Android finished starting.",
       "localizations" : {
@@ -9160,6 +10112,29 @@
         }
       }
     },
+    "Safe area" : {
+      "comment" : "A choice of Screen area: the virtual machine's display keeps to the area the system keeps safe, clear of the camera, the rounded corners and the bar at the bottom where the home indicator is.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セーフエリア"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全区域"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全區域"
+          }
+        }
+      }
+    },
     "Save" : {
       "localizations" : {
         "ja" : {
@@ -9178,6 +10153,51 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "儲存"
+          }
+        }
+      }
+    },
+    "Screen area" : {
+      "comment" : "Title of the Home row beside Resolution, and of its list: how much of the screen the virtual machine's display takes. Applies at the next start.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画面の範囲"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "屏幕区域"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "螢幕範圍"
+          }
+        }
+      }
+    },
+    "Screen Time or a profile on this device doesn’t allow it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスの“スクリーンタイム”またはプロファイルで許可されていません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备的“屏幕使用时间”或描述文件不允许使用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此裝置的「螢幕使用時間」或描述檔不允許使用。"
           }
         }
       }
@@ -9469,34 +10489,6 @@
         }
       }
     },
-    "Setting up the virtual machine needs %@ of free space. This %@ has %@. Free up space in Settings › General › %@ Storage." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Setting up needs %1$@ free for the virtual machine's setup. This %2$@ has %3$@. Free up space in Settings › General › %4$@ Storage."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの設定には%1$@の空き容量が必要です。この%2$@の空き容量は%3$@です。“設定”＞“一般”＞“%4$@ストレージ”で容量を空けてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "设置虚拟机需要%1$@的可用空间。此%2$@有%3$@可用。请在“设置”>“通用”>“%4$@储存空间”中释放空间。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "設定虛擬機器需要%1$@的可用空間。此%2$@有%3$@可用。請在「設定」>「一般」>「%4$@儲存空間」中釋出空間。"
-          }
-        }
-      }
-    },
     "Settings" : {
       "localizations" : {
         "ja" : {
@@ -9541,6 +10533,28 @@
         }
       }
     },
+    "Setup needs %@ free, and this %@ has %@. Free up space in Settings › General › %@ Storage." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンの設定には%1$@の空き容量が必要ですが、この%2$@には%3$@しかありません。“設定”＞“一般”＞“%4$@ストレージ”で容量を空けてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置虚拟机需要%1$@可用空间，此%2$@只有%3$@。请在“设置”>“通用”>“%4$@储存空间”中释放空间。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定虛擬機器需要%1$@可用空間，此%2$@只有%3$@。請在「設定」>「一般」>「%4$@儲存空間」中釋出空間。"
+          }
+        }
+      }
+    },
     "Share" : {
       "localizations" : {
         "ja" : {
@@ -9559,6 +10573,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "分享"
+          }
+        }
+      }
+    },
+    "Shares this device’s location with Android now." : {
+      "comment" : "VoiceOver hint of the Turn On button of the Location-is-off notice.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスの位置情報を今すぐAndroidと共有します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "立即与Android共享此设备的位置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "立即與Android分享此裝置的位置。"
           }
         }
       }
@@ -9762,6 +10799,29 @@
         }
       }
     },
+    "Side keys opacity when idle" : {
+      "comment" : "Slider: how visible the closed side keys stay once they have not been touched for a few seconds, as a percentage.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未使用時のサイドキーの不透明度"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "闲置时侧边按键的不透明度"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "閒置時側邊按鍵的不透明度"
+          }
+        }
+      }
+    },
     "Size" : {
       "localizations" : {
         "ja" : {
@@ -9918,6 +10978,28 @@
         }
       }
     },
+    "Snapshots are not in backups, and Erase virtual machine deletes them." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スナップショットはバックアップに含まれず、“仮想マシンを消去”で削除されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快照不包含在备份中，“抹掉虚拟机”会将其删除。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快照不包含在備份中，「清除虛擬機器」會將其刪除。"
+          }
+        }
+      }
+    },
     "Snapshots are not included." : {
       "localizations" : {
         "ja" : {
@@ -9940,69 +11022,68 @@
         }
       }
     },
-    "Snapshots stay on this %@. They are not in backups, and Erase virtual machine deletes them." : {
+    "Some of %@’s data files weren’t copied, so it may not work." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "スナップショットはこの%@に保存されます。バックアップには含まれず、“仮想マシンを消去”で削除されます。"
+            "value" : "%@の一部のデータファイルがコピーされていないため、動作しない場合があります。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "快照保留在此%@上，不包含在备份中，“抹掉虚拟机”会将其删除。"
+            "value" : "%@的部分数据文件未拷贝，可能无法运行。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "快照保留在此%@上，不包含在備份中，「清除虛擬機器」會將其刪除。"
+            "value" : "%@的部分資料檔案未拷貝，可能無法運作。"
           }
         }
       }
     },
-    "Some apps this old crash because they rely on how Android used to work. Old app compatibility makes Android run an app more like older versions did." : {
-      "comment" : "The first paragraph of the Old app compatibility page's footer: what the feature is for.",
+    "Some of %@’s data files weren’t copied, so it may not work. Install the file again to copy them." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "古いアプリの中には、Androidの以前の動作に依存しているため、クラッシュするものがあります。古いアプリの互換性をオンにすると、Androidがそのアプリを以前のバージョンに近い方法で実行します。"
+            "value" : "%@の一部のデータファイルがコピーされていないため、動作しない場合があります。コピーするには、このファイルをもう一度インストールしてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一些这么旧的应用会闪退，因为它们依赖Android以前的运作方式。旧版应用兼容会让Android以更接近旧版本的方式运行所选应用。"
+            "value" : "%@的部分数据文件未拷贝，可能无法运行。请再次安装此文件以拷贝这些文件。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "有些這麼舊的應用程式會閃退，因為它們依賴Android以前的運作方式。舊版應用程式相容性會讓Android以更接近舊版本的方式執行所選應用程式。"
+            "value" : "%@的部分資料檔案未拷貝，可能無法運作。請再次安裝此檔案以拷貝這些檔案。"
           }
         }
       }
     },
-    "Some of this snapshot’s files are missing, so it can’t be restored. It can only be deleted." : {
+    "Some of its files are missing. It can only be deleted." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このスナップショットの一部のファイルが見つからないため、復元できません。削除のみ可能です。"
+            "value" : "一部のファイルが見つかりません。削除のみ可能です。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此快照的部分文件已丢失，因此无法恢复，只能删除。"
+            "value" : "部分文件已丢失。只能将其删除。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此快照的部分檔案已遺失，因此無法回復，只能刪除。"
+            "value" : "部分檔案已遺失。只能將其刪除。"
           }
         }
       }
@@ -10126,6 +11207,75 @@
         }
       }
     },
+    "Start in safe mode" : {
+      "comment" : "Button on Home's Root cards and the unfinished-update card, and the alert's Start: starts Android with the Magisk modules off.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セーフモードで起動"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以安全模式启动"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以安全模式啟動"
+          }
+        }
+      }
+    },
+    "Start in safe mode tries it again with Magisk modules turned off." : {
+      "comment" : "Sentence added to the unfinished-update card where the release can start in safe mode; the button is named in it.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“セーフモードで起動”では、Magiskモジュールをオフにして再試行します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用“以安全模式启动”会在关闭Magisk模块后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用「以安全模式啟動」會在關閉Magisk模組後重試。"
+          }
+        }
+      }
+    },
+    "Start in safe mode?" : {
+      "comment" : "Title of the alert that asks before a safe start.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セーフモードで起動しますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要以安全模式启动吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要以安全模式啟動嗎？"
+          }
+        }
+      }
+    },
     "Start the virtual machine once first. Until then there is no data to keep." : {
       "localizations" : {
         "ja" : {
@@ -10216,6 +11366,50 @@
         }
       }
     },
+    "Starting finishes restoring the snapshot from %@." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動すると、%@のスナップショットの復元が完了します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动即可完成恢复%@的快照。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟動即可完成回復%@的快照。"
+          }
+        }
+      }
+    },
+    "Starting finishes restoring “%@” from %@." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動すると、%2$@の“%1$@”の復元が完了します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动即可完成恢复%2$@的“%1$@”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟動即可完成回復%2$@的「%1$@」。"
+          }
+        }
+      }
+    },
     "Starting is taking a long time" : {
       "comment" : "Title of the notice on the boot screen, after eight minutes, for the virtual machine's first start and the first start after an update, which have no usual time to be slower than; also spoken as VoiceOver's announcement when it appears.",
       "localizations" : {
@@ -10262,6 +11456,72 @@
         }
       }
     },
+    "Starting needs %@ free. Free up space in Settings › General › %@ Storage, or delete snapshots." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動には%1$@の空き容量が必要です。“設定”＞“一般”＞“%2$@ストレージ”で容量を空けるか、スナップショットを削除してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动需要%1$@可用空间。请在“设置”>“通用”>“%2$@储存空间”中释放空间，或删除快照。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟動需要%1$@可用空間。請在「設定」>「一般」>「%2$@儲存空間」中釋出空間，或刪除快照。"
+          }
+        }
+      }
+    },
+    "Starting needs %@ free. Free up space in Settings › General › %@ Storage." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動には%1$@の空き容量が必要です。“設定”＞“一般”＞“%2$@ストレージ”で容量を空けてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动需要%1$@可用空间。请在“设置”>“通用”>“%2$@储存空间”中释放空间。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟動需要%1$@可用空間。請在「設定」>「一般」>「%2$@儲存空間」中釋出空間。"
+          }
+        }
+      }
+    },
+    "Starting needs %@ free. This %@ has %@." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動には%1$@の空き容量が必要です。この%2$@の空きは%3$@です。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动需要%1$@可用空间。此%2$@目前有%3$@可用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟動需要%1$@可用空間。此%2$@目前有%3$@可用。"
+          }
+        }
+      }
+    },
     "Starting recovery" : {
       "localizations" : {
         "ja" : {
@@ -10280,6 +11540,98 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在啟動復原模式"
+          }
+        }
+      }
+    },
+    "Starting with root didn’t finish. Turn it on again under Root." : {
+      "comment" : "Text of Home's card after a start with root failed and root was turned off with it.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootでの起動が完了しませんでした。“Root”でもう一度オンにできます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Root启动未能完成。你可以在“Root”中重新开启。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Root啟動未能完成。你可以在「Root」中重新開啟。"
+          }
+        }
+      }
+    },
+    "Starting with root didn’t finish. Until you choose, Android starts without root." : {
+      "comment" : "Text of Home's card after a start with root ended before Android finished starting.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootでの起動が完了しませんでした。選択するまで、Androidはrootなしで起動します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Root启动未能完成。在你做出选择之前，Android将不使用Root启动。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Root啟動未能完成。在你做出選擇之前，Android將不使用Root啟動。"
+          }
+        }
+      }
+    },
+    "Starting with root didn’t finish. Until you choose, Android starts without root. Safe mode turns off Magisk modules." : {
+      "comment" : "Root card after a start with root failed, where the release can start in safe mode.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootでの起動が完了しませんでした。選択するまで、Androidはrootなしで起動します。セーフモードではMagiskモジュールがオフになります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Root启动未能完成。在你做出选择之前，Android将不使用Root启动。安全模式会关闭Magisk模块。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Root啟動未能完成。在你做出選擇之前，Android將不使用Root啟動。安全模式會關閉Magisk模組。"
+          }
+        }
+      }
+    },
+    "Starts Android and installs the official Magisk app" : {
+      "comment" : "VoiceOver hint of the Reinstall button on the Magisk app row.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidを起動し、公式のMagiskアプリをインストールします"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动Android并安装官方Magisk应用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟動Android並安裝官方Magisk應用程式"
           }
         }
       }
@@ -10738,24 +12090,24 @@
         }
       }
     },
-    "Take one to keep the virtual machine’s data as it is now and go back to it later." : {
+    "Take one to go back later to the data as it is now." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "スナップショットを作成すると、仮想マシンの現在のデータを保存して、あとで元に戻せます。"
+            "value" : "作成すると、あとで現在のデータの状態に戻せます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "创建一个快照，即可保留虚拟机当前的数据，以后随时恢复。"
+            "value" : "创建快照后，以后可以恢复到现在的数据。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "建立快照即可保留虛擬機器目前的資料，日後可隨時回復。"
+            "value" : "建立快照後，日後可以回復到現在的資料。"
           }
         }
       }
@@ -10782,6 +12134,29 @@
         }
       }
     },
+    "Take snapshot…" : {
+      "comment" : "Button on the Root is on card: opens Snapshots with the prompt that takes one.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スナップショットを作成…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "创建快照…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "建立快照…"
+          }
+        }
+      }
+    },
     "Taken" : {
       "localizations" : {
         "ja" : {
@@ -10800,6 +12175,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "建立時間"
+          }
+        }
+      }
+    },
+    "Takes effect at the next start." : {
+      "comment" : "Note under the list of Screen area choices.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次回の起動から有効です。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次启动时生效。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次啟動時生效。"
           }
         }
       }
@@ -11002,6 +12400,94 @@
         }
       }
     },
+    "The connection to Android was reset. Try again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidとの接続がリセットされました。もう一度お試しください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "与Android的连接已重置。请重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "與Android的連線已重設。請再試一次。"
+          }
+        }
+      }
+    },
+    "The data is back to the snapshot from %@." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "データは%@のスナップショットの状態に戻りました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "数据已恢复到%@的快照。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "資料已回復到%@的快照。"
+          }
+        }
+      }
+    },
+    "The data is back to “%@” from %@." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "データは%2$@の“%1$@”の状態に戻りました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "数据已恢复到%2$@的“%1$@”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "資料已回復到%2$@的「%1$@」。"
+          }
+        }
+      }
+    },
+    "The data may be from before the restore or from the snapshot." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "データは復元前のものか、スナップショットのものの可能性があります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "数据可能是恢复前的，也可能来自快照。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "資料可能是回復前的，也可能來自快照。"
+          }
+        }
+      }
+    },
     "The file changed while it was being copied." : {
       "localizations" : {
         "ja" : {
@@ -11156,6 +12642,28 @@
         }
       }
     },
+    "The icon opens “%@”, and starts Android first if needed." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アイコンで“%@”が開きます。必要ならAndroidを先に起動します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "轻点图标即可打开“%@”，必要时会先启动Android。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "點一下圖像即可打開「%@」，必要時會先啟動Android。"
+          }
+        }
+      }
+    },
     "The last attempt stopped: %@" : {
       "localizations" : {
         "ja" : {
@@ -11196,29 +12704,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此裝置上的位置受到限制。開啟此開關會說明原因。"
-          }
-        }
-      }
-    },
-    "The Magisk app couldn’t be installed. Root is on, but no app can be given root until it is. Andarium tries again at the next start." : {
-      "comment" : "Text of the alert after the official Magisk app could not be put into the virtual machine.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Magiskアプリをインストールできませんでした。rootはオンですが、インストールされるまでアプリにrootを許可できません。次回の起動時に再試行します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法安装Magisk应用。Root已开启，但在安装之前无法为任何应用授予Root。下次启动时会重试。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法安裝Magisk應用程式。Root已開啟，但安裝完成前無法為任何應用程式授予Root。下次啟動時會重試。"
           }
         }
       }
@@ -11290,24 +12775,24 @@
         }
       }
     },
-    "The size beside a snapshot is what deleting it frees. Snapshots can share old data that none of them frees alone, so together they use more than their sizes add up to." : {
+    "The size beside a snapshot is what deleting it frees. Shared old data makes the total larger than the sum." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "スナップショットの横のサイズは、削除すると解放される容量です。スナップショット同士が古いデータを共有している場合、1つだけ削除してもその分は解放されないため、合計の使用量は各サイズの合計より大きくなります。"
+            "value" : "スナップショットの横のサイズは、削除すると解放される容量です。共有している古いデータがあるため、合計の使用量は各サイズの和より大きくなります。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "快照旁边的大小是删除它所能释放的空间。快照之间可能共享旧数据，单独删除任何一个都不会释放这部分空间，因此它们合计占用的空间会超过各自大小之和。"
+            "value" : "快照旁边的大小是删除它可释放的空间。由于共享旧数据，总占用会超过各自大小之和。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "快照旁的大小是刪除該快照可釋出的空間。快照之間可能共用舊資料，單獨刪除任何一個都不會釋出這部分空間，因此它們合計佔用的空間會超過各自大小的總和。"
+            "value" : "快照旁的大小是刪除它可釋出的空間。由於共用舊資料，總佔用會超過各自大小的總和。"
           }
         }
       }
@@ -11441,94 +12926,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未完成的系統映像檔更新會保留自己的拷貝，直到更新結束。回復快照會終止該更新。"
-          }
-        }
-      }
-    },
-    "The update to %@ did not finish, and nothing from before it is left to put back. Erase the virtual machine to start over." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@へのアップデートが完了しませんでした。アップデート前のデータも残っていないため、元に戻せません。仮想マシンを消去して最初からやり直してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@的更新未能完成，且没有更新前的数据可供恢复。请抹掉虚拟机以重新开始。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@的更新未能完成，且沒有更新前的資料可供回復。請清除虛擬機器以重新開始。"
-          }
-        }
-      }
-    },
-    "The update to %@ did not finish. Update and start tries it again, or erase the virtual machine to start over." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@へのアップデートが完了しませんでした。“アップデートして起動”で再試行するか、仮想マシンを消去して最初からやり直してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@的更新未能完成。使用“更新并启动”可重试，或抹掉虚拟机以重新开始。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@的更新未能完成。使用「更新並啟動」可重試，或清除虛擬機器以重新開始。"
-          }
-        }
-      }
-    },
-    "The update to %@ did not finish. Update and start tries it again, or Restore puts back your data from before the update." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@へのアップデートが完了しませんでした。“アップデートして起動”で再試行するか、“復元”でデータをアップデート前の状態に戻せます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@的更新未能完成。使用“更新并启动”可重试，使用“恢复”可找回更新前的数据。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@的更新未能完成。使用「更新並啟動」可重試，使用「回復」可找回更新前的資料。"
-          }
-        }
-      }
-    },
-    "The virtual machine asks to allow the computer the first time it connects. ADB turns off when the virtual machine stops or USB debugging is turned off." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "コンピュータが初めて接続するときに、仮想マシンが許可を求めます。仮想マシンが停止するか、USBデバッグがオフになると、ADBはオフになります。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "电脑首次连接时，虚拟机会询问是否允许。虚拟机停止或关闭USB调试后，ADB会关闭。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "電腦首次連線時，虛擬機器會詢問是否允許。虛擬機器停止或關閉USB偵錯後，ADB會關閉。"
           }
         }
       }
@@ -11753,28 +13150,6 @@
         }
       }
     },
-    "The virtual machine didn’t accept Andarium’s key. Restart the virtual machine and try again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンがAndariumのキーを受け付けませんでした。仮想マシンを再起動してから、もう一度お試しください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机未接受Andarium的密钥。请重新启动虚拟机后重试。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器未接受Andarium的密鑰。請重新啟動虛擬機器後再試一次。"
-          }
-        }
-      }
-    },
     "The virtual machine didn’t accept the change. Try again." : {
       "comment" : "The message of the alert shown when the virtual machine did not accept turning Old app compatibility on or off for an app.",
       "localizations" : {
@@ -11821,28 +13196,6 @@
         }
       }
     },
-    "The virtual machine doesn’t have enough free space. Free some up in the virtual machine, or give it more storage with Resize." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの空き容量が足りません。仮想マシン内で容量を空けるか、“サイズを変更”でストレージを増やしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机的可用空间不足。请在虚拟机中释放一些空间，或使用“调整大小”为其增加存储空间。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器的可用空間不足。請在虛擬機器中釋出一些空間，或使用「調整大小」為其增加儲存空間。"
-          }
-        }
-      }
-    },
     "The virtual machine is already making a bug report." : {
       "localizations" : {
         "ja" : {
@@ -11861,28 +13214,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "虛擬機器正在建立錯誤報告。"
-          }
-        }
-      }
-    },
-    "The virtual machine is collecting its logs and state. This can take several minutes." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンがログと状態を収集しています。数分かかることがあります。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机正在收集日志和状态。这可能需要几分钟。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器正在收集記錄檔和狀態。這可能需要幾分鐘。"
           }
         }
       }
@@ -11909,51 +13240,6 @@
         }
       }
     },
-    "The virtual machine is starting or running. Snapshots can be taken, restored and deleted only while it is stopped." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンは起動中または実行中です。スナップショットの作成、復元、削除は、仮想マシンが停止している間のみ行えます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机正在启动或运行。只有在其停止时才能创建、恢复和删除快照。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器正在啟動或執行。只有在其停止時才能建立、回復和刪除快照。"
-          }
-        }
-      }
-    },
-    "The virtual machine is still starting. You can keep waiting, or stop it. To start it again after stopping, close Andarium in the App Switcher and open it again." : {
-      "comment" : "Text of the slow-start notice on the boot screen: the virtual machine goes on starting behind it, and a stop ends the virtual machine for this launch of the app.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンはまだ起動中です。このまま待つことも、停止することもできます。停止した後にもう一度起動するには、AppスイッチャーでAndariumを終了してからもう一度開いてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机仍在启动。你可以继续等待，也可以将其停止。停止后若要重新启动，请在App切换器中关闭Andarium后重新打开。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器仍在啟動。你可以繼續等待，也可以將其停止。停止後若要重新啟動，請在App切換器中關閉Andarium後重新打開。"
-          }
-        }
-      }
-    },
     "The virtual machine isn’t answering yet. Try again once it has started." : {
       "localizations" : {
         "ja" : {
@@ -11972,28 +13258,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "虛擬機器尚未回應。請在其啟動後再試一次。"
-          }
-        }
-      }
-    },
-    "The virtual machine isn’t ready to change Android’s screen reader. Try again in a moment." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンはまだAndroidのスクリーンリーダーを変更する準備ができていません。しばらくしてからもう一度お試しください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机尚未准备好更改Android的屏幕阅读器。请稍后重试。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器尚未準備好變更Android的螢幕閱讀器。請稍後再試一次。"
           }
         }
       }
@@ -12082,84 +13346,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "虛擬機器尚未準備好。請稍後再試一次。"
-          }
-        }
-      }
-    },
-    "The virtual machine needs %@ free to start. Free up space in Settings › General › %@ Storage, or delete snapshots." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "The virtual machine needs %1$@ free to start. Free up space in Settings › General › %2$@ Storage, or delete snapshots."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの起動には%1$@の空き容量が必要です。“設定”＞“一般”＞“%2$@ストレージ”で容量を空けるか、スナップショットを削除してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机启动需要%1$@的可用空间。请在“设置”>“通用”>“%2$@储存空间”中释放空间，或删除快照。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器啟動需要%1$@的可用空間。請在「設定」>「一般」>「%2$@儲存空間」中釋出空間，或刪除快照。"
-          }
-        }
-      }
-    },
-    "The virtual machine needs %@ free to start. Free up space in Settings › General › %@ Storage." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "The virtual machine needs %1$@ free to start. Free up space in Settings › General › %2$@ Storage."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの起動には%1$@の空き容量が必要です。“設定”＞“一般”＞“%2$@ストレージ”で容量を空けてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机启动需要%1$@的可用空间。请在“设置”>“通用”>“%2$@储存空间”中释放空间。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器啟動需要%1$@的可用空間。請在「設定」>「一般」>「%2$@儲存空間」中釋出空間。"
-          }
-        }
-      }
-    },
-    "The virtual machine needs %@ of free space to start, for the data it writes. This %@ has %@ free." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの起動には、データの書き込み用に%1$@の空き容量が必要です。この%2$@の空き容量は%3$@です。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机启动需要%1$@的可用空间，供其写入数据。此%2$@目前有%3$@可用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器啟動需要%1$@的可用空間，供其寫入資料。此%2$@目前有%3$@可用。"
           }
         }
       }
@@ -12318,28 +13504,6 @@
         }
       }
     },
-    "The virtual machine’s current data is replaced by this snapshot from %@, and anything not in it is deleted. Some apps may ask you to sign in again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの現在のデータは、%@のこのスナップショットで置き換えられ、スナップショットにないものは削除されます。一部のアプリでは、もう一度サインインが必要になることがあります。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机当前的数据将被%@的此快照替换，不在快照中的内容都会被删除。部分应用可能会要求你重新登录。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器目前的資料將由%@的此快照取代，不在快照中的內容都會被刪除。部分應用程式可能會要求你重新登入。"
-          }
-        }
-      }
-    },
     "The virtual machine’s data cannot be snapshotted (it needs an APFS volume)." : {
       "localizations" : {
         "ja" : {
@@ -12362,206 +13526,24 @@
         }
       }
     },
-    "The virtual machine’s data is back to the snapshot from %@." : {
+    "The virtual machine’s records can’t be read." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仮想マシンのデータが%@のスナップショットに戻りました。"
+            "value" : "仮想マシンの記録を読み取れません。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "虚拟机的数据已恢复到%@的快照。"
+            "value" : "无法读取虚拟机的记录。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "虛擬機器的資料已回復到%@的快照。"
-          }
-        }
-      }
-    },
-    "The virtual machine’s data is back to “%@” from %@." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "The virtual machine’s data is back to “%1$@” from %2$@."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンのデータが%2$@の“%1$@”に戻りました。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机的数据已恢复到%2$@的“%1$@”。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器的資料已回復到%2$@的「%1$@」。"
-          }
-        }
-      }
-    },
-    "The virtual machine’s data may be from before the restore or from the snapshot." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンのデータは、復元前のものか、スナップショットのものである可能性があります。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机的数据可能来自恢复前，也可能来自快照。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器的資料可能來自回復前，也可能來自快照。"
-          }
-        }
-      }
-    },
-    "The virtual machine’s debugging service restarted before Android’s screen reader changed. Try again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンのデバッグサービスがAndroidのスクリーンリーダーの変更完了前に再起動しました。もう一度お試しください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机的调试服务在Android的屏幕阅读器更改完成前重启了。请重试。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器的偵錯服務在Android的螢幕閱讀器變更完成前重新啟動。請再試一次。"
-          }
-        }
-      }
-    },
-    "The virtual machine’s debugging service restarted before the app was installed. Try again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンのデバッグサービスがアプリのインストール完了前に再起動しました。もう一度お試しください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机的调试服务在应用安装完成前重启了。请重试。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器的偵錯服務在應用程式安裝完成前重新啟動。請再試一次。"
-          }
-        }
-      }
-    },
-    "The virtual machine’s debugging service restarted before the bug report was finished. Try again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンのデバッグサービスがバグレポートの完了前に再起動しました。もう一度お試しください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机的调试服务在错误报告完成前重启了。请重试。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器的偵錯服務在錯誤報告完成前重新啟動。請再試一次。"
-          }
-        }
-      }
-    },
-    "The virtual machine’s debugging service restarted before the transfer finished. Try again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンのデバッグサービスが転送の完了前に再起動しました。もう一度お試しください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机的调试服务在传输完成前重启了。请重试。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器的偵錯服務在傳輸完成前重新啟動。請再試一次。"
-          }
-        }
-      }
-    },
-    "The virtual machine’s records cannot be read, so its data cannot be snapshotted." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの記録を読み取れないため、データのスナップショットを作成できません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法读取虚拟机的记录，因此无法为其数据创建快照。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法讀取虛擬機器的記錄，因此無法為其資料建立快照。"
-          }
-        }
-      }
-    },
-    "The virtual machine’s screen could not follow this window. Close and reopen Andarium to try again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの画面がこのウインドウに追従できませんでした。Andariumを閉じてもう一度開き、再度お試しください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机的屏幕无法跟随此窗口。请关闭并重新打开Andarium后重试。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器的螢幕無法跟隨此視窗。請關閉並重新打開Andarium後再試一次。"
+            "value" : "無法讀取虛擬機器的記錄。"
           }
         }
       }
@@ -12588,96 +13570,134 @@
         }
       }
     },
-    "There is no virtual machine. The icon works again once the app is installed in a new virtual machine." : {
+    "There’s no virtual machine. Install the app in a new one to use this icon." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仮想マシンがありません。新しい仮想マシンにアプリをインストールすると、アイコンが再び使えるようになります。"
+            "value" : "仮想マシンがありません。新しい仮想マシンにアプリをインストールすると、このアイコンを使えます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "没有虚拟机。在新虚拟机中安装该应用后，图标即可再次使用。"
+            "value" : "没有虚拟机。在新虚拟机中安装该应用后即可使用此图标。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "沒有虛擬機器。在新虛擬機器中安裝該應用程式後，圖像即可再次使用。"
+            "value" : "沒有虛擬機器。在新虛擬機器中安裝該應用程式後即可使用此圖像。"
           }
         }
       }
     },
-    "There is not enough free space on this %@. Free up space in Settings › General › %@ Storage and try again." : {
+    "This %@ can’t measure all shared data, so snapshots use at least the size shown." : {
       "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "There is not enough free space on this %1$@. Free up space in Settings › General › %2$@ Storage and try again."
-          }
-        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この%1$@の空き容量が足りません。“設定”＞“一般”＞“%2$@ストレージ”で容量を空けてから、もう一度お試しください。"
+            "value" : "この%@では共有データをすべて測定できないため、スナップショットの実際の使用量は表示以上です。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此%1$@的可用空间不足。请在“设置”>“通用”>“%2$@储存空间”中释放空间，然后重试。"
+            "value" : "此%@无法测量全部共享数据，因此快照实际占用至少为所示大小。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此%1$@的可用空間不足。請在「設定」>「一般」>「%2$@儲存空間」中釋出空間，然後再試一次。"
+            "value" : "此%@無法測量全部共用資料，因此快照實際佔用至少為所示大小。"
           }
         }
       }
     },
-    "This %@ measures only part of what snapshots share, so they use at least the size shown." : {
+    "This %@ is out of space. Free up some in Settings › General › %@ Storage." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この%@では、スナップショットが共有する容量の一部しか測定できないため、実際の使用量は表示されているサイズ以上です。"
+            "value" : "この%1$@の空き容量が足りません。“設定”＞“一般”＞“%2$@ストレージ”で容量を空けてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此%@只能测量快照共享空间的一部分，因此它们实际占用的空间至少为所示大小。"
+            "value" : "此%1$@的可用空间不足。请在“设置”>“通用”>“%2$@储存空间”中释放空间。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此%@只能測量快照共用空間的一部分，因此它們實際佔用的空間至少為所示大小。"
+            "value" : "此%1$@的可用空間不足。請在「設定」>「一般」>「%2$@儲存空間」中釋出空間。"
           }
         }
       }
     },
-    "This app has no code for this device’s processor. Choose a version of the app made for ARM processors." : {
+    "This Android is too old to open apps directly. Update Andarium and try again." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このアプリには、このデバイスのプロセッサ用のコードがありません。ARMプロセッサ用のバージョンのアプリを選択してください。"
+            "value" : "このAndroidは古いため、アプリを直接開けません。Andariumをアップデートしてからお試しください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此应用没有适用于此设备处理器的代码。请选择适用于ARM处理器的应用版本。"
+            "value" : "此Android版本太旧，无法直接打开应用。请更新Andarium后重试。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此應用程式沒有適用於此裝置處理器的程式碼。請選擇適用於ARM處理器的應用程式版本。"
+            "value" : "此Android版本太舊，無法直接打開應用程式。請更新Andarium後再試一次。"
+          }
+        }
+      }
+    },
+    "This app is for an Android version too old to install here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアプリは、ここではインストールできない古いAndroid向けです。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此应用面向的Android版本过旧，无法在此安装。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此應用程式所面向的Android版本過舊，無法在此安裝。"
+          }
+        }
+      }
+    },
+    "This app isn’t made for ARM processors. Choose an ARM version of it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアプリはARMプロセッサ向けではありません。ARM向けのバージョンを選択してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此应用不适用于ARM处理器。请选择适用于ARM的版本。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此應用程式不適用於ARM處理器。請選擇適用於ARM的版本。"
           }
         }
       }
@@ -12704,113 +13724,112 @@
         }
       }
     },
-    "This app version carries a different release than the update that did not finish. Restore puts back your data from before it, or erase the virtual machine to start over." : {
+    "This app version can’t finish it. Restore puts back your data from before the update, or erase the virtual machine to start over." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このバージョンのアプリに含まれるシステムは、完了しなかったアップデートとバージョンが異なります。“復元”でデータをアップデート前の状態に戻すか、仮想マシンを消去して最初からやり直してください。"
+            "value" : "このバージョンのアプリでは完了できません。“復元”でデータをアップデート前の状態に戻すか、仮想マシンを消去して最初からやり直してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此App版本包含的系统与未完成的更新不同。使用“恢复”可找回更新前的数据，也可抹掉虚拟机以重新开始。"
+            "value" : "此App版本无法完成该更新。使用“恢复”可找回更新前的数据，也可抹掉虚拟机以重新开始。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此App版本所含的系統與未完成的更新不同。使用「回復」可找回更新前的資料，也可清除虛擬機器以重新開始。"
+            "value" : "此App版本無法完成該更新。使用「回復」可找回更新前的資料，也可清除虛擬機器以重新開始。"
           }
         }
       }
     },
-    "This app version is older than the one the virtual machine last started with, and its data does not go back. Install a newer version of Andarium, restore an older snapshot, or erase the virtual machine to start again with this one." : {
+    "This app version can’t restore it: it’s from another system image." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このアプリのバージョンは、仮想マシンが前回起動したときのバージョンより古く、仮想マシンのデータを古いバージョンに戻すことはできません。新しいバージョンのAndariumをインストールするか、古いスナップショットを復元するか、仮想マシンを消去してこのバージョンで最初からやり直してください。"
+            "value" : "別のシステムイメージで作成されたため、このバージョンのアプリでは復元できません。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此App版本比虚拟机上次启动时使用的版本更旧，且虚拟机数据无法降级到旧版本。请安装更高版本的Andarium、恢复较早的快照，或抹掉虚拟机以使用此版本重新开始。"
+            "value" : "它是用另一个系统镜像创建的，此App版本无法恢复它。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此App版本比虛擬機器上次啟動時使用的版本更舊，且虛擬機器資料無法降級回舊版本。請安裝較新版本的Andarium、回復較早的快照，或清除虛擬機器以使用此版本重新開始。"
+            "value" : "它是用另一個系統映像檔建立的，此App版本無法回復它。"
           }
         }
       }
     },
-    "This app was built for a much older version of Android. Android blocks apps like this because they predate its newer privacy and security protections. If you install it anyway, it may not work properly." : {
+    "This app version can’t use its %lld GiB disk. It can only be deleted." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このアプリは、はるかに古いバージョンのAndroid向けに作られています。Androidは、新しいプライバシー保護やセキュリティ保護より前に作られたこのようなアプリのインストールをブロックします。それでもインストールすると、正しく動作しない場合があります。"
+            "value" : "このバージョンのアプリでは%lld GiBのディスクを使えません。削除のみ可能です。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此应用是为非常旧的Android版本开发的。Android会阻止安装这类应用，因为它们是在Android推出较新的隐私和安全保护之前开发的。如果仍要安装，此应用可能无法正常运行。"
+            "value" : "此App版本无法使用其%lld GiB的磁盘。只能将其删除。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此應用程式是為非常舊的Android版本所開發。Android會阻擋安裝這類應用程式，因為它們是在Android推出較新的隱私權與安全性保護之前開發的。若仍要安裝，此應用程式可能無法正常運作。"
+            "value" : "此App版本無法使用其%lld GiB的磁碟。只能將其刪除。"
           }
         }
       }
     },
-    "This app was built for API level %lld. Android in this virtual machine normally installs only apps built for API level %lld or later." : {
-      "comment" : "API level is Android's number for a version; both are plain numbers (7, 24).",
+    "This app was built for a much older Android. Android blocks such apps for privacy and security, and the app may not work properly." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このアプリはAPIレベル%1$lld向けに作られています。この仮想マシンのAndroidは、通常、APIレベル%2$lld以降向けに作られたアプリのみをインストールします。"
+            "value" : "このアプリは、はるかに古いAndroid向けに作られています。Androidはプライバシーとセキュリティのためにこのようなアプリをブロックしており、アプリが正しく動作しない場合もあります。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此应用是为API级别%1$lld开发的。此虚拟机中的Android通常只安装为API级别%2$lld或更高级别开发的应用。"
+            "value" : "此应用是为非常旧的Android开发的。出于隐私和安全考虑，Android会阻止这类应用，此应用也可能无法正常运行。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此應用程式是為API級別%1$lld所開發。此虛擬機器中的Android通常只會安裝為API級別%2$lld或更高級別所開發的應用程式。"
+            "value" : "此應用程式是為非常舊的Android所開發。基於隱私權與安全性考量，Android會阻擋這類應用程式，此應用程式也可能無法正常運作。"
           }
         }
       }
     },
-    "This app was made for a system version that this virtual machine no longer installs." : {
+    "This can take several minutes." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このアプリは、この仮想マシンがもうインストールに対応していないシステムバージョン向けに作られています。"
+            "value" : "数分かかることがあります。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此应用是为此虚拟机已不再支持安装的系统版本制作的。"
+            "value" : "这可能需要几分钟。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此應用程式是為此虛擬機器已不再支援安裝的系統版本製作的。"
+            "value" : "這可能需要幾分鐘。"
           }
         }
       }
@@ -12881,114 +13900,70 @@
         }
       }
     },
-    "This device could not give it %@ of memory. Close Andarium in the App Switcher and open it again, then lower the memory with Edit under Virtual machine." : {
+    "This device couldn’t give it %@ of memory. Close Andarium in the App Switcher and reopen it, then lower the memory with Edit under Virtual machine." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このデバイスは仮想マシンに%@のメモリを割り当てられませんでした。AppスイッチャーでAndariumを終了してからもう一度開き、“仮想マシン”の“編集”でメモリを下げてください。"
+            "value" : "このデバイスは%@のメモリを割り当てられませんでした。AppスイッチャーでAndariumを終了してから開き直し、“仮想マシン”の“編集”でメモリを下げてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此设备无法为虚拟机提供%@内存。请在App切换器中关闭Andarium后重新打开，然后使用“虚拟机”下的“编辑”降低内存。"
+            "value" : "此设备无法提供%@内存。请在App切换器中关闭Andarium后重新打开，然后使用“虚拟机”下的“编辑”降低内存。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此裝置無法為虛擬機器提供%@記憶體。請在App切換器中關閉Andarium後重新打開，然後使用「虛擬機器」下的「編輯」降低記憶體。"
+            "value" : "此裝置無法提供%@記憶體。請在App切換器中關閉Andarium後重新打開，然後使用「虛擬機器」下的「編輯」降低記憶體。"
           }
         }
       }
     },
-    "This device gets hotter and the battery drains faster. iOS may dim the screen, slow everything down or close Andarium." : {
+    "This device gets hotter, the battery drains faster, and iOS may close Andarium." : {
       "comment" : "The warning of what turning the frame rate limit off costs, in the footnote of the Performance section while the choice is Full frame rate. The alert from the notice says it too, followed by the way back (its own string).",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "デバイスがさらに熱くなり、バッテリーの消耗も早くなります。iOSによって画面が暗くなったり、動作全体が遅くなったり、Andariumが終了したりすることがあります。"
+            "value" : "デバイスが熱くなり、バッテリーの消耗が早まり、iOSがAndariumを終了することがあります。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "设备会更热，电池耗电也会更快。iOS可能会调暗屏幕、让一切变慢或关闭Andarium。"
+            "value" : "设备会更热，耗电更快，iOS还可能关闭Andarium。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "裝置會變得更熱，電池耗電也會更快。iOS可能會調暗螢幕、讓一切變慢或關閉Andarium。"
+            "value" : "裝置會更熱，耗電更快，iOS還可能關閉Andarium。"
           }
         }
       }
     },
-    "This device gets hotter and the battery drains faster. iOS may dim the screen, slow everything down or close Andarium. You can turn it back on in Settings, under Performance." : {
+    "This device gets hotter, the battery drains faster, and iOS may close Andarium. You can turn it back on in Settings › Performance." : {
       "comment" : "The message of that alert: the warning, then where to turn the limit back on (Settings, Performance, as the names read in the interface).",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "デバイスがさらに熱くなり、バッテリーの消耗も早くなります。iOSによって画面が暗くなったり、動作全体が遅くなったり、Andariumが終了したりすることがあります。“設定”の“パフォーマンス”でオンに戻せます。"
+            "value" : "デバイスが熱くなり、バッテリーの消耗が早まり、iOSがAndariumを終了することがあります。“設定”の“パフォーマンス”でオンに戻せます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "设备会更热，电池耗电也会更快。iOS可能会调暗屏幕、让一切变慢或关闭Andarium。你可以在“设置”的“性能”中重新打开。"
+            "value" : "设备会更热，耗电更快，iOS还可能关闭Andarium。你可以在“设置”的“性能”中重新打开。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "裝置會變得更熱，電池耗電也會更快。iOS可能會調暗螢幕、讓一切變慢或關閉Andarium。你可以在「設定」的「效能」中重新開啟。"
-          }
-        }
-      }
-    },
-    "This device has %@ of free space left and %@ could not be paused. Shut it down before the space runs out, or free up space and check again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスの空き容量は残り%1$@で、%2$@を一時停止できませんでした。空き容量がなくなる前にシャットダウンするか、空き容量を確保してからもう一度確認してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备仅剩%1$@可用空间，%2$@无法暂停。请在空间用尽前将其关机，或释放空间后重新检查。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置僅剩%1$@可用空間，%2$@無法暫停。請在空間用盡前將其關機，或釋出空間後重新檢查。"
-          }
-        }
-      }
-    },
-    "This device has %@ of free space left, too little for %@ to keep writing. Free up space, then resume. %@ needs %@ free to continue." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスの空き容量は残り%1$@で、%2$@が書き込みを続けるには足りません。空き容量を確保してから再開してください。%3$@が動作を続けるには%4$@の空き容量が必要です。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备仅剩%1$@可用空间，%2$@无法继续写入。请释放空间，然后继续。%3$@需要%4$@可用空间才能恢复运行。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置僅剩%1$@可用空間，%2$@無法繼續寫入。請釋出空間，然後繼續。%3$@需要%4$@可用空間才能恢復執行。"
+            "value" : "裝置會更熱，耗電更快，iOS還可能關閉Andarium。你可以在「設定」的「效能」中重新開啟。"
           }
         }
       }
@@ -13015,6 +13990,28 @@
         }
       }
     },
+    "This device has no Bluetooth to share." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスには利用可能なBluetoothがありません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备没有可供使用的蓝牙。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此裝置沒有可供使用的藍牙。"
+          }
+        }
+      }
+    },
     "This device has no camera to share." : {
       "localizations" : {
         "ja" : {
@@ -13033,28 +14030,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此裝置沒有可供使用的相機。"
-          }
-        }
-      }
-    },
-    "This device has no Wi-Fi address. Connect to Wi-Fi to use ADB over network." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスにはWi-Fiアドレスがありません。ネットワーク経由のADBを使うには、Wi-Fiに接続してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备没有Wi-Fi地址。请连接Wi-Fi以通过网络使用ADB。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置沒有Wi-Fi位址。請連接Wi-Fi以透過網路使用ADB。"
           }
         }
       }
@@ -13105,46 +14080,24 @@
         }
       }
     },
-    "This device’s settings, such as Screen Time or a profile, do not let apps use the camera, so Andarium cannot share it." : {
+    "This device’s settings, such as Screen Time or a profile, do not let apps use Bluetooth, so Andarium cannot share it." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このデバイスの設定（“スクリーンタイム”やプロファイルなど）でアプリによるカメラの使用が許可されていないため、Andariumはカメラを共有できません。"
+            "value" : "このデバイスの設定（“スクリーンタイム”やプロファイルなど）でアプリによるBluetoothの使用が許可されていないため、AndariumはBluetoothを共有できません。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此设备的设置（例如“屏幕时间”或描述文件）不允许App使用相机，因此Andarium无法共享相机。"
+            "value" : "此设备的设置（例如“屏幕使用时间”或描述文件）不允许App使用蓝牙，因此Andarium无法共享蓝牙。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此裝置的設定（例如「螢幕使用時間」或描述檔）不允許App使用相機，因此Andarium無法分享相機。"
-          }
-        }
-      }
-    },
-    "This device’s settings, such as Screen Time or a profile, do not let apps use the location, so Andarium cannot share it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスの設定（“スクリーンタイム”やプロファイルなど）でアプリによる位置情報の使用が許可されていないため、Andariumは位置情報を共有できません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备的设置（例如“屏幕时间”或描述文件）不允许App使用位置，因此Andarium无法共享位置。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置的設定（例如「螢幕使用時間」或描述檔）不允許App使用位置，因此Andarium無法分享位置。"
+            "value" : "此裝置的設定（例如「螢幕使用時間」或描述檔）不允許App使用藍牙，因此Andarium無法分享藍牙。"
           }
         }
       }
@@ -13171,56 +14124,6 @@
         }
       }
     },
-    "This snapshot is from %@, newer than this app’s %@. Update Andarium to restore it." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "This snapshot is from %1$@, newer than this app’s %2$@. Update Andarium to restore it."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このスナップショットは%1$@のもので、このアプリの%2$@より新しいものです。復元するにはAndariumをアップデートしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照来自%1$@，比此App的%2$@更新。请更新Andarium以恢复它。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照來自%1$@，比此App的%2$@更新。請更新Andarium以回復此快照。"
-          }
-        }
-      }
-    },
-    "This snapshot is from a newer release, newer than this app’s %@. Update Andarium to restore it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このスナップショットはより新しいリリースのもので、このアプリの%@より新しいものです。復元するにはAndariumをアップデートしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照来自更新的系统版本，比此App的%@更新。请更新Andarium以恢复它。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照來自更新的系統版本，比此App的%@更新。請更新Andarium以回復此快照。"
-          }
-        }
-      }
-    },
     "This snapshot is not there any more." : {
       "localizations" : {
         "ja" : {
@@ -13239,72 +14142,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此快照已不存在。"
-          }
-        }
-      }
-    },
-    "This snapshot was taken with a different system image of the same release, so this app version can’t restore it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このスナップショットは同じリリースの別のシステムイメージで作成されたため、このバージョンのアプリでは復元できません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照是用同一版本的另一个系统镜像创建的，因此此App版本无法恢复它。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照是用同一版本的另一個系統映像檔建立的，因此此App版本無法回復此快照。"
-          }
-        }
-      }
-    },
-    "This snapshot’s data uses a newer layout than this app version can open. Update Andarium to restore it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このスナップショットのデータは、このバージョンのアプリでは開けない新しい形式です。復元するにはAndariumをアップデートしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照的数据格式比此App版本支持的更新。请更新Andarium以恢复它。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照的資料格式比此App版本支援的更新。請更新Andarium以回復此快照。"
-          }
-        }
-      }
-    },
-    "This snapshot’s disk is %lld GiB, a size this app version does not accept. It can only be deleted." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このスナップショットのディスクは%lld GiBで、このバージョンのアプリでは受け付けられないサイズです。削除のみ可能です。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照的磁盘为%lld GiB，此App版本不接受该大小。只能将其删除。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照的磁碟為%lld GiB，此App版本不接受該大小。只能將其刪除。"
           }
         }
       }
@@ -13331,24 +14168,24 @@
         }
       }
     },
-    "This version of Android is too old to open apps directly. Update Andarium, then open the app again." : {
+    "This works only while the virtual machine is stopped." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このバージョンのAndroidは古いため、アプリを直接開けません。Andariumをアップデートしてから、もう一度開いてください。"
+            "value" : "仮想マシンが停止しているときのみ行えます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此版本的Android太旧，无法直接打开应用。请更新Andarium，然后再打开该应用。"
+            "value" : "只有在虚拟机停止时才能执行此操作。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此版本的Android太舊，無法直接打開應用程式。請更新Andarium，然後再打開該應用程式。"
+            "value" : "只有在虛擬機器停止時才能執行此動作。"
           }
         }
       }
@@ -13419,29 +14256,6 @@
         }
       }
     },
-    "To install an app, open Settings here and choose Install APK." : {
-      "comment" : "Second line of the side keys' tip, shown where Settings has Install APK.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "アプリをインストールするには、ここで“設定”を開き、“APKをインストール”を選択します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "要安装应用，请在此打开“设置”，然后选择“安装APK”。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "要安裝應用程式，請在此打開「設定」，然後選擇「安裝APK」。"
-          }
-        }
-      }
-    },
     "To start it again, close Andarium in the App Switcher and open it again." : {
       "comment" : "Under the title of the screen that follows an unexpected end of the virtual machine or the person's Stop on the boot screen, and in Stop's confirmation. The App Switcher is iOS's own; the app has to be closed there, not sent to the Home Screen.",
       "localizations" : {
@@ -13465,24 +14279,24 @@
         }
       }
     },
-    "Too many messages are waiting for Android to confirm them. Restart Android to send a new one." : {
+    "Too many messages await confirmation. Restart Android to send more." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidの確認を待っているSMSが多すぎます。新しいSMSを送信するには、Androidを再起動してください。"
+            "value" : "確認待ちのSMSが多すぎます。さらに送信するには、Androidを再起動してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "等待Android确认的短信过多。请先重启Android，再发送新短信。"
+            "value" : "等待确认的短信过多。请重启Android后再发送。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "等待Android確認的簡訊過多。請先重新啟動Android，再傳送新簡訊。"
+            "value" : "等待確認的簡訊過多。請重新啟動Android後再傳送。"
           }
         }
       }
@@ -13554,29 +14368,6 @@
         }
       }
     },
-    "Translated system libraries run faster. Turn off only to troubleshoot." : {
-      "comment" : "The note beneath the AOT group on Home, in the footer style. AOT is a name and stays as it is. Says that the translated system libraries (Android's own libraries, run from machine code translated ahead of time) make Android faster, and that the switch is only for trouble-shooting.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "変換済みのシステムライブラリで高速化します。問題の調査時のみオフにしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "转译后的系统库运行更快。仅在排查问题时关闭。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "轉譯後的系統程式庫執行更快。僅在排解問題時關閉。"
-          }
-        }
-      }
-    },
     "Try Again" : {
       "localizations" : {
         "ja" : {
@@ -13622,6 +14413,28 @@
         }
       }
     },
+    "Try again, or close and reopen Andarium." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "もう一度試すか、Andariumを閉じてから開き直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请重试，或关闭Andarium后重新打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請再試一次，或關閉Andarium後重新打開。"
+          }
+        }
+      }
+    },
     "Try with root again" : {
       "comment" : "Button on Home's card: starts with root again after a failed start.",
       "localizations" : {
@@ -13645,25 +14458,25 @@
         }
       }
     },
-    "Turn it on only for an app that crashes: it can make an app that works today behave differently. Turning it on or off closes the app if it’s open. Only apps it can apply to are listed." : {
+    "Turn it on only for an app that crashes, since it can change how an app behaves. Changing it closes the app if it’s open." : {
       "comment" : "The second paragraph of the Old app compatibility page's footer: when to use the switch and what it does.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "クラッシュするアプリでのみオンにしてください。現在問題なく動いているアプリの動作が変わることがあります。オンまたはオフにすると、そのアプリが開いている場合は終了します。ここには、適用できるアプリだけが表示されます。"
+            "value" : "アプリの動作が変わることがあるため、クラッシュするアプリでのみオンにしてください。切り替えると、開いているアプリは終了します。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仅对闪退的应用开启此功能：它可能会让目前正常运行的应用表现不同。开启或关闭此功能时，如果该应用正在运行，它会被关闭。此处只列出可以使用此功能的应用。"
+            "value" : "此功能可能改变应用的表现，因此仅对闪退的应用开启。切换时，如果该应用已打开，它会被关闭。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "只對閃退的應用程式開啟此功能：它可能讓目前正常運作的應用程式表現不同。開啟或關閉此功能時，若該應用程式正在執行，它會被關閉。這裡只列出可使用此功能的應用程式。"
+            "value" : "此功能可能改變應用程式的表現，因此只對閃退的應用程式開啟。切換時，若該應用程式已打開，它會被關閉。"
           }
         }
       }
@@ -13828,6 +14641,28 @@
         }
       }
     },
+    "Turn on Camera for Andarium in Settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“設定”でAndariumの“カメラ”をオンにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“设置”中为Andarium打开“相机”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在「設定」中為Andarium開啟「相機」。"
+          }
+        }
+      }
+    },
     "Turn on for “%@”?" : {
       "comment" : "The title of the alert that asks before Old app compatibility is turned on for an app; the app's own name is quoted (Japanese and Traditional Chinese use their own corner quotes).",
       "localizations" : {
@@ -13847,6 +14682,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "要為「%@」開啟舊版應用程式相容性嗎？"
+          }
+        }
+      }
+    },
+    "Turn on Location for Andarium in Settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“設定”でAndariumの“位置情報”をオンにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“设置”中为Andarium打开“位置”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在「設定」中為Andarium開啟「位置」。"
+          }
+        }
+      }
+    },
+    "Turn on Microphone for Andarium in Settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“設定”でAndariumの“マイク”をオンにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“设置”中为Andarium打开“麦克风”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在「設定」中為Andarium開啟「麥克風」。"
           }
         }
       }
@@ -13896,24 +14775,46 @@
         }
       }
     },
-    "Turn on USB debugging in the virtual machine’s Developer options to use ADB over network." : {
+    "Turn on USB debugging in Android’s Developer options first." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ネットワーク経由のADBを使うには、仮想マシンの“開発者向けオプション”でUSBデバッグをオンにしてください。"
+            "value" : "先にAndroidの“開発者向けオプション”でUSBデバッグをオンにしてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "要通过网络使用ADB，请在虚拟机的“开发者选项”中开启USB调试。"
+            "value" : "请先在Android的“开发者选项”中开启USB调试。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "若要透過網路使用ADB，請在虛擬機器的「開發人員選項」中開啟USB偵錯。"
+            "value" : "請先在Android的「開發人員選項」中開啟USB偵錯。"
+          }
+        }
+      }
+    },
+    "Turn them on in Settings, under Privacy & Security." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“設定”の“プライバシーとセキュリティ”でオンにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“设置”的“隐私与安全性”中将其打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在「設定」的「隱私權與安全性」中將其開啟。"
           }
         }
       }
@@ -14073,6 +14974,50 @@
         }
       }
     },
+    "Update and start tries again, or erase the virtual machine to start over." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“アップデートして起動”で再試行するか、仮想マシンを消去して最初からやり直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用“更新并启动”可重试，或抹掉虚拟机以重新开始。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用「更新並啟動」可重試，或清除虛擬機器以重新開始。"
+          }
+        }
+      }
+    },
+    "Updated to %@. The next start takes a little longer to finish it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@にアップデートされました。次回の起動は、アップデートを完了するため少し時間がかかります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已更新到%@。下次启动需要稍长时间来完成更新。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已更新到%@。下次啟動需要稍長時間來完成更新。"
+          }
+        }
+      }
+    },
     "Updates apps for %@" : {
       "localizations" : {
         "ja" : {
@@ -14180,6 +15125,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "將指標用作觸控"
+          }
+        }
+      }
+    },
+    "Use up to %lld characters, with no line breaks or tabs." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld文字以内で、改行やタブは使えません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最多%lld个字符，不能包含换行符或制表符。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最多%lld個字元，不能包含換行或定位字元。"
           }
         }
       }
@@ -14429,25 +15396,70 @@
         }
       }
     },
-    "While this device is hot, games run at a lower frame rate so it can cool down." : {
-      "comment" : "The footnote of the Performance section while the choice is Limit frame rate and the device is not hot.",
+    "When it’s off, Android apps stay available in Shortcuts and Siri." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "デバイスが高温の間はゲームのフレームレートを下げて、温度が下がるようにします。"
+            "value" : "オフにしても、Androidアプリは“ショートカット”とSiriで引き続き使えます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "设备温度较高时，游戏会以较低的帧速率运行，让设备降温。"
+            "value" : "关闭后，Android应用仍可在“快捷指令”和Siri中使用。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "裝置溫度較高時，遊戲會以較低的影格速率執行，讓裝置冷卻。"
+            "value" : "關閉後，Android應用程式仍可在「捷徑」和Siri中使用。"
+          }
+        }
+      }
+    },
+    "When you leave" : {
+      "comment" : "The row of Home's Background section whose menu says what Android does when the person leaves Andarium. Its current choice is the line under it.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離れたとき"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开时"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離開時"
+          }
+        }
+      }
+    },
+    "Whole screen" : {
+      "comment" : "A choice of Screen area: the virtual machine's display takes every edge of the screen, and Android is told where the camera, the bar at the bottom and the rounded corners are.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全画面"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全屏"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全螢幕"
           }
         }
       }
@@ -14475,25 +15487,47 @@
         }
       }
     },
-    "You stopped a start with root before Android finished starting. If root is the problem, start once without it." : {
-      "comment" : "Text of Home's card after the person stopped a start with root before Android finished starting.",
+    "You can keep waiting, or stop it. To start again after a stop, close and reopen Andarium." : {
+      "comment" : "Text of the slow-start notice on the boot screen: the virtual machine goes on starting behind it, and a stop ends the virtual machine for this launch of the app.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidの起動が完了する前に、rootでの起動を停止しました。rootが原因の場合は、一度rootなしで起動してください。"
+            "value" : "このまま待つか、停止できます。停止後にもう一度起動するには、Andariumを終了してから開き直してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在Android启动完成之前，你停止了使用Root的启动。如果问题出在Root，可以不使用Root启动一次。"
+            "value" : "你可以继续等待，也可以停止。停止后若要重新启动，请关闭Andarium后重新打开。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在Android啟動完成之前，你停止了使用Root的啟動。如果問題出在Root，可以不使用Root啟動一次。"
+            "value" : "你可以繼續等待，也可以停止。停止後若要重新啟動，請關閉Andarium後重新打開。"
+          }
+        }
+      }
+    },
+    "You can remove its icon from the Home Screen." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ホーム画面からアイコンを削除できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你可以将它的图标从主屏幕移除。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你可以將它的圖像從主畫面移除。"
           }
         }
       }

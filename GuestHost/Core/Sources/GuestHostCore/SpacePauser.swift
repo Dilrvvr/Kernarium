@@ -35,6 +35,9 @@ public final class SpacePauser {
     /// The guest counts as paused from `begin` until it is resumed, its run
     /// ends, or every attempt to suspend it failed.
     public private(set) var isPaused = false
+    /// Counts the pauses: it moves whenever one begins or ends, so that an
+    /// attempt still under way for one pause is not mistaken for the next.
+    private var epoch = 0
     private let effects: any SpacePauseEffects
     private let wait: (Duration) async -> Void
 
@@ -50,11 +53,13 @@ public final class SpacePauser {
 
     /// The guest counts as paused from now: nothing but `resume` may wake it.
     public func begin() {
+        epoch += 1
         isPaused = true
     }
 
     /// The guest's run ended: nothing is left to resume.
     public func end() {
+        epoch += 1
         isPaused = false
     }
 
@@ -66,22 +71,33 @@ public final class SpacePauser {
     ///
     /// Returns `.held` once it holds still. After the last attempt a guest
     /// that still runs is left running and no longer counts as paused, and
-    /// this returns `.running`. Returns nil when the pause ended meanwhile.
-    public func settle() async -> SpaceSuspension? {
+    /// this returns `.running`. Returns nil when the pause ended meanwhile,
+    /// or another began: what an attempt of one pause does is never done to
+    /// the next.
+    ///
+    /// `wake` lets the owner of the guest's resumes carry out the retry's
+    /// wake (it counts as a resume of its own); it returns false when the
+    /// guest cannot be woken now, and the guest is left as it is. Without it
+    /// the wake is the effects' own.
+    public func settle(wake: (() async -> Bool)? = nil) async -> SpaceSuspension? {
         guard isPaused else { return nil }
+        let epoch = epoch
         for attempt in 0..<Self.suspendAttempts {
             if attempt > 0 {
-                await wake()
-                guard isPaused else { return nil }
+                var woken = true
+                if let wake { woken = await wake() } else { await wakeByEffects() }
+                guard isPaused, self.epoch == epoch else { return nil }
+                if !woken { break }
             }
             await suspend()
-            guard isPaused else { return nil }
+            guard isPaused, self.epoch == epoch else { return nil }
             let verdict = await SuspensionCheck.confirm(
                 reading: { await self.effects.guestProcessorTime() },
                 wait: wait)
-            guard isPaused, !Task.isCancelled else { return nil }
+            guard isPaused, self.epoch == epoch, !Task.isCancelled else { return nil }
             if verdict == .held { return .held }
         }
+        self.epoch += 1
         isPaused = false
         return .running
     }
@@ -92,6 +108,7 @@ public final class SpacePauser {
     @discardableResult
     public func resume(finished: @escaping @MainActor () -> Void) -> Bool {
         guard isPaused else { return false }
+        epoch += 1
         isPaused = false
         effects.resumeGuest(finished: finished)
         return true
@@ -103,7 +120,7 @@ public final class SpacePauser {
         }
     }
 
-    private func wake() async {
+    private func wakeByEffects() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             effects.resumeGuest { continuation.resume() }
         }

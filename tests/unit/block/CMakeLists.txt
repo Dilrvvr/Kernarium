@@ -37,9 +37,10 @@ uml_add_unit_test(NAME boot-initramfs-archive
     COMMAND uml_boot_initramfs_tests
     LABELS boot;device)
 
-# The installation's identity: the serial number and eth0 address, the file that
-# keeps them beside the data disk, and when a start keeps, makes or replaces
-# the file.
+# The installation's identity: the serial number, the eth0 address and the
+# Bluetooth address and salt, the files that keep them beside the data disk (the
+# identity file, which no start changes for the Bluetooth values, and the
+# Bluetooth file bound to it), and when a start keeps, makes or replaces them.
 add_executable(uml_android_identity_tests android_identity_tests.cpp)
 target_link_libraries(uml_android_identity_tests PRIVATE UML::AndroidBoot)
 add_dependencies(uml_android_identity_tests uml_android_release_fixture)
@@ -55,4 +56,5 @@ target_link_libraries(uml_android_release_identity_tests PRIVATE UML::AndroidBoo
 add_dependencies(uml_android_release_identity_tests uml_android_release_fixture)
 uml_add_unit_test(NAME android-release-identity
     COMMAND uml_android_release_identity_tests ${_uml_android_fixture_dir}
+        ${PROJECT_SOURCE_DIR}/tests/support/android/release_identity_cases.txt
     LABELS android;device)

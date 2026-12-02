@@ -722,7 +722,7 @@ index ce5aa43bac0921d9001d5cf72ae2fbae3b1ec82e..dd4f1556f802147a40451c711c8df1c1
                         const VkDeviceQueueCreateInfo *pCreateInfo,
                         uint32_t index_in_family);
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index b7ac08ca99af70683277d4e16e1d3e55b1f711c8..d6a12871b94c3ce125e733218a70d5ec5365c822 100644
+index 2990e19e10da57c0995a0450f0de8409d4cbe387..46ea99b5bc00e12c87f2ad499c9ee1718eddd913 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -1120,6 +1120,47 @@ if with_tests

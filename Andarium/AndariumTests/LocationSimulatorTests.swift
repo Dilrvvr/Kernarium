@@ -36,7 +36,6 @@ struct HostLocationSimulatorTests {
         let host = HostLocation(access: access)
         let receiver = RecordingReceiver()
         let session = LocationSession(updates: host, sink: receiver)
-        host.deliver = { session.deliver($0) }
 
         // Nothing is read until the guest's receiver powers up.
         session.update(enabled: true, authorization: access.state, foreground: true, running: true)

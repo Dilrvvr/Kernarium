@@ -52,7 +52,7 @@ struct UpdateWordsTests {
             #expect(UpdateWords.downloadAppFile == "Download App File")
             #expect(UpdateWords.openReleasePage == "Open Release Page")
             #expect(UpdateWords.sameAppleID
-                == "Install it with the same Apple ID and the same app as before, so it replaces this version and keeps your virtual machine.")
+                == "Use the same Apple ID and app as before to keep your virtual machine.")
             #expect(UpdateWords.stepsTitle == "How to update")
             #expect(UpdateWords.steps == [
                 "Download the app file.", "Install it with the same app or computer and the same Apple ID as before.",
@@ -63,7 +63,7 @@ struct UpdateWordsTests {
             #expect(UpdateWords.infoRow == "Update Available")
             #expect(UpdateWords.checkSwitch == "Check for Updates")
             #expect(UpdateWords.checkFootnote
-                == "Checks once a day for a newer version. Sends no account, identifier or usage data.")
+                == "Checks once a day. Sends no account, identifier or usage data.")
         }
     }
 
@@ -92,9 +92,9 @@ struct UpdateWordsTests {
             (UpdateWords.cardTitle, UpdateWords.sameAppleID, UpdateWords.steps, UpdateWords.checkFootnote)
         }
         #expect(named.0 == text("Update available", in: language))
-        #expect(named.1 == text("Install it with the same Apple ID and the same app as before, so it replaces this version and keeps your virtual machine.", in: language))
+        #expect(named.1 == text("Use the same Apple ID and app as before to keep your virtual machine.", in: language))
         #expect(named.2.count == 2)
-        #expect(named.3 == text("Checks once a day for a newer version. Sends no account, identifier or usage data.", in: language))
+        #expect(named.3 == text("Checks once a day. Sends no account, identifier or usage data.", in: language))
     }
 
     @Test func theSizeIsWrittenAsEverySizeIs() {
@@ -108,9 +108,9 @@ struct UpdateWordsTests {
     func theCardIsTranslated(language: String) {
         for word in [
             "Update available", "Get Update", "Later", "Skip This Version", "Done", "Updates", "Update Available",
-            "Check for Updates", "Install it with the same Apple ID and the same app as before, so it replaces this version and keeps your virtual machine.",
+            "Check for Updates", "Use the same Apple ID and app as before to keep your virtual machine.",
             "Install it with the same app or computer and the same Apple ID as before.",
-            "Checks once a day for a newer version. Sends no account, identifier or usage data.",
+            "Checks once a day. Sends no account, identifier or usage data.",
         ] as [String.LocalizationValue] {
             let english = text(word, in: "en")
             #expect(text(word, in: language) != english, "\(language) says \"\(english)\" in English")
@@ -135,7 +135,7 @@ struct UpdateWordsTests {
         #expect(ios.contains("iOS 26.0"))
         let tool = text("Update with \("AltStore")", in: language)
         #expect(tool.contains("AltStore"))
-        let footnote = text("Checks once a day for a newer version. Sends no account, identifier or usage data.", in: language)
+        let footnote = text("Checks once a day. Sends no account, identifier or usage data.", in: language)
         #expect(!footnote.contains("%@"))
         // Chinese and Japanese write no space between their text and a Latin name or a number.
         for sentence in [version, ios, tool, footnote] {

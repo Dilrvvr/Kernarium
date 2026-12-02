@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <type_traits>
 
 /* Ahead-of-time native code for the Android image's own arm64 libraries
@@ -32,6 +33,17 @@ namespace uml::cpu::arm64::aot {
  * (the ID points into the blob); empty when the blob is not valid. */
 [[nodiscard]] std::optional<::uml::cpu::AotRelease> embedded_release() noexcept;
 
+/* Whether `blob` (`size` bytes) has the layout the runtime reads: the library
+ * records, the units and the page-digest hash in order and inside the blob,
+ * every library's entry table and stored page hashes inside its unit, and a
+ * hash that names only libraries and pages the blob holds and keeps a slot
+ * empty. The runtime admits its directory once, and only for a blob that has
+ * it. What the entry tables themselves name is checked with the artifact
+ * (tools/aot/release_artifact.py), which reads all of them: a pass over them
+ * at every start would read the whole table region. */
+[[nodiscard]] bool blob_layout_is_sound(const std::uint8_t *blob,
+	std::size_t size) noexcept;
+
 /* A launch's own word (--aot=) and the release it boots (null for a guest
  * that is not an Android release). The blob runs only with the release it
  * was made from: `automatic` is on (unless DARWIN_UML_AOT=0) only for that
@@ -42,9 +54,19 @@ namespace uml::cpu::arm64::aot {
  * without the component does not turn it on, so `automatic` runs on the
  * engine. False when it cannot be kept: `on` for a framework whose blob is not
  * valid, for a release it does not fit, or in a session that already runs
- * without it. */
+ * without it.
+ *
+ * Each call writes one line to stderr, so that a blob that is present and not
+ * entered says so: "Darwin AOT: entered release <ID> (blob <n> bytes, <n>
+ * libraries)", or "Darwin AOT: not entered: <reason>" (turned off by the
+ * launch setting or the environment; the blob not valid; no release stated;
+ * the release ID, the manifest digest or the system digest differs, the digests
+ * to 12 hex digits; the session already runs without it). `forced_off` is the
+ * launch's own reason for passing `off` where the person did not. The line
+ * carries the release's public values only, no path. */
 [[nodiscard]] bool select(::uml::cpu::AotSelection selection,
-	const ::uml::cpu::AotRelease *release) noexcept;
+	const ::uml::cpu::AotRelease *release,
+	std::string_view forced_off = {}) noexcept;
 
 /* The end of a session: Android's clean power-off, whose guest was released to
  * the process, so that no executor of it exists. The next session's select()
@@ -60,6 +82,62 @@ void end_session() noexcept;
 [[nodiscard]] int choice() noexcept;
 void restore_choice(int choice) noexcept;
 
+/* What the component keeps in memory, which a JIT run charges to its cache
+ * budget (arm64/jit/jit_cache_geometry.hpp). The tables of a binder are one
+ * mapping of fresh pages: its instances, the heads of the index's hash chains
+ * and its page slots, each from pages of its own, then the ring that holds
+ * the page states of its instances. All zero bytes is the empty state of each
+ * part, so the host backs only the pages a binder has used. */
+inline constexpr std::size_t host_page_bytes = 16384;
+inline constexpr std::size_t instance_record_bytes = 48;
+inline constexpr std::size_t page_slot_record_bytes = 32;
+/* Instances are found by hash chains over this many buckets. */
+[[nodiscard]] constexpr std::size_t index_bucket_count(
+	std::size_t instances) noexcept
+{
+	return 2 * instances;
+}
+/* The page states cached by (page, address space): 8 per instance, at least
+ * 2048. */
+[[nodiscard]] constexpr std::size_t page_slot_count(
+	std::size_t instances) noexcept
+{
+	return instances * 8 > 2048 ? instances * 8 : 2048;
+}
+struct BinderTables final {
+	std::size_t instances, heads, slots, ring, total;
+};
+/* The bytes of a binder that holds `instances` instances and whose ring of
+ * page states is `ring_bytes` long, each part in whole host pages. */
+[[nodiscard]] constexpr BinderTables binder_tables(std::size_t instances,
+	std::size_t ring_bytes) noexcept
+{
+	const auto whole = [](std::size_t bytes) noexcept {
+		return (bytes + host_page_bytes - 1) & ~(host_page_bytes - 1);
+	};
+	BinderTables tables{};
+	tables.instances = whole(instances * instance_record_bytes);
+	tables.heads = whole(index_bucket_count(instances) *
+		sizeof(std::uint16_t));
+	tables.slots = whole(page_slot_count(instances) * page_slot_record_bytes);
+	tables.ring = whole(ring_bytes);
+	tables.total = tables.instances + tables.heads + tables.slots +
+		tables.ring;
+	return tables;
+}
+/* What one executor's entry loop holds besides its binder's tables: the
+ * binder object and the table of short entries (aot_entry_loop.hpp holds the
+ * loop's state to it). */
+inline constexpr std::size_t entry_state_allowance = 80U * 1024U;
+/* What one more executor that enters rewritten code holds (its binder's
+ * tables for the capacity and ring this build was made with, and its entry
+ * loop's state), and what the process holds once (the verdict table the
+ * address spaces share). A build's figures, whatever a run selects. */
+struct Footprint final {
+	std::size_t per_executor, process;
+};
+[[nodiscard]] Footprint footprint() noexcept;
+
 /* Why an entry was refused, for the diagnostics build's counters. */
 enum class Refusal : unsigned {
 	tbi_disabled,
@@ -67,6 +145,9 @@ enum class Refusal : unsigned {
 	exclusive_monitor,
 	fp_environment,
 	short_entry,
+	/* The executor could not take the entry: the JIT's stores are tracked
+	 * while any vCPU holds a reservation, which rewritten code cannot do. */
+	store_tracking,
 	count,
 };
 void note_refusal(Refusal reason) noexcept;
@@ -88,6 +169,8 @@ enum class Reason : std::uint64_t {
 	budget = 0,
 	branch = 1,
 	step = 2,
+	/* A system call: the PC is the next instruction. */
+	svc = 3,
 };
 
 /* `retired` is the budget the entry used up. In the product layout charge
@@ -134,10 +217,32 @@ struct Target final {
 
 /* What rewritten code asks the host for, and the libraries it may branch to
  * without leaving: the instances of the entered address space. The first
- * three members are called by the generated refill, lookup and MOPS
- * thunks (tools/aot/rewrite.py: XTAB_*). */
+ * four members are called by the generated refill, lookup, MOPS and
+ * page-crossing thunks (tools/aot/rewrite.py: XTAB_*); `count` and
+ * `entries` follow, and everything after `entries` is the host's alone.
+ *
+ * One table belongs to one binder and so to one executor, and one thread uses
+ * that executor at a time: it rebuilds the table (Binder::cross) and the
+ * rewritten code it runs reads it, never at the same time. An executor
+ * returned to a pool may be borrowed by another thread with its hint
+ * intact; the pool's release and claim order that hand-over, and a hint is
+ * only a guess that find() verifies. */
 struct CrossTable final {
-	static constexpr std::size_t capacity = 64;
+	/* The instances of one address space the table holds; one more is left
+	 * to the engine. The hint names an entry in a byte. */
+	static constexpr std::size_t capacity = 128;
+	static_assert(capacity < 255);
+	/* A lookup's guess is kept per 2^hint_shift bytes of address, folded to
+	 * 2^hint_bits slots. */
+	static constexpr unsigned hint_shift = 18;
+	static constexpr unsigned hint_bits = 9;
+	static constexpr std::size_t hint_slots = std::size_t{1} << hint_bits;
+	[[nodiscard]] static constexpr std::size_t hint_slot(
+		std::uint64_t address) noexcept
+	{
+		return static_cast<std::size_t>((address >> hint_shift) ^
+			(address >> (hint_shift + hint_bits))) & (hint_slots - 1);
+	}
 	using Entry = CrossEntry;
 	/* Fill the TLB entry of an access: `address` is the address the probe
 	 * formed (the last byte of an access of more than one byte) and `code`
@@ -156,9 +261,54 @@ struct CrossTable final {
 	 * prologue. */
 	std::uint64_t (*mops)(CpuState *cpu, ::uml::memory::Tlb *tlb,
 		std::uint64_t *registers, std::uint64_t kind) noexcept;
+	/* A load or store of general or vector registers that crosses a page
+	 * (the refill answered 2): performed from the frames the refill thunk
+	 * saved, so that the code goes on at the next instruction. `address`
+	 * and `code` are the refill's, `pc` the guest address of the
+	 * instruction and `extra` the block the thunk pushed
+	 * (aot_cross_access.hpp). Answers 1 when the access and its register
+	 * writes are done and 0 when nothing changed and the engine must run the
+	 * instruction. */
+	std::uint64_t (*cross)(void *tlb, std::uint64_t address,
+		std::uint64_t code, std::uint64_t pc,
+		std::uint64_t *extra) noexcept;
 	std::uint64_t count{};
 	std::array<Entry, capacity> entries{};
+
+	/* The host's lookup of the entry that holds `address`. Both answer the
+	 * first entry of the table whose [low, high) holds it, or null. */
+	[[nodiscard]] const Entry *find(std::uint64_t address) const noexcept;
+	/* The scan over every entry in order: what find() must equal, and what
+	 * it does for a table it cannot index. */
+	[[nodiscard]] const Entry *find_by_scan(
+		std::uint64_t address) const noexcept;
+	/* Make `entries`[0, `count`), written in any order, the table: sort them
+	 * by their low addresses and decide whether find() may index them. Call
+	 * after every change to them. */
+	void seal() noexcept;
+
+	/* Set by seal(): the entries are not empty and none overlaps the next,
+	 * so at most one holds any address (the first one then is that one) and
+	 * the nearest entry at or below an address is the only one that can. */
+	bool indexed{};
+	/* A guess for each slot of the address: the entry that last held an
+	 * address of it. Only a guess: find() uses one only when it is below
+	 * `count` and its entry holds the address, so that what an older table
+	 * left in a slot cannot change an answer, and it learns a slot only
+	 * from the answer of the search that found it. */
+	mutable std::array<std::uint8_t, hint_slots> hint{};
 };
+static_assert(std::is_standard_layout_v<CrossTable>);
+/* The generated thunks read the first four members, and the entry the host
+ * answers with, by these offsets (tools/aot/rewrite.py). */
+static_assert(offsetof(CrossTable, refill) == 0 &&
+	offsetof(CrossTable, lookup) == 8 && offsetof(CrossTable, mops) == 16 &&
+	offsetof(CrossTable, cross) == 24);
+
+/* What the table's `lookup` answers when it scans every entry, the answer it
+ * must give whatever the hint holds (a diagnostics build only, for tests). */
+[[nodiscard]] Target lookup_by_scan(const CrossTable *table,
+	std::uint64_t address) noexcept;
 
 /* The libraries an address space has mapped, identified by the digest of
  * their code pages. Each text page is hashed (SHA-256) and the hash compared
@@ -171,7 +321,17 @@ struct CrossTable final {
  * binder belongs to one executor thread. */
 class Binder final {
 public:
+	/* How many instances the binder holds before it replaces the oldest, and
+	 * how many bytes its page states may take (0: this build's). The states
+	 * of every instance live in a ring of that size, so the page states
+	 * never exceed it whatever the capacity; a ring shorter than the
+	 * largest library leaves the binder without tables. */
+	struct Limits final {
+		std::size_t instances{};
+		std::size_t ring_bytes{};
+	};
 	Binder() noexcept;
+	explicit Binder(Limits limits) noexcept;
 	~Binder();
 	Binder(const Binder &) = delete;
 	Binder &operator=(const Binder &) = delete;
@@ -197,6 +357,31 @@ public:
 	 * slots): their size, and how much of it the host holds in memory. */
 	[[nodiscard]] std::size_t tables_bytes() const noexcept;
 	[[nodiscard]] std::size_t tables_resident_bytes() const noexcept;
+	/* Whether the binder has its tables (a host that refuses the mapping, or
+	 * a ring shorter than the largest library, leaves it without), and the
+	 * page states it holds: the bytes of the instances in use, and the
+	 * ring they are in. For tests of the ring's bound. */
+	[[nodiscard]] bool has_tables() const noexcept
+	{
+		return tables_ != nullptr;
+	}
+	[[nodiscard]] std::size_t instances_in_use() const noexcept;
+	[[nodiscard]] std::size_t page_state_bytes() const noexcept;
+	[[nodiscard]] std::size_t ring_capacity() const noexcept
+	{
+		return ring_bytes_;
+	}
+	/* Make (or find) the instance of `library` at `bias` in `generation`
+	 * without reading any page, and whether it is held after: the page
+	 * states then are zero. For tests that fill the binder. */
+	[[nodiscard]] bool bind_for_test(unsigned long generation,
+		std::uint32_t library, std::uint64_t bias) noexcept;
+	[[nodiscard]] bool holds_for_test(unsigned long generation,
+		std::uint32_t library, std::uint64_t bias) noexcept;
+	/* The library of the blob with the most text pages, and how many. */
+	[[nodiscard]] static std::uint32_t largest_library_for_test() noexcept;
+	[[nodiscard]] static std::size_t library_pages_for_test(
+		std::uint32_t library) noexcept;
 
 private:
 	/* A library of an address space at a load bias. A place that has never
@@ -205,10 +390,11 @@ private:
 		unsigned long generation;
 		std::uint64_t bias;
 		std::uint64_t state_changes;
-		/* `page_count` bytes, one per text page: 1 = its mapping carried
-		 * the kernel's immutable fact, it matched its stored hash and no
-		 * code change names it since (a mapping that loses the fact is
-		 * one); as of `state_changes`. Rewritten code reads them. */
+		/* `page_count` bytes, one per text page, in the binder's ring: 1 =
+		 * its mapping carried the kernel's immutable fact, it matched its
+		 * stored hash and no code change names it since (a mapping that
+		 * loses the fact is one); as of `state_changes`. Rewritten code
+		 * reads them. */
 		std::uint8_t *pages;
 		std::uint32_t library;
 		std::uint32_t page_count;
@@ -269,8 +455,20 @@ private:
 		std::uint64_t sequence, std::uint64_t low, std::uint64_t high,
 		std::uint64_t &current) noexcept;
 
-	[[nodiscard]] static std::size_t bucket_of(unsigned long generation,
-		std::uint32_t library, std::uint64_t bias) noexcept;
+	[[nodiscard]] std::size_t bucket_of(unsigned long generation,
+		std::uint32_t library, std::uint64_t bias) const noexcept;
+	/* The page states of a new instance of `pages` pages: the next bytes of
+	 * the ring (from its start when they would pass its end), zeroed, after
+	 * every instance whose states they overlap and the place the next
+	 * instance takes were retired. The ring and the places age together,
+	 * first in, first out. Null when the ring cannot hold the states. */
+	[[nodiscard]] std::uint8_t *take_page_states(std::size_t pages,
+		std::size_t place, std::size_t &freed, bool &evicted) noexcept;
+	/* The instance of `library` at `bias`, made if it was not (null: the
+	 * ring cannot hold its page states). */
+	[[nodiscard]] Instance *bind_instance(unsigned long generation,
+		std::uint32_t library, std::uint64_t bias,
+		std::uint64_t code_changes) noexcept;
 	[[nodiscard]] Instance *find_instance(unsigned long generation,
 		std::uint32_t library, std::uint64_t bias) noexcept;
 	void unlink_instance(std::size_t index) noexcept;
@@ -287,6 +485,15 @@ private:
 	Instance *instances_{};
 	std::uint16_t *heads_{};
 	PageSlot *pages_{};
+	/* The page states of the instances: `ring_bytes_` bytes at the end of
+	 * the tables, and where the next instance's states start. */
+	std::uint8_t *ring_{};
+	std::size_t ring_bytes_{};
+	std::size_t ring_head_{};
+	/* How many instances the binder holds, and the sizes derived from it. */
+	std::size_t capacity_{};
+	std::size_t index_buckets_{};
+	std::size_t page_slots_{};
 	/* Places [0, used_) of `instances_` have held an instance: the ones
 	 * that are searched. */
 	std::size_t used_{};

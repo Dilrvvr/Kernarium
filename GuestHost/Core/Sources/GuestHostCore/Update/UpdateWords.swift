@@ -88,7 +88,7 @@ public nonisolated enum UpdateWords {
     public static var sameAppleID: String {
         String(
             localized: LocalizedStringResource(
-                "Install it with the same Apple ID and the same app as before, so it replaces this version and keeps your virtual machine.",
+                "Use the same Apple ID and app as before to keep your virtual machine.",
                 locale: locale, bundle: bundle))
     }
 
@@ -130,7 +130,7 @@ public nonisolated enum UpdateWords {
     public static var checkFootnote: String {
         String(
             localized: LocalizedStringResource(
-                "Checks once a day for a newer version. Sends no account, identifier or usage data.", locale: locale,
+                "Checks once a day. Sends no account, identifier or usage data.", locale: locale,
                 bundle: bundle))
     }
 

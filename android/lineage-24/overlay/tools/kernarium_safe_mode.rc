@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# A start the host asked to be safe (androidboot.kernarium.safe_mode=1, which the
+# host passes on the first boot of a run only) is Android's own safe mode for that
+# boot: the framework starts no app the person installed, and Magisk turns its
+# modules and Zygisk off at post-fs-data. ro.sys.safemode is a system-internal
+# property that vendor_init may not set, so this is a platform rc that init reads
+# itself; the property lives in memory, so the next boot is an ordinary one.
+on early-init && property:ro.boot.kernarium.safe_mode=1
+    setprop ro.sys.safemode 1

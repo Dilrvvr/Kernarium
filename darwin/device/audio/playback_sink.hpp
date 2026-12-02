@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "audio_background.hpp"
 #include "period_clock.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -72,13 +74,69 @@ public:
         std::uint64_t requestId,
         std::span<const std::uint8_t> pcm) = 0;
     virtual void handleEvents() = 0;
+    /* Called by the device at the end of each call into it, with the
+     * generation of the host's hold when one is on: whether the output has
+     * applied that hold and holds nothing the hold must wait for (no claim on
+     * the audio session, no thread taking one). An output that holds nothing
+     * ever is always quiet. */
+    [[nodiscard]] virtual bool quietUnderHold(
+        std::uint64_t generation) noexcept
+    {
+        (void)generation;
+        return true;
+    }
     [[nodiscard]] virtual bool takeCompletion(
         PlaybackCompletion& completion) = 0;
+    /* The media cushion (media_cushion.hpp). The device completes some
+     * periods before the output has consumed them, so that the output has to
+     * hold more periods than the guest's buffer does. A sink that holds
+     * nothing needs none of it.
+     *
+     * Makes room for `periods` more periods than the guest's buffer holds;
+     * false when it cannot, and the device then builds no cushion. Asked
+     * again after every configure(). */
+    [[nodiscard]] virtual bool reserve(std::size_t periods)
+    {
+        (void)periods;
+        return true;
+    }
+    /* The period of that request was completed early: its sound is the
+     * cushion, and a sink that stops its output (for a host that holds the
+     * guest) keeps it for when the output plays again. */
+    virtual void markAhead(std::uint64_t requestId) noexcept
+    {
+        (void)requestId;
+    }
+    /* The person paused the guest's media from the host: the player pauses and
+     * keeps what it holds, or plays on. */
+    virtual void hold(bool held) noexcept { (void)held; }
+    /* Drops all the sound the sink holds (a seek, a skip, a track change).
+     * Every period it held is back, discarded, through takeCompletion() before
+     * this returns, whether or not the device had completed it. */
+    virtual void flushQueued() noexcept {}
+    /* How long the sound the output consumes still takes to be heard, in
+     * bytes of the stream (what a played completion reports). */
+    [[nodiscard]] virtual std::uint32_t outputLatencyBytes() const noexcept
+    {
+        return 0;
+    }
 };
 
-/* The Apple output; `waker` is the device's. */
+/* Which of the guest's two playback streams an output plays. */
+enum class PlaybackOutput : std::uint8_t {
+    first,
+    second,
+};
+
+/* The Apple output; `waker` is the device's. `background`, when given, sets
+ * the output's mode in the background. Each output is a player of its own on
+ * the host's audio route (an engine, a client of the audio session), so that
+ * the system mixes them: the first behaves as the device's one output always
+ * did. */
 [[nodiscard]] std::unique_ptr<PlaybackSink> makeApplePlaybackSink(
-    std::shared_ptr<const Waker> waker);
+    std::shared_ptr<const Waker> waker,
+    std::shared_ptr<AudioBackground> background = {},
+    PlaybackOutput output = PlaybackOutput::first);
 
 /* An output that plays nothing: every period is discarded, and the device
  * completes it at the rate real playback would. For runs that must be silent,

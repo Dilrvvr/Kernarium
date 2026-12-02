@@ -23,6 +23,7 @@
 #include <mach/mach.h>
 #include <poll.h>
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <signal.h>
 #include <sys/event.h>
 #include <sys/select.h>
@@ -404,6 +405,41 @@ void other_threads_of_the_kernel_are_not_carriers()
 	}
 }
 
+[[nodiscard]] qos_class_t quality_of_service_of_this_thread()
+{
+	qos_class_t quality = QOS_CLASS_UNSPECIFIED;
+	int relative = 0;
+	require(pthread_get_qos_class_np(pthread_self(), &quality, &relative) == 0);
+	return quality;
+}
+
+/* The kernel's interrupt notifier carries every completion of the host's
+ * devices to a vCPU, the guest's sound among them, with a few milliseconds of
+ * slack: naming itself is what raises it above the default. No other thread of
+ * the kernel changes. */
+void the_interrupt_notifier_runs_above_the_default_quality_of_service()
+{
+	using SetName = int (*)(const char *);
+	for (const char *name : {"uml-irq-notify", "uml-rtc-alarm",
+		     "uml-vcpu-16-carrier", "uml-irq-notify-x"}) {
+		std::atomic<qos_class_t> before{QOS_CLASS_UNSPECIFIED};
+		std::atomic<qos_class_t> after{QOS_CLASS_UNSPECIFIED};
+		Running thread{[&] {
+			before = quality_of_service_of_this_thread();
+			require(import_of<SetName>("pthread_setname_np")(name) == 0);
+			after = quality_of_service_of_this_thread();
+		}};
+		require(within(std::chrono::seconds{3}, [&] {
+			return thread.job.finished.load(std::memory_order_acquire);
+		}), name);
+		thread.join();
+		if (std::strcmp(name, "uml-irq-notify") == 0)
+			require(after.load() == QOS_CLASS_USER_INITIATED, name);
+		else
+			require(after.load() == before.load(), name);
+	}
+}
+
 /* ---- What the kernel's idle kevent reports to the stall watch. ----
  *
  * The kernel's vCPU waits in one kevent() whose one-shot timer is in the
@@ -769,6 +805,7 @@ int main()
 	blocking_calls_are_marked_for_as_long_as_they_block();
 	a_carrier_is_reported_by_its_name_and_its_idle_waits();
 	other_threads_of_the_kernel_are_not_carriers();
+	the_interrupt_notifier_runs_above_the_default_quality_of_service();
 	other_calls_are_marked_and_immediate_ones_are_not();
 	a_kernel_wait_is_idle_for_the_watch_until_its_deadline();
 	the_earlier_of_the_timer_and_the_timeout_is_the_limit();

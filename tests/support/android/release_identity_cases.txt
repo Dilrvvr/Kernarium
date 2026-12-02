@@ -1,0 +1,931 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Manifests (and, where a case edits it, layouts) that the two readers of a
+# release's identity are tested against, so that they agree on every input:
+# the launcher's (darwin/device/block/android_release_identity.cpp, tested by
+# tests/unit/block/android_release_identity_tests.cpp) and the tools' mirror of
+# it (Andarium/scripts/runtime_release_identity.py, tested by
+# tests/tooling/andarium/test_release_identity_readers.py).
+#
+# A case is
+#
+#   case NAME
+#   expect none                  no identity, or
+#   expect ID ASBUILT            the release ID and the staged-from digest the
+#                                manifest states ('-' for none); the manifest's
+#                                own digest is always that of its bytes and the
+#                                system partition's the layout's
+#   replace OLD ==> NEW          (any number) a text edit of the layout the test
+#                                has; @SYSTEM@ and @SYSTEM_UPPER@ stand for its
+#                                system partition's digest, @DISK@ for its system
+#                                disk's (also in the manifest, where it stands
+#                                for the unedited layout's)
+#   layout-link                  the layout is a symbolic link to its text
+#   manifest                     the manifest's bytes, one text line each (no
+#   ...                          final line end), up to a line 'end'; or, in one
+#   end                          line, 'manifest-hex HEX' for bytes that are not
+#                                text
+
+case plain-release
+expect r-test.1 -
+manifest
+{"release_id": "r-test.1", "producer": {"release_id": "decoy", "n": [1, 2.5e3, null]}, "ok": true}
+
+end
+
+# A staged proof states the digest of the manifest it was staged from, beside its own.
+case staged-proof
+expect unsigned-proof-x1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "derived": [], "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case staged-proof-members-in-another-order
+expect unsigned-proof-x1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "derived": []}, "release_id": "unsigned-proof-x1", "acceptance": "unsigned-proof"}
+end
+
+case staged-proof-with-spaces
+expect unsigned-proof-x1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"}, "acceptance" : "unsigned-proof" , "release_id" : "unsigned-proof-x1" , "proof_staging" : {"staged_disk_sha256": "@DISK@",  "original_manifest_sha256" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }
+end
+
+# A proof as built, with no staging, is its own bytes.
+case proof-as-built
+expect unsigned-proof-x1 -
+manifest
+{"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1"}
+
+end
+
+case accepted-states-nothing
+expect unsigned-proof-x1 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "accepted", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "derived": [], "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case another-id-states-nothing
+expect r-test.2 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "release_id": "r-test.2", "proof_staging": {"staged_disk_sha256": "@DISK@", "derived": [], "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case bare-prefix-states-nothing
+expect unsigned-proof -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "release_id": "unsigned-proof", "proof_staging": {"staged_disk_sha256": "@DISK@", "derived": [], "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case candidate-states-nothing
+expect r-test.2 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "candidate", "release_id": "r-test.2", "proof_staging": {"staged_disk_sha256": "@DISK@", "derived": [], "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case no-acceptance-states-nothing
+expect unsigned-proof-x1 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case nested-acceptance-states-nothing
+expect unsigned-proof-x1 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"release_id": "unsigned-proof-x1", "meta": {"acceptance": "unsigned-proof"}, "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case nested-staging-states-nothing
+expect unsigned-proof-x1 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "meta": {"proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}
+end
+
+case nested-digest-states-nothing
+expect unsigned-proof-x1 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "inner": {"original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}
+end
+
+case staging-not-an-object
+expect unsigned-proof-x1 -
+manifest
+{"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+end
+
+case staging-an-array
+expect unsigned-proof-x1 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": [{"original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}
+end
+
+case digest-not-a-string
+expect unsigned-proof-x1 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": 7}}
+end
+
+case digest-null
+expect unsigned-proof-x1 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": null}}
+end
+
+case digest-upper-case
+expect none
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}
+end
+
+case digest-short
+expect none
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case digest-empty
+expect none
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": ""}}
+end
+
+case digest-not-hex
+expect none
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg"}}
+end
+
+case escape-in-acceptance-value
+expect unsigned-proof-x1 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned\u002dproof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case escape-in-acceptance-key
+expect unsigned-proof-x1 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"accept\u0069ance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case escape-in-staging-key
+expect unsigned-proof-x1 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_\u0073taging": {"original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case escape-in-digest-key
+expect unsigned-proof-x1 -
+manifest
+{"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"original_manifest_\u0073ha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case escape-in-digest-value
+expect unsigned-proof-x1 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "\u0061aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case escape-in-release-id-value
+expect none
+manifest
+{"release_id": "r\u0031"}
+end
+
+case escape-in-release-id-key
+expect none
+manifest
+{"release_\u0069d": "r1"}
+end
+
+case release-id-repeated
+expect none
+manifest
+{"release_id": "r1", "release_id": "r1"}
+end
+
+case release-id-number-then-string
+expect none
+manifest
+{"release_id": 7, "release_id": "unsigned-proof-x1"}
+end
+
+case release-id-string-then-number
+expect none
+manifest
+{"release_id": "unsigned-proof-x1", "release_id": 7}
+end
+
+case release-id-string-then-null
+expect none
+manifest
+{"release_id": "r1", "release_id": null}
+end
+
+case release-id-string-then-object
+expect none
+manifest
+{"release_id": "r1", "release_id": {"a": 1}}
+end
+
+case acceptance-repeated
+expect unsigned-proof-x1 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case acceptance-null-then-string
+expect unsigned-proof-x1 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": null, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case staging-repeated
+expect unsigned-proof-x1 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
+end
+
+case digest-repeated
+expect unsigned-proof-x1 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "original_manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
+end
+
+case digest-number-then-string
+expect unsigned-proof-x1 -
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": 0, "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case unrelated-members-repeated
+expect r1 -
+manifest
+{"release_id": "r1", "x": 1, "x": 2, "n": {"a": 1, "a": 2}}
+end
+
+case nesting-of-sixty-levels
+expect r1 -
+manifest
+{"release_id": "r1", "n": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}
+end
+
+case nesting-of-seventy-levels
+expect none
+manifest
+{"release_id": "r1", "n": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}
+end
+
+case nesting-of-seventy-levels-in-metadata
+expect none
+manifest
+{ "producer": {"system_disk_sha256": "@DISK@"},"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "meta": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]], "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case bare-token-skipped
+expect r1 -
+manifest
+{"release_id": "r1", "x": bogus}
+end
+
+case invalid-escape-skipped
+expect r1 -
+manifest
+{"release_id": "r1", "x": "\q"}
+end
+
+# the bytes of {"release_id": "r1", "x": "<0x81 0xff>"}
+case invalid-utf-8-skipped
+expect r1 -
+manifest-hex 7b2272656c656173655f6964223a20227231222c202278223a202281ff227d
+
+case number-forms-skipped
+expect r1 -
+manifest
+{"release_id": "r1", "a": -1.5e+3, "b": [true, false, null, 0]}
+end
+
+case trailing-text
+expect none
+manifest
+{"release_id": "r1"} x
+end
+
+case truncated
+expect none
+manifest
+{"release_id": "r1"
+end
+
+case not-json
+expect none
+manifest
+not json
+end
+
+case empty-object
+expect none
+manifest
+{}
+end
+
+case top-level-array
+expect none
+manifest
+[{"release_id": "r1"}]
+end
+
+case id-not-a-string
+expect none
+manifest
+{"release_id": 7}
+end
+
+case id-upper-case
+expect none
+manifest
+{"release_id": "UPPER"}
+end
+
+case id-empty
+expect none
+manifest
+{"release_id": ""}
+end
+
+case id-leading-dash
+expect none
+manifest
+{"release_id": "-lead"}
+end
+
+case id-with-space
+expect none
+manifest
+{"release_id": "a b"}
+end
+
+case id-of-64-characters
+expect aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -
+manifest
+{"release_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+end
+
+case id-of-65-characters
+expect none
+manifest
+{"release_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+end
+
+case id-not-the-key
+expect none
+manifest
+{"id": "r1"}
+end
+
+# a layout whose partitions are not a list
+case layout-partitions-null
+expect none
+replace "partitions": [ ==> "partitions": null, "ignored": [
+manifest
+{"release_id": "r1"}
+end
+
+case layout-digest-a-number
+expect none
+replace "sha256": "@SYSTEM@" ==> "sha256": 7
+manifest
+{"release_id": "r1"}
+end
+
+case layout-digest-a-huge-number
+expect none
+replace "sha256": "@SYSTEM@" ==> "sha256": 100000000000000000000000000000000000000000000000000000000000000
+manifest
+{"release_id": "r1"}
+end
+
+case layout-digest-upper-case
+expect none
+replace "sha256": "@SYSTEM@" ==> "sha256": "@SYSTEM_UPPER@"
+manifest
+{"release_id": "r1"}
+end
+
+case layout-digest-short
+expect none
+replace "sha256": "@SYSTEM@" ==> "sha256": "abc"
+manifest
+{"release_id": "r1"}
+end
+
+case layout-system-renamed
+expect none
+replace "name": "system", ==> "name": "systemx",
+manifest
+{"release_id": "r1"}
+end
+
+# A staged proof's as-built digest counts only when staging recorded it by its rule:
+# the staged disk's digest, the producer's own and the layout's are one. A directory
+# staged by an earlier revision's stager has no such record. A staged proof that
+# records a whole-disk digest (the producer's or staging's) that the layout's
+# contradicts has no identity at all (its guest directory was refreshed with another
+# disk after staging): neither the alternate digest nor its own bytes name it.
+
+# The eight rows of the review: the stager (the earlier one records no staged disk), a
+# producer commitment present or absent, and the layout's whole-disk digest as staged
+# or as another disk's.
+
+case stager-earlier-commitment-present-layout-matches
+expect unsigned-proof-x1 -
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case stager-earlier-commitment-present-layout-differs
+expect none
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case stager-earlier-commitment-absent-layout-matches
+expect unsigned-proof-x1 -
+manifest
+{"producer": {}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case stager-earlier-commitment-absent-layout-differs
+expect unsigned-proof-x1 -
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{"producer": {}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case stager-now-commitment-present-layout-matches
+expect unsigned-proof-x1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case stager-now-commitment-present-layout-differs
+expect none
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case stager-now-commitment-absent-layout-matches
+expect unsigned-proof-x1 -
+manifest
+{"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "producer": {}, "proof_staging": {"derived": []}}
+end
+
+case stager-now-commitment-absent-layout-differs
+expect unsigned-proof-x1 -
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "producer": {}, "proof_staging": {"derived": []}}
+end
+
+# The same, edited after staging (a whitespace edit changes the manifest's own bytes).
+
+case stager-now-commitment-present-layout-differs-edited
+expect none
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{ "producer" : {"system_disk_sha256" : "@DISK@"} , "acceptance" : "unsigned-proof" , "release_id" : "unsigned-proof-x1" , "proof_staging" : {"staged_disk_sha256" : "@DISK@" , "original_manifest_sha256" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"} }
+end
+
+# Either record alone contradicts, and so does an unstaged commitment's partner.
+
+case staged-disk-alone-contradicts-the-layout
+expect none
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case producer-alone-contradicts-a-staged-proof
+expect none
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"derived": []}}
+end
+
+case producer-commitment-is-no-digest
+expect none
+manifest
+{"producer": {"system_disk_sha256": "xyz"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"derived": []}}
+end
+
+# A proof as built (no staging), or a release that is no proof, is named by its own bytes
+# whatever its layout says.
+
+case proof-as-built-with-a-commitment-the-layout-contradicts
+expect unsigned-proof-x1 -
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1"}
+end
+
+case accepted-release-with-a-commitment-the-layout-contradicts
+expect r1 -
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{"release_id": "r1", "producer": {"system_disk_sha256": "@DISK@"}, "proof_staging": {"staged_disk_sha256": "@DISK@"}}
+end
+
+case legacy-statement-without-staged-disk
+expect unsigned-proof-x1 -
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case statement-without-producer
+expect unsigned-proof-x1 -
+manifest
+{"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case staged-disk-differs-from-producer
+expect none
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case producer-differs-from-layout
+expect none
+manifest
+{"producer": {"system_disk_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case layout-differs-from-staged-disk
+expect none
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case producer-disk-repeated
+expect unsigned-proof-x1 -
+manifest
+{"producer": {"system_disk_sha256": "@DISK@", "system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case producer-disk-not-a-string
+expect unsigned-proof-x1 -
+manifest
+{"producer": {"system_disk_sha256": null}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case producer-an-array
+expect unsigned-proof-x1 -
+manifest
+{"producer": [{"system_disk_sha256": "@DISK@"}], "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case producer-repeated
+expect unsigned-proof-x1 -
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "producer": {}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case staged-disk-repeated
+expect unsigned-proof-x1 -
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case staged-disk-upper-case
+expect none
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK_UPPER@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case staged-disk-is-the-only-record
+expect unsigned-proof-x1 -
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@"}}
+end
+
+case staged-by-rule-with-no-digest-string
+expect none
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "xyz"}}
+end
+
+# An escaped spelling of a wanted key is the key repeated, whichever comes first.
+
+case escaped-duplicate-of-the-digest
+expect unsigned-proof-x1 -
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "original\u005fmanifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
+end
+
+case escaped-duplicate-of-the-digest-first
+expect unsigned-proof-x1 -
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original\u005fmanifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case escaped-duplicate-of-the-staged-disk
+expect unsigned-proof-x1 -
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "staged\u005fdisk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case escaped-duplicate-of-the-producer-disk
+expect unsigned-proof-x1 -
+manifest
+{"producer": {"system_disk_sha256": "@DISK@", "system\u005fdisk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case escaped-duplicate-of-the-staging-object
+expect unsigned-proof-x1 -
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "proof\u005fstaging": {}}
+end
+
+case escaped-duplicate-of-the-producer-object
+expect unsigned-proof-x1 -
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "produc\u0065r": {}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case escaped-duplicate-of-the-acceptance
+expect unsigned-proof-x1 -
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "accep\u0074ance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case escaped-duplicate-of-the-id
+expect none
+manifest
+{"release_id": "r-test.1", "release\u005fid": "r-test.2"}
+end
+
+case escaped-duplicate-of-the-id-first
+expect none
+manifest
+{"release\u005fid": "r-test.2", "release_id": "r-test.1"}
+end
+
+case escaped-other-key-is-no-duplicate
+expect r-test.1 -
+manifest
+{"release_id": "r-test.1", "rel\u0065ase": 1}
+end
+
+case escaped-spelling-with-an-upper-case-hex
+expect none
+manifest
+{"release_id": "r-test.1", "release\u005Fid": "r-test.2"}
+end
+
+case escaped-slash-is-not-a-key-character
+expect r-test.1 -
+manifest
+{"release_id": "r-test.1", "release\/id": "r-test.2"}
+end
+
+case escape-that-decodes-beyond-ascii-is-no-duplicate
+expect r-test.1 -
+manifest
+{"release_id": "r-test.1", "release\u00e9id": "r-test.2"}
+end
+
+case broken-escape-in-a-key-is-no-duplicate
+expect r-test.1 -
+manifest
+{"release_id": "r-test.1", "release\u00zz": "r-test.2"}
+end
+
+case escape-cut-off-at-the-end-of-a-key
+expect r-test.1 -
+manifest
+{"release_id": "r-test.1", "release_id\u00": "r-test.2"}
+end
+
+# The layout is read as the launcher reads it: schema and all.
+
+case layout-escaped-partition-name
+expect none
+replace "name": "system", ==> "name": "syst\u0065m",
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-escaped-partition-name-slash
+expect none
+replace "name": "system", ==> "name": "sys\/tem",
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-escaped-digest
+expect none
+replace "sha256": "@SYSTEM@" ==> "sha256": "\u0064fbd2c962bf5cc5e132f43d8a44968ff30b59970243ab6e98c39bb683e012b5a"
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-extra-key-in-the-document
+expect none
+replace "sector_size": 512, ==> "sector_size": 512, "extra": 1,
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-extra-key-in-the-system-disk
+expect none
+replace "alignment_bytes": 4096, ==> "alignment_bytes": 4096, "extra": 1,
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-extra-key-in-a-partition
+expect none
+replace "name": "system", ==> "extra": 1, "name": "system",
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-missing-key-in-a-partition
+expect none
+replace "image_bytes": 65537, ==> "unused": 65537,
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-duplicate-key
+expect none
+replace "sector_size": 512, ==> "sector_size": 512, "sector_size": 512,
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-sector-size
+expect none
+replace "sector_size": 512, ==> "sector_size": 4096,
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-schema-version
+expect none
+replace "schema_version": 2, ==> "schema_version": 3,
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-non-ascii
+expect none
+replace "sector_size": 512, ==> "sector_size": 512, "note": "cafÃ©",
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-negative-number
+expect none
+replace "sector_size": 512, ==> "sector_size": -512,
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-leading-zero
+expect none
+replace "sector_size": 512, ==> "sector_size": 0512,
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-a-float
+expect none
+replace "sector_size": 512, ==> "sector_size": 512.0,
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-a-boolean
+expect none
+replace "sector_size": 512, ==> "sector_size": true,
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-partition-not-exact-fit
+expect none
+replace "image_bytes": 65537, ==> "image_bytes": 1,
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-partition-not-packed
+expect none
+replace "start_bytes": 49152, ==> "start_bytes": 53248,
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-missing-recovery
+expect none
+replace "name": "recovery", ==> "name": "recovered",
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-unique-guid-repeated
+expect none
+replace "unique_guid": "478179da-858a-572c-8130-e31643d17cd4" ==> "unique_guid": "63b8ab73-87d1-5eb2-9fee-e1c4fd574d36"
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-guid-upper-case
+expect none
+replace "unique_guid": "478179da-858a-572c-8130-e31643d17cd4" ==> "unique_guid": "478179DA-858a-572c-8130-e31643d17cd4"
+manifest
+{"release_id": "r-test.1"}
+end
+
+# A GUID is 8-4-4-4-12 lower-case digits with a dash only between the groups: a dash that
+# stands for a digit pair is refused, wherever it stands.
+
+case layout-disk-guid-first-pair-is-dashes
+expect none
+replace "disk_guid": "358779df-968e-55bb-b626-1c9aea73298d" ==> "disk_guid": "--8779df-968e-55bb-b626-1c9aea73298d"
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-disk-guid-last-pair-is-dashes
+expect none
+replace "disk_guid": "358779df-968e-55bb-b626-1c9aea73298d" ==> "disk_guid": "358779df-968e-55bb-b626-1c9aea7329--"
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-disk-guid-a-middle-pair-is-dashes
+expect none
+replace "disk_guid": "358779df-968e-55bb-b626-1c9aea73298d" ==> "disk_guid": "358779df-968e---bb-b626-1c9aea73298d"
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-unique-guid-first-pair-is-dashes
+expect none
+replace "unique_guid": "478179da-858a-572c-8130-e31643d17cd4" ==> "unique_guid": "--8179da-858a-572c-8130-e31643d17cd4"
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-data-disk-guid-last-pair-is-dashes
+expect none
+replace "disk_guid": "6917c8fc-d2af-5438-8fec-68f845a8d595" ==> "disk_guid": "6917c8fc-d2af-5438-8fec-68f845a8d5--"
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-data-disk-null
+expect none
+replace "data_disk": { ==> "data_disk": null, "unused": {
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-data-partition-name
+expect none
+replace "name": "metadata", ==> "name": "metadatb",
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-data-last-partition-sized
+expect none
+replace "size_bytes": null, ==> "size_bytes": 4096,
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-edit-the-system-disk-digest-only
+expect r-test.1 -
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-as-a-link
+expect none
+layout-link
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-link-of-a-staged-proof
+expect none
+layout-link
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end

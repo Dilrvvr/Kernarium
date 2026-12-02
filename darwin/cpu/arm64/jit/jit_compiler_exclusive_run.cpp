@@ -109,6 +109,10 @@ struct NativeExclusiveRun final {
   unsigned base{};
   unsigned load_destination{};
   unsigned store_source{};
+  /* The second register of a pair (LDXP, STXP). */
+  unsigned load_destination2{31U};
+  unsigned store_source2{31U};
+  bool pair{};
   unsigned status{};
   /* The guest registers in order of first touch, and their shadows. */
   std::array<unsigned, 32> order{};
@@ -144,26 +148,41 @@ analyze_exclusive_run(std::span<const std::uint32_t> instructions,
     return std::nullopt;
   const auto load = instructions[0];
   const auto store = instructions[store_index];
-  if (exclusive_run_word_kind(load) != ExclusiveRunWord::load_exclusive ||
-      exclusive_run_word_kind(store) != ExclusiveRunWord::store_exclusive)
+  const auto load_kind = exclusive_run_word_kind(load);
+  const auto store_kind = exclusive_run_word_kind(store);
+  const bool pair = load_kind == ExclusiveRunWord::load_pair;
+  if (pair ? (store_kind != ExclusiveRunWord::store_pair)
+           : (load_kind != ExclusiveRunWord::load_exclusive ||
+              store_kind != ExclusiveRunWord::store_exclusive))
     return std::nullopt;
 
   NativeExclusiveRun run;
   run.store_index = store_index;
+  run.pair = pair;
   run.size = load >> 30U;
   run.base = (load >> 5U) & 31U;
   run.load_destination = load & 31U;
   run.store_source = store & 31U;
   run.status = (store >> 16U) & 31U;
-  /* The pair is one access: one size, one base, no offset fields. */
+  /* The access is one: one size, one base, no offset fields. A pair names
+   * its second register in the field a single access leaves all ones. */
+  if (pair) {
+    run.load_destination2 = (load >> 10U) & 31U;
+    run.store_source2 = (store >> 10U) & 31U;
+  }
   if ((store >> 30U) != run.size || ((store >> 5U) & 31U) != run.base ||
-      ((load >> 16U) & 31U) != 31U || ((load >> 10U) & 31U) != 31U ||
-      ((store >> 10U) & 31U) != 31U)
+      ((load >> 16U) & 31U) != 31U ||
+      (!pair && (((load >> 10U) & 31U) != 31U ||
+                 ((store >> 10U) & 31U) != 31U)))
     return std::nullopt;
-  /* Rt = Xn and Ws = Rt2/Xn are CONSTRAINED UNPREDICTABLE: the semantic path
-   * keeps its behaviour. */
+  /* Rt = Xn and Ws = Rt2/Xn are CONSTRAINED UNPREDICTABLE, and so is a load
+   * pair of one register twice: the semantic path keeps its behaviour. */
   if (run.load_destination == run.base || run.status == run.store_source ||
       run.status == run.base)
+    return std::nullopt;
+  if (pair && (run.load_destination2 == run.base ||
+               run.load_destination2 == run.load_destination ||
+               run.status == run.store_source2))
     return std::nullopt;
 
   std::array<bool, 32> seen{};
@@ -173,8 +192,11 @@ analyze_exclusive_run(std::span<const std::uint32_t> instructions,
       run.order[run.touched++] = guest;
     }
   };
-  /* A register the run reads before it writes keeps its value for the
-   * rollback only if the run never writes it before the store. */
+  /* A register the run reads is loaded into its shadow before the load, and a
+   * write goes to the shadow alone: the guest's register keeps its value in
+   * CpuState until the store, so a discarded attempt finds the registers as
+   * they were whatever the run did to a copy. Only the base is kept as it is:
+   * the translated address of the run is its own. */
   const auto read = [&](unsigned guest) {
     if (guest == 31U)
       return;
@@ -187,7 +209,7 @@ analyze_exclusive_run(std::span<const std::uint32_t> instructions,
   const auto write = [&](unsigned guest) {
     if (guest == 31U)
       return true;
-    if (run.live_in[guest])
+    if (run.live_in[guest] && guest == run.base)
       return false;
     touch(guest);
     run.written[guest] = true;
@@ -199,6 +221,8 @@ analyze_exclusive_run(std::span<const std::uint32_t> instructions,
     touch(run.base);
   }
   if (!write(run.load_destination))
+    return std::nullopt;
+  if (pair && !write(run.load_destination2))
     return std::nullopt;
 
   const std::uint64_t last = pc + store_index * sizeof(std::uint32_t);
@@ -235,6 +259,8 @@ analyze_exclusive_run(std::span<const std::uint32_t> instructions,
     }
   }
   read(run.store_source);
+  if (pair)
+    read(run.store_source2);
   /* The status is written by the store: a register the run read is allowed. */
   const bool zero_status = run.status == 31U;
   if (!zero_status) {
@@ -269,15 +295,20 @@ analyze_exclusive_run(std::span<const std::uint32_t> instructions,
  * exits before it and no more than four of them. Zero if there is none. */
 [[nodiscard]] std::size_t
 find_exclusive_run_store(std::span<const std::uint32_t> instructions) {
-  if (instructions.size() < 2U ||
-      exclusive_run_word_kind(instructions[0]) !=
-          ExclusiveRunWord::load_exclusive)
+  if (instructions.size() < 2U)
     return 0;
+  const auto load_kind = exclusive_run_word_kind(instructions[0]);
+  if (load_kind != ExclusiveRunWord::load_exclusive &&
+      load_kind != ExclusiveRunWord::load_pair)
+    return 0;
+  const auto store_kind = load_kind == ExclusiveRunWord::load_pair
+                              ? ExclusiveRunWord::store_pair
+                              : ExclusiveRunWord::store_exclusive;
   const auto limit = std::min(instructions.size(),
                               maximum_exclusive_run_middles + 2U);
   for (std::size_t index = 1; index < limit; ++index) {
     const auto kind = exclusive_run_word_kind(instructions[index]);
-    if (kind == ExclusiveRunWord::store_exclusive)
+    if (kind == store_kind)
       return index;
     if (kind != ExclusiveRunWord::middle &&
         kind != ExclusiveRunWord::side_exit)
@@ -314,6 +345,10 @@ shadow_encoding(std::uint32_t word, const RunOperands &operands,
  *
  *   ldxr Rt, [Xn]; M1 .. Mk; stxr Ws, Rd, [Xn]
  *
+ * or, for a pair, ldxp Rt, Rt2, [Xn] and stxp Ws, Rd, Rd2, [Xn], one access of
+ * eight or sixteen bytes that is single-copy atomic as the guest requires,
+ * with a second shadow for each of its registers,
+ *
  * with the conditional branches among the M's leaving the run. Between the
  * host load and store the code holds only the run's own re-encoded words and
  * branches to its rollback; every register is a scratch copy of the guest
@@ -337,7 +372,8 @@ shadow_encoding(std::uint32_t word, const RunOperands &operands,
   const auto &run = *planned;
   const auto load_instruction = instructions[0];
   const auto store_instruction = instructions[store_index];
-  const std::size_t bytes = std::size_t{1} << run.size;
+  /* A pair is one access of twice the size of each register. */
+  const std::size_t bytes = std::size_t{1} << (run.size + (run.pair ? 1U : 0U));
 
   /* Every exit is made here, at the run's first word, before any binding or
    * flag change: its arm publishes the state at the load, so a discarded
@@ -383,8 +419,8 @@ shadow_encoding(std::uint32_t word, const RunOperands &operands,
   /* The interval. */
   auto native_load = load_instruction &
       ~((31U << 16) | (31U << 10) | (31U << 5) | 31U);
-  native_load |= (31U << 16) | (31U << 10) | (21U << 5) |
-                 run.host_of(run.load_destination);
+  native_load |= (31U << 16) | (run.host_of(run.load_destination2) << 10) |
+                 (21U << 5) | run.host_of(run.load_destination);
   emitter_.emit(native_load);
   for (std::size_t index = 1; index < store_index; ++index) {
     const auto word = instructions[index];
@@ -413,7 +449,8 @@ shadow_encoding(std::uint32_t word, const RunOperands &operands,
                                    : run.host_of(run.status);
   auto native_store = store_instruction &
       ~((31U << 16) | (31U << 10) | (31U << 5) | 31U);
-  native_store |= (status_host << 16) | (31U << 10) | (21U << 5) |
+  native_store |= (status_host << 16) |
+                  (run.host_of(run.store_source2) << 10) | (21U << 5) |
                   run.host_of(run.store_source);
   count_ += store_index;
   mark_direct_memory_write();

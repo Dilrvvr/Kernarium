@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The shape of the host's screen at boot. The host states it as androidboot.kernarium.edges, which init turns into
+# ro.boot.kernarium.edges. The overlay manager (route p0007, in system_server) reads it while it initialises the system
+# user, applies it, and says what came of it in sys.kernarium.edges.boot.
+#
+# A ro.boot.* property is a bootloader_prop unless a context says otherwise, and every application may read that. The
+# value describes the host's display, so it has a type of its own that system_server reads. init sets it from the
+# kernel command line, which the policy allows as it does for any property type (init may set every property_type).
+system_internal_prop(kernarium_edges_boot_prop)
+get_prop(system_server, kernarium_edges_boot_prop)
+# The display edges helper takes over what the overlay manager did at boot (its record follows the shape in force), so it reads
+# both: the value, which it compares with the digest in the result, and the result.
+get_prop(kernarium_edges, kernarium_edges_boot_prop)
+
+# What came of it: `applied:<digest>`, `none` or `invalid:<why>`. Only system_server and init set it, and the shell
+# reads it, which is how the host takes it over adb.
+system_internal_prop(kernarium_edges_boot_state_prop)
+set_prop(system_server, kernarium_edges_boot_state_prop)
+get_prop(shell, kernarium_edges_boot_state_prop)
+get_prop(kernarium_edges, kernarium_edges_boot_state_prop)
+neverallow { domain -system_server -init } kernarium_edges_boot_state_prop:property_service set;

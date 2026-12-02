@@ -26,7 +26,7 @@ struct NewGuestSheet: View {
                         NoticeCard(
                             symbol: "externaldrive.badge.exclamationmark", color: .orange,
                             title: StartSpaceWords.title,
-                            text: String(localized: "Setting up the virtual machine needs \(Formats.size(bytes: model.createRequirementBytes)) of free space. This \(model.host.name) has \(Formats.size(bytes: model.host.freeStorageBytes)). Free up space in Settings › General › \(model.host.name) Storage.")
+                            text: String(localized: "Setup needs \(Formats.size(bytes: model.createRequirementBytes)) free, and this \(model.host.name) has \(Formats.size(bytes: model.host.freeStorageBytes)). Free up space in Settings › General › \(model.host.name) Storage.")
                         )
                     }
                     StoragePanel(guest: draftBinding, host: model.host, stops: model.capacityStopsGiB)
@@ -36,7 +36,7 @@ struct NewGuestSheet: View {
                             set: { draftBinding.wrappedValue.includeInBackups = $0 }
                         ))
                     } footer: {
-                        BackupNote(host: model.host)
+                        BackupNote()
                     }
                 }
                 .padding(.horizontal, 16)

@@ -23,6 +23,13 @@ public struct AndroidAppCatalog: Equatable, Sendable, Codable {
     }
 
     public func app(withID id: String) -> AndroidApp? { apps.first { $0.id == id } }
+
+    /// An app of this package: its label and its icon stand for the package's
+    /// media on the Lock Screen (`NowPlayingPlan`). The first one listed when
+    /// the package has several launchers.
+    public func app(forPackage package: String) -> AndroidApp? {
+        apps.first { $0.component.packageName == package }
+    }
 }
 
 /// What the store keeps of one app after an erase: enough to say, for an icon

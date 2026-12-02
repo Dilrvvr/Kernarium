@@ -201,6 +201,9 @@ final class KernariumUITests: XCTestCase {
         // UI tests exercise the app shell, not a multi-gigabyte guest boot.
         app.launchEnvironment["KERNARIUM_ROOTFS"] =
             "kernarium-ui-tests-missing.erofs"
+        // Were a guest to run, its sound would play on the Mac that hosts the
+        // Simulator.
+        app.launchEnvironment["KERNARIUM_AUDIO_OUTPUT"] = "null"
         return app
     }
 }

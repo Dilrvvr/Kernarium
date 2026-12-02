@@ -52,7 +52,17 @@ class LauncherArgumentTests(unittest.TestCase):
                 ("quiet androidboot.hw_timeout_multiplier=3", "timeout multiplier"),
                 ('"androidboot.hw_timeout_multiplier=3"', "timeout multiplier"),
                 ("quiet androidboot.lcd_density=240", "density"),
-                ("a androidboot.kernarium.adb_auth=1", "ADB authorization")):
+                ("a androidboot.kernarium.adb_auth=1", "ADB authorization"),
+                ("androidboot.kernarium.safe_mode=1", "safe start"),
+                ("androidboot.kernarium.edges=1/804x1748/-/-/0/0/0", "screen shape"),
+                ('"androidboot.kernarium.edges=off"', "screen shape"),
+                ("quiet androidboot.kernarium.edges=1/804x1748/-/-/0/0/0", "screen shape"),
+                # A bare key is an empty property in Android's init, and the first word of a key wins.
+                ("androidboot.kernarium.edges", "screen shape"),
+                ('"androidboot.kernarium.edges"', "screen shape"),
+                ("quiet androidboot.kernarium.edges", "screen shape"),
+                ("androidboot.kernarium.safe_mode", "safe start"),
+                ("androidboot.serialno", "serial number")):
             with self.subTest(argument):
                 self.refused(argument, reason)
 
@@ -66,6 +76,32 @@ class LauncherArgumentTests(unittest.TestCase):
         result = launcher("--android-root", "--android-root")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("only once", result.stdout)
+
+    def test_the_safe_mode_option_is_a_bare_flag_given_once(self) -> None:
+        self.assertEqual(
+            launcher("--android-safe-mode").returncode, 0,
+            launcher("--android-safe-mode").stdout)
+        result = launcher("--android-safe-mode", "--android-safe-mode")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("only once", result.stdout)
+
+    def test_the_display_edges_option_takes_one_value_in_the_boot_form(self) -> None:
+        value = "1/804x1748/0,28,250,73/322,68/124/124/37"
+        self.assertEqual(
+            launcher(f"--android-display-edges={value}").returncode, 0,
+            launcher(f"--android-display-edges={value}").stdout)
+        result = launcher(f"--android-display-edges={value}", f"--android-display-edges={value}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("only once", result.stdout)
+        # Not the grammar, too long, or a size out of range: a launch that states it wants it, so it is refused.
+        for bad, reason in (("", "syntax"), ("off", "syntax"), ("1/804x1748/off", "syntax"),
+                            ("1/804x1748/-/-/0/0", "syntax"), (value + " ", "syntax"),
+                            ("1/0x1748/-/-/0/0/0", "range"), ("1/804x16385/-/-/0/0/0", "range"),
+                            ("1/" + "0" * 100, "size")):
+            with self.subTest(bad):
+                result = launcher(f"--android-display-edges={bad}")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(f"is not a screen shape ({reason})", result.stdout)
 
     def test_the_identity_options_are_checked(self) -> None:
         for arguments, reason in (

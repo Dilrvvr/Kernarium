@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The audio session layer in the iOS Simulator: what an acquire asks of the
+// system and when, and what a release never does. The session's own calls are
+// counted through hooks that run the originals, and the guard that an acquire
+// carries is moved from the test (an epoch standing for an interruption, a
+// category change or a pause) at the moments the layer is between its system
+// calls. run_ios_interruption.py builds this file with audio_session.mm and
+// runs it.
+
+#include "audio_session.hpp"
+#include "ios_session_notifications.hpp"
+
+#import <AVFAudio/AVFAudio.h>
+#import <Foundation/Foundation.h>
+#import <objc/runtime.h>
+
+#include <mach/mach.h>
+#include <pthread.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <string>
+#include <thread>
+
+namespace {
+
+using namespace std::chrono_literals;
+using uml::audio::session::Acquired;
+using uml::audio::session::Client;
+using uml::audio::session::Guard;
+
+int failures = 0;
+
+void check(bool passed, const char* name, const std::string& detail = {})
+{
+    failures += passed ? 0 : 1;
+    std::printf("%s %s%s%s\n", passed ? "PASS" : "FAIL", name,
+        detail.empty() ? "" : ": ", detail.c_str());
+    std::fflush(stdout);
+}
+
+// What the hooks count.
+std::atomic<int> activations {};
+std::atomic<int> deactivations {};
+std::atomic<int> categories {};
+std::atomic<int> cycles {};
+// Run inside the hooked calls, to move the world while the layer is in them.
+std::atomic<void (*)()> afterCategory {};
+std::atomic<void (*)()> insideActivation {};
+
+void clearCounts()
+{
+    activations = 0;
+    deactivations = 0;
+    categories = 0;
+    cycles = 0;
+}
+
+void installHooks()
+{
+    Class session = [AVAudioSession class];
+
+    using Activate = BOOL (*)(id, SEL, BOOL, NSError* __autoreleasing*);
+    Method activate = class_getInstanceMethod(session, @selector(setActive:error:));
+    static const auto activateOriginal =
+        reinterpret_cast<Activate>(method_getImplementation(activate));
+    method_setImplementation(activate,
+        imp_implementationWithBlock(^BOOL(
+            id self, BOOL active, NSError* __autoreleasing* error) {
+          if (active) {
+              ++activations;
+              if (const auto hook = insideActivation.load())
+                  hook();
+          }
+          return activateOriginal(
+              self, @selector(setActive:error:), active, error);
+        }));
+
+    using Deactivate =
+        BOOL (*)(id, SEL, BOOL, NSUInteger, NSError* __autoreleasing*);
+    Method deactivate = class_getInstanceMethod(
+        session, @selector(setActive:withOptions:error:));
+    static const auto deactivateOriginal =
+        reinterpret_cast<Deactivate>(method_getImplementation(deactivate));
+    method_setImplementation(deactivate,
+        imp_implementationWithBlock(^BOOL(id self, BOOL active,
+            NSUInteger options, NSError* __autoreleasing* error) {
+          if (!active)
+              ++deactivations;
+          return deactivateOriginal(self,
+              @selector(setActive:withOptions:error:), active, options, error);
+        }));
+
+    using Category = BOOL (*)(id, SEL, AVAudioSessionCategory,
+        AVAudioSessionMode, AVAudioSessionCategoryOptions,
+        NSError* __autoreleasing*);
+    Method category = class_getInstanceMethod(
+        session, @selector(setCategory:mode:options:error:));
+    static const auto categoryOriginal =
+        reinterpret_cast<Category>(method_getImplementation(category));
+    method_setImplementation(category,
+        imp_implementationWithBlock(^BOOL(id self, AVAudioSessionCategory name,
+            AVAudioSessionMode mode, AVAudioSessionCategoryOptions options,
+            NSError* __autoreleasing* error) {
+          ++categories;
+          const BOOL done = categoryOriginal(self,
+              @selector(setCategory:mode:options:error:), name, mode, options,
+              error);
+          if (const auto hook = afterCategory.load())
+              hook();
+          return done;
+        }));
+
+    using Cycle = BOOL (*)(id, SEL, NSTimeInterval, NSError* __autoreleasing*);
+    Method cycle = class_getInstanceMethod(
+        session, @selector(setPreferredIOBufferDuration:error:));
+    static const auto cycleOriginal =
+        reinterpret_cast<Cycle>(method_getImplementation(cycle));
+    method_setImplementation(cycle,
+        imp_implementationWithBlock(^BOOL(
+            id self, NSTimeInterval duration, NSError* __autoreleasing* error) {
+          ++cycles;
+          return cycleOriginal(self,
+              @selector(setPreferredIOBufferDuration:error:), duration, error);
+        }));
+}
+
+// The test's stand-in for what moves a decision: an interruption, a category
+// change, a pause, a hold. A guard holds while the epoch is the one it began
+// at.
+std::atomic<unsigned> epoch {};
+
+struct EpochGuard final {
+    unsigned expected {};
+
+    [[nodiscard]] Guard guard() const noexcept
+    {
+        return {[](const void* context) noexcept {
+                    return static_cast<const EpochGuard*>(context)->expected ==
+                        epoch.load();
+                },
+            this};
+    }
+};
+
+[[nodiscard]] bool refuses(const void*) noexcept
+{
+    return false;
+}
+
+// Every client gives the session back and the category goes to one the layer
+// does not plan, so that each test starts from the layer's first use.
+void reset()
+{
+    afterCategory = nullptr;
+    insideActivation = nullptr;
+    uml::audio::session::release(Client::capture);
+    uml::audio::session::release(Client::playback);
+    uml::audio::session::preferIoCycle(Client::playback, 0.0);
+    uml::audio::session::preferIoCycle(Client::capture, 0.0);
+    NSError* error = nil;
+    [[AVAudioSession sharedInstance]
+        setCategory:AVAudioSessionCategoryAmbient
+              error:&error];
+    clearCounts();
+}
+
+// Whether `thread` is blocked in the kernel: its only way to block here is the
+// session's lock.
+bool waiting(std::thread& thread)
+{
+    const auto port = pthread_mach_thread_np(thread.native_handle());
+    thread_basic_info_data_t info;
+    mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+    if (thread_info(port, THREAD_BASIC_INFO,
+            reinterpret_cast<thread_info_t>(&info), &count) != KERN_SUCCESS)
+        return false;
+    return info.run_state == TH_STATE_WAITING;
+}
+
+bool untilWaiting(std::thread& thread, std::chrono::milliseconds limit)
+{
+    const auto deadline = std::chrono::steady_clock::now() + limit;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (waiting(thread))
+            return true;
+        std::this_thread::sleep_for(2ms);
+    }
+    return false;
+}
+
+/* T1.1 Giving the output's claim back while the microphone holds the session
+ * activates nothing: the session stays active for the microphone, whatever
+ * the system did meanwhile, and the microphone's claim is the one that ends
+ * it. */
+void releasingPlaybackWhileCaptureHoldsTheSessionActivatesNothing()
+{
+    reset();
+    check(uml::audio::session::acquire(Client::capture, {}) == Acquired::activated,
+        "the microphone takes the session");
+    check(uml::audio::session::acquire(Client::playback, {}) == Acquired::activated,
+        "the output takes the session too");
+    postInterruptionBegan();
+    std::this_thread::sleep_for(100ms);
+    const auto taken = activations.load();
+    const auto gone = deactivations.load();
+    uml::audio::session::release(Client::playback);
+    check(activations.load() == taken,
+        "giving the output's claim back activates nothing",
+        std::to_string(activations.load() - taken) + " activations");
+    check(deactivations.load() == gone,
+        "and the microphone's claim keeps the session");
+    uml::audio::session::release(Client::capture);
+    check(deactivations.load() == gone + 1,
+        "the last claim given back deactivates it once");
+    postInterruptionEnded(false);
+}
+
+/* T1.2 A guard that says no stops an acquire before any system call. */
+void aFalseGuardMakesNoSystemCall()
+{
+    reset();
+    const auto none = uml::audio::session::acquire(Client::playback, {refuses, nullptr});
+    check(none == Acquired::superseded, "a false guard supersedes the acquire");
+    check(activations.load() == 0 && categories.load() == 0 && cycles.load() == 0 &&
+            deactivations.load() == 0,
+        "and no system call was made",
+        std::to_string(categories.load()) + " categories " +
+            std::to_string(cycles.load()) + " cycles " +
+            std::to_string(activations.load()) + " activations");
+    // A superseded client is not counted: the microphone's release is the last.
+    check(uml::audio::session::acquire(Client::capture, {}) == Acquired::activated,
+        "the microphone takes the session after it");
+    uml::audio::session::release(Client::capture);
+    check(deactivations.load() == 1,
+        "and its release deactivates the session: the output was never counted");
+
+    // The same run's control: a true guard activates once.
+    reset();
+    uml::audio::session::preferIoCycle(Client::playback, 0.005);
+    const EpochGuard standing {epoch.load()};
+    check(uml::audio::session::acquire(Client::playback, standing.guard()) ==
+            Acquired::activated,
+        "a guard that holds activates");
+    check(activations.load() == 1 && cycles.load() == 1,
+        "with its category, cycle and activation each once",
+        std::to_string(categories.load()) + " categories " +
+            std::to_string(cycles.load()) + " cycles " +
+            std::to_string(activations.load()) + " activations");
+    uml::audio::session::release(Client::playback);
+}
+
+// The microphone's activation, held inside the system call until the test lets
+// go: the layer's lock is held with it.
+std::atomic<bool> insideCapture {};
+std::atomic<bool> letGo {};
+
+void holdTheActivation()
+{
+    insideCapture = true;
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (!letGo.load() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(1ms);
+}
+
+/* T1.3 An acquire queued behind another client's activation is superseded when
+ * the world moved while it waited, and activates when it did not. The epoch
+ * moves only once the queued thread is shown blocked in the kernel, on the
+ * session's lock, its only blocking point. */
+void aQueuedAcquireIsSupersededWhenTheEpochMoves()
+{
+    for (const bool move : {true, false}) {
+        reset();
+        insideCapture = false;
+        letGo = false;
+        insideActivation = holdTheActivation;
+        std::thread microphone([] {
+            (void)uml::audio::session::acquire(Client::capture, {});
+        });
+        const auto begun = std::chrono::steady_clock::now();
+        while (!insideCapture.load() &&
+            std::chrono::steady_clock::now() - begun < 5s)
+            std::this_thread::sleep_for(1ms);
+        check(insideCapture.load(), "the microphone's activation is in progress");
+        insideActivation = nullptr;
+
+        const EpochGuard decision {epoch.load()};
+        Acquired result = Acquired::refused;
+        std::thread output([&] {
+            result = uml::audio::session::acquire(Client::playback, decision.guard());
+        });
+        check(untilWaiting(output, 5s),
+            "the output's acquire is blocked behind it in the kernel");
+        if (move)
+            ++epoch;
+        letGo = true;
+        microphone.join();
+        output.join();
+        if (move) {
+            check(result == Acquired::superseded,
+                "an acquire whose epoch moved while it waited is superseded");
+            check(activations.load() == 1,
+                "and only the microphone's activation was made",
+                std::to_string(activations.load()) + " activations");
+        } else {
+            check(result == Acquired::activated,
+                "control: the same acquire with the epoch still activates");
+            check(activations.load() == 2,
+                "and its activation was made",
+                std::to_string(activations.load()) + " activations");
+        }
+        reset();
+    }
+}
+
+void movesTheEpoch()
+{
+    ++epoch;
+}
+
+/* T1.4 The category change is a system call too: a guard checked only after
+ * the lock is taken would go on to set the cycle and activate. */
+void aCategoryChangeThatMovesTheEpochStopsTheRest()
+{
+    for (const bool move : {true, false}) {
+        reset();
+        uml::audio::session::preferIoCycle(Client::playback, 0.005);
+        afterCategory = move ? movesTheEpoch : nullptr;
+        const EpochGuard decision {epoch.load()};
+        const auto result =
+            uml::audio::session::acquire(Client::playback, decision.guard());
+        afterCategory = nullptr;
+        if (move) {
+            check(result == Acquired::superseded && categories.load() == 1,
+                "an epoch that moves during the category change supersedes",
+                std::to_string(categories.load()) + " categories");
+            check(cycles.load() == 0 && activations.load() == 0,
+                "and neither the cycle nor the activation follows",
+                std::to_string(cycles.load()) + " cycles " +
+                    std::to_string(activations.load()) + " activations");
+        } else {
+            check(result == Acquired::activated && cycles.load() == 1 &&
+                    activations.load() == 1,
+                "control: without the move the cycle and the activation follow");
+        }
+        uml::audio::session::release(Client::playback);
+    }
+}
+
+/* The cycle a client asks for reaches a session it holds at once, and a
+ * session nobody holds is left alone. */
+void aCycleChangedWhileTheSessionIsHeldIsSentAtOnce()
+{
+    reset();
+    uml::audio::session::preferIoCycle(Client::playback, 0.01);
+    check(cycles.load() == 0, "a cycle asked for with no session held is not sent");
+    check(uml::audio::session::acquire(Client::playback, {}) == Acquired::activated,
+        "the output takes the session");
+    check(cycles.load() == 1, "and the activation sends it");
+    uml::audio::session::preferIoCycle(Client::playback, 0.005);
+    check(cycles.load() == 2, "a shorter cycle reaches the held session at once");
+    uml::audio::session::preferIoCycle(Client::playback, 0.005);
+    check(cycles.load() == 2, "the same cycle is not sent again");
+    uml::audio::session::release(Client::playback);
+}
+
+} // namespace
+
+int main()
+{
+    @autoreleasepool {
+        installHooks();
+        releasingPlaybackWhileCaptureHoldsTheSessionActivatesNothing();
+        aFalseGuardMakesNoSystemCall();
+        aQueuedAcquireIsSupersededWhenTheEpochMoves();
+        aCategoryChangeThatMovesTheEpochStopsTheRest();
+        aCycleChangedWhileTheSessionIsHeldIsSentAtOnce();
+    }
+    std::printf("%s: %d failure(s)\n", failures == 0 ? "PASS" : "FAIL", failures);
+    return failures == 0 ? 0 : 1;
+}

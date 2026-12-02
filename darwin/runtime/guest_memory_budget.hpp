@@ -67,6 +67,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 
 namespace uml::runtime::guest_memory {
 
@@ -354,6 +355,20 @@ inline constexpr LaunchMemorySet maximum_memory_set =
 	}
 	return static_cast<std::uint32_t>(
 		guest_memory_minimum_mib + low * guest_memory_step_mib);
+}
+
+/* What a measured run holds (address_space_guest_memory_mib), for a run as
+ * platform::os_limited_free_address_run answers it: nothing where the run was
+ * not measured, and a run of none is a byte, so a measured run is never taken
+ * for an unmeasured one. */
+[[nodiscard]] constexpr std::optional<std::uint32_t>
+measured_address_space_guest_memory_mib(
+	std::optional<std::uint64_t> measured_run_bytes) noexcept
+{
+	if (!measured_run_bytes)
+		return std::nullopt;
+	return address_space_guest_memory_mib(
+		std::max<std::uint64_t>(*measured_run_bytes, 1));
 }
 
 /* C: the most guest RAM, in MiB, the host admits whatever the budget says,

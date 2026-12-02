@@ -1088,7 +1088,7 @@ index 0000000000000000000000000000000000000000..65ad692a99d258a32b9bcb17037d6dc2
 +   }
 +}
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index e0a1cdeddc95115ce4211138dab6fb71723d1176..28aa9f23a9ab108a2b155f7ce1eb9330cd5282e4 100644
+index 5d84173db82fa02d10e172ef576aaabcdd9cc4f7..478e19e0518d324294022801cf03a08c944f6c95 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -95,6 +95,7 @@ kk_files = files(

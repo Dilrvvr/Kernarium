@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Check that Andarium opens the files a person picks as copies.
 
-Andarium's two document pickers (Install APK in Shared/Settings.swift and the
-file browser's Import in Shared/FileBrowserBar.swift) present the copy-mode
-picker of Shared/CopyDocumentPicker.swift in every build
+Andarium's three document pickers (Install APK in Shared/Settings.swift, the
+file browser's Import in Shared/FileBrowserBar.swift and Send feedback's Files
+in Shared/Feedback/SendFeedbackSheet.swift) present the copy-mode picker of
+Shared/CopyDocumentPicker.swift in every build
 (Andarium/README.md#configurations): Files hands over copies in the
 application's own temporary folder, so the guest never holds a security-scoped
 URL into someone else's storage. This reads the application's sources and
@@ -15,7 +16,7 @@ fails when:
     without `asCopy: true`;
   - CopyDocumentPicker.swift does not create its picker with `asCopy: true`, or
     does not define documentCopyPicker; or
-  - one of the two call sites presents no documentCopyPicker.
+  - one of the three call sites presents no documentCopyPicker.
 
 Comments and string literals are not code. The build phase "Check document
 pickers" runs it on every build; tests/tooling/andarium/test_document_pickers.py
@@ -32,7 +33,7 @@ import sys
 from pathlib import Path
 
 # Paths below the application's source directory (Andarium/Andarium).
-CALL_SITES = ("Shared/Settings.swift", "Shared/FileBrowserBar.swift")
+CALL_SITES = ("Shared/Settings.swift", "Shared/FileBrowserBar.swift", "Shared/Feedback/SendFeedbackSheet.swift")
 PRESENTER = "Shared/CopyDocumentPicker.swift"
 
 IN_PLACE_IMPORTER = re.compile(r"\bfileImporter\s*\(")

@@ -24,11 +24,15 @@ public struct ScreenEdges: OptionSet, Hashable, Sendable {
 /// edges, on an iPhone and an iPad alike, so a stray swipe from an edge
 /// reaches Android (its notification shade, its navigation gestures) or shows
 /// the system's indicator instead of leaving Andarium or opening Control
-/// Center. The guest's display stays inside the safe area: only the
-/// preference changes, not the layout. The bottom edge holds only while the
-/// home indicator is visible, which the session's view leaves so. Outside a
-/// normal run, and in a window that does not fill the screen, the session
-/// takes no part and the screen keeps its own preference.
+/// Center. The bottom edge holds only while the home indicator is visible,
+/// which the session's view leaves so. Outside a normal run, and in a window
+/// that does not fill the screen, the session takes no part and the screen
+/// keeps its own preference.
+///
+/// On a folding iPhone, on the cover and the inner display, the guest's display
+/// takes the strip the home indicator keeps only where the bottom edge is
+/// deferred (`defersBottomEdge`, `SessionPlan`): a swipe from the bottom
+/// reaches the guest only there.
 public struct SessionGestureDeferral: Equatable, Sendable {
     /// The edges to defer, or nil where the session does not decide.
     public let deferredEdges: ScreenEdges?
@@ -41,5 +45,19 @@ public struct SessionGestureDeferral: Equatable, Sendable {
             return
         }
         deferredEdges = .all
+    }
+
+    /// Whether a run that `phase` leads to defers the bottom edge's system
+    /// gesture in a scene of `sceneSize` on a screen of `screenSize`. Home, the
+    /// boot of a start and a failed run say it for the normal run, which
+    /// Recovery is not; a run says it for itself. The same answer from Home to
+    /// the run, so the guest's display is not resized when the run begins.
+    public static func defersBottomEdge(phase: Phase, sceneSize: CGSize, screenSize: CGSize) -> Bool {
+        switch phase {
+        case .booting(.recovery), .running(.recovery): return false
+        case .home, .booting, .running, .failed: break
+        }
+        let run = SessionGestureDeferral(phase: .running(.normal), sceneSize: sceneSize, screenSize: screenSize)
+        return run.deferredEdges?.contains(.bottom) ?? false
     }
 }

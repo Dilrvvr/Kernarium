@@ -21,8 +21,10 @@ import json
 import os
 import pathlib
 import random
+import re
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -357,7 +359,7 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertEqual(shells.count("reboot -p"), 1)
         self.assertLess(
             max(i for i, s in enumerate(shells)
-                if s.startswith("am start -W")),
+                if s.startswith("am start -S -W")),
             shells.index("reboot -p"),
         )
 
@@ -443,7 +445,7 @@ class AndroidRunnerTests(unittest.TestCase):
                                         "am force-stop org.lineageos.setupwizard"])
         shells = [c["args"][-1] for c in outcome.tool("adb") if "shell" in c["args"]]
         first_work = min(i for i, s in enumerate(shells)
-                         if s.startswith(("sh /data/local/tmp/", "am start -W")))
+                         if s.startswith(("sh /data/local/tmp/", "am start -S -W")))
         self.assertLess(shells.index(commands[-1]), first_work)
         # The helper changes nothing until user 0 is unlocked and the wizard has bound.
         self.assertLess(shells.index("am get-started-user-state 0"), shells.index(commands[0]))
@@ -544,6 +546,294 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertEqual(outcome.summary["status"], "failed")
         self.assert_container_untouched(outcome)
 
+    def aot_run(self, setting: str | None, **environment: str) -> Outcome:
+        arguments = ["--app", str(self.scratch.app(automation=True)),
+                     "--script", str(self.scratch.script)]
+        if setting is not None:
+            arguments += ["--setting", f"ANDARIUM_AOT={setting}"]
+        return self.run_android(*arguments, environment=environment)
+
+    def fresh_aot_run(self, setting: str | None, **environment: str) -> Outcome:
+        """A run on a fake device of its own: what a run leaves of the device's state (that
+        the guest was powered off) is not the next run's."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.scratch = Scratch(pathlib.Path(directory.name).resolve())
+        return self.aot_run(setting, **environment)
+
+    def test_a_run_that_asks_for_the_translated_libraries_and_enters_them_passes(
+            self) -> None:
+        outcome = self.aot_run("1")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertEqual(outcome.summary["aot"], {
+            "asked": True, "entered": True, "release": "20261121-los24-r29",
+            "blob_bytes": 391176192, "libraries": 60, "not_entered": None,
+            "not_entered_start": None, "starts": 1, "restarts": 0, "expected_starts": 1,
+            "undecided_start": None, "cut_off": 0, "cancelled_restarts": 0})
+        self.assertIsNotNone(outcome.summary["workload"]["script"])
+
+    def test_a_run_that_asks_for_them_and_does_not_enter_them_fails_with_the_reason(
+            self) -> None:
+        outcome = self.aot_run("1", FAKE_AOT="other-release")
+        self.assertEqual(outcome.status, 1)
+        message = ("ANDARIUM_AOT=1 asked for the translated libraries, and the guest ran "
+                   "without them: manifest digest differs (blob 0123456789ab, booted ba9876543210)")
+        self.assertIn(message, outcome.err)
+        self.assertIn(message, outcome.summary["problems"])
+        self.assertEqual(outcome.summary["status"], "failed")
+        self.assertIs(outcome.summary["aot"]["entered"], False)
+        self.assertEqual(outcome.summary["aot"]["not_entered"],
+                         "manifest digest differs (blob 0123456789ab, booted ba9876543210)")
+        # It measures nothing, so nothing runs: the workload is not started, the
+        # guest is still powered off and the application's container is as it was.
+        self.assertIsNone(outcome.summary["workload"])
+        self.assertEqual(outcome.summary["runtime_result"], 0)
+        self.assert_container_untouched(outcome)
+
+    def test_a_run_that_asks_for_them_and_hears_nothing_of_them_fails(self) -> None:
+        outcome = self.aot_run("1", FAKE_AOT="silent")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn('the console has no "Darwin AOT:" line', outcome.err)
+        self.assertIsNone(outcome.summary["workload"])
+        self.assertEqual(outcome.summary["aot"]["starts"], 0)
+
+    def test_a_run_that_asks_for_none_is_not_judged_by_the_line(self) -> None:
+        outcome = self.aot_run("0")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertIs(outcome.summary["aot"]["asked"], False)
+        self.assertIs(outcome.summary["aot"]["entered"], False)
+        self.assertIsNotNone(outcome.summary["workload"]["script"])
+
+    def test_a_run_that_asks_for_none_and_hears_nothing_still_passes(self) -> None:
+        outcome = self.aot_run("0", FAKE_AOT="silent")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertEqual(outcome.summary["aot"]["starts"], 0)
+
+    def test_a_restart_inside_the_measured_work_that_does_not_enter_them_fails_the_run(
+            self) -> None:
+        # The boot entered the blob and the check after it passed; the guest then
+        # restarted and its start did not enter it: the work after it measured
+        # the engine, so the run fails, with the start named.
+        outcome = self.aot_run("1", FAKE_AOT="restart-refused")
+        self.assertEqual(outcome.status, 1)
+        message = ("ANDARIUM_AOT=1 asked for the translated libraries, and start 2 of 2 ran "
+                   "without them: the launch states no release")
+        self.assertIn(message, outcome.err)
+        self.assertEqual([problem for problem in outcome.summary["problems"] if "AOT" in problem],
+                         [message])
+        self.assertIsNotNone(outcome.summary["workload"]["script"])
+        self.assertIs(outcome.summary["aot"]["entered"], False)
+        self.assertEqual(outcome.summary["aot"]["not_entered_start"], 2)
+        self.assertEqual(outcome.summary["status"], "failed")
+        self.assertEqual(outcome.summary["runtime_result"], 0)
+
+    def test_the_same_restart_of_a_run_that_asks_for_none_passes(self) -> None:
+        outcome = self.aot_run("0", FAKE_AOT="restart-refused")
+        self.assertEqual(outcome.status, 0, outcome.err)
+
+    def test_the_same_restart_of_a_run_that_leaves_it_to_the_application_passes(self) -> None:
+        outcome = self.aot_run(None, FAKE_AOT="restart-refused")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertIsNone(outcome.summary["aot"]["asked"])
+        self.assertIs(outcome.summary["aot"]["entered"], False)
+
+    def test_a_guest_line_that_carries_the_words_does_not_stand_for_a_refusal(self) -> None:
+        # The guest's console is relayed into the same file: behind the kernel's
+        # timestamp, "Darwin AOT: entered ..." is the guest's, and decides nothing.
+        outcome = self.aot_run("1", FAKE_AOT="other-release", FAKE_GUEST_LINE="1")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("ran without them: manifest digest differs", outcome.err)
+        self.assertIs(outcome.summary["aot"]["entered"], False)
+        self.assertEqual(outcome.summary["aot"]["starts"], 1)
+
+    def test_a_guest_line_that_carries_the_words_does_not_stand_for_the_emulators_line(self) -> None:
+        outcome = self.aot_run("1", FAKE_AOT="silent", FAKE_GUEST_LINE="1")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn('the console has no "Darwin AOT:" line', outcome.err)
+        self.assertEqual(outcome.summary["aot"]["starts"], 0)
+
+    def test_a_device_console_ends_its_lines_with_a_carriage_return(self) -> None:
+        outcome = self.aot_run("1", FAKE_CONSOLE_EOL="crlf")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertIs(outcome.summary["aot"]["entered"], True)
+        self.assertEqual(outcome.summary["aot"]["libraries"], 60)
+
+    def test_a_refusal_on_a_device_console_is_read_to_its_reason(self) -> None:
+        outcome = self.aot_run("1", FAKE_CONSOLE_EOL="crlf", FAKE_AOT="other-release")
+        self.assertEqual(outcome.status, 1)
+        self.assertEqual(outcome.summary["aot"]["not_entered"],
+                         "manifest digest differs (blob 0123456789ab, booted ba9876543210)")
+
+    def test_every_start_the_console_shows_needs_its_own_line(self) -> None:
+        for aot, passes, message in (
+                ("restart-nothing", False, "start 2 of 2 (a restart or a boot the console shows) has no "
+                                           "complete \"Darwin AOT:\" line"),
+                ("restart-half", False, "a \"Darwin AOT:\" line of the console is cut off"),
+                ("restart-entered", True, None)):
+            for eol in ("lf", "crlf"):
+                with self.subTest(aot=aot, eol=eol):
+                    outcome = self.fresh_aot_run("1", FAKE_AOT=aot, FAKE_CONSOLE_EOL=eol)
+                    if passes:
+                        self.assertEqual(outcome.status, 0, outcome.err)
+                        self.assertEqual(outcome.summary["aot"]["starts"], 2)
+                        self.assertEqual(outcome.summary["aot"]["restarts"], 1)
+                        self.assertIs(outcome.summary["aot"]["entered"], True)
+                    else:
+                        self.assertEqual(outcome.status, 1)
+                        self.assertIn(message, outcome.err)
+                        self.assertIs(outcome.summary["aot"]["entered"], False)
+                        self.assertEqual(outcome.summary["status"], "failed")
+
+    def test_the_same_consoles_of_a_run_that_asks_for_none_are_only_recorded(self) -> None:
+        for setting in ("0", None):
+            for aot in ("restart-nothing", "restart-half"):
+                with self.subTest(setting=setting, aot=aot):
+                    outcome = self.fresh_aot_run(setting, FAKE_AOT=aot)
+                    self.assertEqual(outcome.status, 0, outcome.err)
+
+    def test_a_console_cut_after_the_boot_check_fails_a_run_that_asked(self) -> None:
+        # The restart's refusal is cut out of the console file once it has been written.
+        outcome = self.fresh_aot_run("1", FAKE_AOT="restart-refused", FAKE_CONSOLE_MEDDLE="truncate")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("the run cannot show it entered the blob", outcome.err)
+        self.assertRegex(outcome.err, "hole|truncated")
+        # Only the cut console: no restart, no refusal, still a console that is not what was written.
+        outcome = self.fresh_aot_run("1", FAKE_CONSOLE_MEDDLE="truncate")
+        self.assertEqual(outcome.status, 0, outcome.err)
+
+    def test_a_console_replaced_after_the_boot_check_fails_a_run_that_asked(self) -> None:
+        # The path is rotated away and a file that holds the console as it was at the boot check is left.
+        outcome = self.fresh_aot_run("1", FAKE_AOT="restart-refused", FAKE_CONSOLE_MEDDLE="replace")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("replaced by another file", outcome.err)
+        # A run that entered at every start and whose file is replaced: the verdict of what it
+        # captured stands, and the run says the artifact is not what it judged.
+        outcome = self.fresh_aot_run("1", FAKE_AOT="restart-entered", FAKE_CONSOLE_MEDDLE="replace")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("replaced by another file", outcome.err)
+        self.assertEqual(outcome.summary["aot"]["starts"], 2)
+
+    def test_a_console_another_process_appends_to_fails_a_run_that_asked(self) -> None:
+        # A line another process writes is not the emulator's, whatever it says.
+        outcome = self.fresh_aot_run("1", FAKE_CONSOLE_MEDDLE="append")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("appended to", outcome.err)
+
+    def test_a_boot_after_the_one_the_run_waited_for_needs_its_own_line(self) -> None:
+        # The first boot's console has its line and no banner; a banner in the work is a boot.
+        outcome = self.fresh_aot_run("1", FAKE_AOT="second-boot")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("start 2 of 2", outcome.err)
+        # The reversed order: that boot's line comes first, and its banner after it.
+        outcome = self.fresh_aot_run("1", FAKE_AOT="second-boot-entered")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        # A run that asked for none, or left it to the application, is only recorded.
+        for setting in ("0", None):
+            outcome = self.fresh_aot_run(setting, FAKE_AOT="second-boot")
+            self.assertEqual(outcome.status, 0, outcome.err)
+
+    def test_a_restart_that_was_held_and_ended_while_held_needs_no_line_and_no_other_does(self) -> None:
+        outcome = self.fresh_aot_run("1", FAKE_AOT="restart-held")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertEqual(outcome.summary["aot"]["cancelled_restarts"], 1)
+        # Released, and so on its way to the guest: it needs its line.
+        for mode in ("restart-released", "restart-answered", "restart-answered-half", "restart-nothing"):
+            with self.subTest(mode=mode):
+                outcome = self.fresh_aot_run("1", FAKE_AOT=mode)
+                self.assertEqual(outcome.status, 1, outcome.err)
+                self.assertIn("start 2 of 2", outcome.err)
+        outcome = self.fresh_aot_run("1", FAKE_AOT="restart-half")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("is cut off", outcome.err)
+
+    def test_an_equal_length_rewrite_of_what_the_run_had_read_fails_a_run_that_asked(self) -> None:
+        # A refusal is read, and ordinary text of the same length is written over it.
+        outcome = self.fresh_aot_run("1", FAKE_AOT="restart-refused")
+        self.assertEqual(outcome.status, 1)
+        outcome = self.fresh_aot_run("1", FAKE_AOT="restart-refused", FAKE_CONSOLE_MEDDLE="rewrite")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("were rewritten", outcome.err)
+        # A run that asked for none is not failed by it.
+        for setting in ("0", None):
+            outcome = self.fresh_aot_run(setting, FAKE_AOT="restart-refused", FAKE_CONSOLE_MEDDLE="rewrite")
+            self.assertEqual(outcome.status, 0, outcome.err)
+
+    def test_a_run_that_asked_for_none_is_not_failed_by_what_happens_to_its_console(self) -> None:
+        for meddle in ("truncate", "replace", "append"):
+            for setting in ("0", None):
+                with self.subTest(meddle=meddle, setting=setting):
+                    outcome = self.fresh_aot_run(setting, FAKE_AOT="restart-refused", FAKE_CONSOLE_MEDDLE=meddle)
+                    self.assertEqual(outcome.status, 0, outcome.err)
+
+    def test_a_judgement_that_cannot_be_made_fails_a_run_that_asked_and_only_notes_one_that_did_not(self) -> None:
+        real = runner.andarium.aot_record
+
+        def failing(settings, transcript, final=True, booted=""):
+            if final:
+                raise OSError("injected")
+            return real(settings, transcript, final, booted)
+
+        with mock.patch.object(runner.andarium, "aot_record", failing):
+            asked = self.fresh_aot_run("1")
+            none = self.fresh_aot_run("0")
+            unstated = self.fresh_aot_run(None)
+        self.assertEqual(asked.status, 1)
+        self.assertIn("could not be judged: injected", asked.err)
+        self.assertEqual(none.status, 0, none.err)
+        self.assertEqual(unstated.status, 0, unstated.err)
+
+    def test_the_support_reads_a_console_as_starts_with_their_lines(self) -> None:
+        from andarium import aot_problem, aot_record
+        settings = {"ANDARIUM_AOT": "1"}
+        entered = "Darwin AOT: entered release r1 (blob 10 bytes, 2 libraries)\n"
+        marker = "guest restarting (command 'shell', restart 1)\n"
+        banner = "[    1.000000][    T0] Linux version 6.18.1 (kernarium@host) #1 SMP\n"
+        decisive = [
+            (entered + banner + marker + entered + banner, True),
+            ("Kernarium: " + marker, False),
+            (entered + marker, False),
+            (entered + marker + "Darwin AOT: entered release r1 (bl", False),
+            (entered + banner + banner, False),
+            (entered + banner + banner.replace("1.000000", "9.000000") + "x\n" + entered, True),
+            (entered + "[   9.000000][    T1] init: " + marker, True),
+            (entered + marker.replace("restart 1", "restart one"), True),
+            (entered + marker + "  Darwin AOT: entered", False),
+        ]
+        for text, passes in decisive:
+            with self.subTest(text=text):
+                self.assertEqual(aot_problem(aot_record(settings, text)) is None, passes,
+                                 aot_problem(aot_record(settings, text)))
+        # While the run goes on, a start under way is reported and not judged.
+        record = aot_record(settings, entered + marker, final=False)
+        self.assertIs(record["entered"], True)
+        self.assertEqual((record["restarts"], record["undecided_start"]), (1, 2))
+
+    def test_the_support_judges_every_start_and_reads_whole_lines_only(self) -> None:
+        from andarium import aot_problem, aot_record
+        settings = {"ANDARIUM_AOT": "1"}
+        entered = "Darwin AOT: entered release r1 (blob 10 bytes, 2 libraries)\n"
+        refused = "Darwin AOT: not entered: the launch states no release\n"
+        # A refusal at any start fails the run, whichever start it is.
+        self.assertIn("start 1 of 2 ran without them: the launch states no release",
+                      aot_problem(aot_record(settings, refused + entered)))
+        self.assertIn("start 2 of 2 ran without them: the launch states no release",
+                      aot_problem(aot_record(settings, entered + refused)))
+        self.assertIn("the guest ran without them: the launch states no release",
+                      aot_problem(aot_record(settings, refused)))
+        self.assertIsNone(aot_problem(aot_record(settings, entered + entered)))
+        self.assertIsNone(aot_problem(aot_record(settings, entered.replace("\n", "\r\n"))))
+        # Runs that asked for none, or left it to the application, are not judged.
+        self.assertIsNone(aot_problem(aot_record({"ANDARIUM_AOT": "0"}, refused)))
+        self.assertIsNone(aot_problem(aot_record({}, refused)))
+        self.assertIsNone(aot_problem(aot_record({"ANDARIUM_AOT": "yes"}, "")))
+        # Only a whole line counts: a line another word starts or ends is not the emulator's.
+        for text in ("[   1.000000][    T1] init: " + entered,
+                     "init: " + refused,
+                     entered.rstrip("\n") + " (and more)\n",
+                     " " + entered):
+            with self.subTest(text=text):
+                self.assertEqual(aot_record(settings, text)["starts"], 0)
+
     def test_a_guest_that_ends_on_its_own_is_not_a_run(self) -> None:
         outcome = self.run_android(
             "--script", str(self.scratch.script),
@@ -620,6 +910,169 @@ class AndroidRunnerTests(unittest.TestCase):
         ):
             options = runner.parse_arguments(["--device", DEVICE, *arguments])
             self.assertEqual(options.jit_debugger, debugger, arguments)
+
+    def test_the_stand_in_debugger_is_told_to_a_debug_build_by_default(
+            self) -> None:
+        def settings(*arguments: str) -> dict[str, str]:
+            options = runner.parse_arguments(
+                ["--device", DEVICE, *arguments])
+            return runner.run_settings(options, 21100)
+
+        # A Debug build asks a debugger only when told it serves the request.
+        for arguments in (["--engine", "jit"],
+                          ["--engine", "gadgets", "--jit-debugger",
+                           "stand-in"]):
+            self.assertEqual(
+                settings(*arguments)["ANDARIUM_JIT_DEBUGGER"], "1", arguments)
+        # No stand-in: nothing is stated, and a caller's own setting wins.
+        self.assertNotIn("ANDARIUM_JIT_DEBUGGER", settings())
+        self.assertNotIn(
+            "ANDARIUM_JIT_DEBUGGER",
+            settings("--engine", "jit", "--jit-debugger", "none"))
+        self.assertEqual(
+            settings("--engine", "jit", "--setting",
+                     "ANDARIUM_JIT_DEBUGGER=0")["ANDARIUM_JIT_DEBUGGER"], "0")
+
+
+    def short_apps(self, limit: int = 2) -> str:
+        """A manifest whose only application waits `limit` s for its marker."""
+        manifest = self.scratch.root / "apps.tsv"
+        manifest.write_text(
+            "name\tcomponent\tdone\tlimit_seconds\n"
+            "settings\tcom.android.settings/.Settings\t"
+            f"Displayed com\\.android\\.settings/\t{limit}\n")
+        return str(manifest)
+
+    def run_launches(self, rounds: int, states: str) -> Outcome:
+        return self.run_android(
+            "--apps-manifest", self.short_apps(), "--launch-app", "settings",
+            "--cold-launches", str(rounds),
+            environment={"FAKE_LAUNCH_STATES": states},
+        )
+
+    def adb_commands(self, outcome: Outcome) -> list[str]:
+        return [c["args"][-1] for c in outcome.tool("adb")]
+
+    def test_a_launch_stops_the_application_inside_its_own_start(self) -> None:
+        outcome = self.run_launches(2, "")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        starts = [c for c in self.adb_commands(outcome)
+                  if c.startswith("am start")]
+        # A process something respawned after the force-stop is not the one
+        # a cold launch measures, so the start stops it again.
+        self.assertEqual(
+            starts, ["am start -S -W -n com.android.settings/.Settings"] * 2)
+        launches = outcome.summary["workload"]["launches"]
+        self.assertEqual([x["launch_state"] for x in launches],
+                         ["COLD", "COLD"])
+
+    def kept_files(self, number: int) -> list[str]:
+        return [f"launch-settings-{number}-{name}.txt"
+                for name in ("start", "logcat", "logcat-g")]
+
+    def assert_evidence_kept(self, outcome: Outcome, problem: str,
+                             number: int, state: str) -> dict[str, str]:
+        """The failed launch's own files are named in its problem."""
+        self.assertEqual(outcome.status, 1)
+        summary = outcome.summary
+        self.assertEqual(summary["status"], "failed")
+        files = self.kept_files(number)
+        self.assertEqual(summary["problems"],
+                         [f"{problem}; kept {', '.join(files)}"])
+        (artifact,) = outcome.artifacts.iterdir()
+        self.assertEqual(sorted(p.name for p in artifact.glob("launch-*")),
+                         sorted(files))
+        kept = {name: (artifact / name).read_text() for name in files}
+        start, logcat, sizes = (kept[name] for name in files)
+        # What the guest answered to the start, what its log showed, and the
+        # size of its buffers: nothing of the run's own host or device.
+        self.assertIn("TotalTime: 321", start)
+        self.assertEqual("LaunchState:" in start, state != "NONE")
+        self.assertIn("START u0 {cmp=com.android.settings/.Settings}", logcat)
+        self.assertIn("main: ring buffer is 256 KiB", sizes)
+        return kept
+
+    def assert_launch_ends_boot(self, outcome: Outcome, state: str,
+                                problem: str) -> None:
+        number = 1 if state == "NONE" else 2
+        kept = self.assert_evidence_kept(outcome, problem, number, state)
+        self.assertIn(f"LaunchState: {state}" if state != "NONE"
+                      else "Status: ok", kept[self.kept_files(number)[0]])
+        launches = outcome.summary["workload"]["launches"]
+        # The launch is recorded, the workload ends there, and the guest is
+        # not left to idle for the marker of a launch that has none.
+        self.assertEqual(len(launches), number)
+        self.assertEqual(launches[-1]["launch_state"],
+                         None if state == "NONE" else state)
+        self.assertIsNone(launches[-1]["seconds"])
+        adb = outcome.tool("adb")
+        last_start = max(i for i, c in enumerate(adb)
+                         if c["args"][-1].startswith("am start"))
+        # One read of the log for the evidence and one of its buffer sizes,
+        # no poll.
+        self.assertEqual(
+            [c["args"][2:] for c in adb[last_start + 1:]
+             if "logcat" in c["args"]],
+            [["logcat", "-d", "-v", "epoch"], ["logcat", "-g"]])
+        self.assertEqual(
+            len([c for c in adb if c["args"][-1].startswith("am start")]),
+            len(launches))
+
+    def test_a_hot_launch_ends_the_boot_at_once(self) -> None:
+        outcome = self.run_launches(3, "COLD,HOT")
+        self.assert_launch_ends_boot(
+            outcome, "HOT", "launch 2 of settings was HOT, not COLD")
+
+    def test_a_warm_launch_is_not_cold_even_when_it_displays(self) -> None:
+        outcome = self.run_launches(3, "COLD,WARM")
+        self.assert_launch_ends_boot(
+            outcome, "WARM", "launch 2 of settings was WARM, not COLD")
+
+    def test_a_launch_that_states_nothing_is_not_known_to_be_cold(self) -> None:
+        outcome = self.run_launches(2, "NONE")
+        self.assert_launch_ends_boot(
+            outcome, "NONE", "launch 1 of settings reported no launch state")
+
+    def test_a_cold_launch_without_its_marker_keeps_the_log_it_polled(
+            self) -> None:
+        outcome = self.run_launches(3, "COLD,NOMARK")
+        kept = self.assert_evidence_kept(
+            outcome, "launch 2 of settings gave no complete time", 2, "COLD")
+        start, logcat, _ = (kept[name] for name in self.kept_files(2))
+        self.assertIn("LaunchState: COLD", start)
+        # The last poll: the START line is there and the marker is not.
+        self.assertNotIn("Displayed", logcat.split("START u0")[-1])
+        self.assertEqual(
+            len(outcome.summary["workload"]["launches"]), 2)
+
+    def test_a_run_with_complete_launches_keeps_no_launch_files(self) -> None:
+        outcome = self.run_launches(2, "")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        (artifact,) = outcome.artifacts.iterdir()
+        self.assertEqual(list(artifact.glob("launch-*")), [])
+
+    def test_the_kept_log_is_bounded_and_named_by_app_and_launch(self) -> None:
+        class Guest:
+            def run(self, *arguments: str, **_: object):
+                text = "x" * (3 * runner.LAUNCH_LOGCAT_TAIL)
+                return subprocess.CompletedProcess(
+                    arguments, 0, text if "-d" in arguments else "buffers\n",
+                    "")
+        app = runner.launch_suite.App(
+            "odd/name", "odd.pkg/.Main", re.compile("x"), 1)
+        with tempfile.TemporaryDirectory() as directory:
+            kept = runner.keep_launch_evidence(
+                Guest(), pathlib.Path(directory), app, 4,
+                {"start": "Status: ok\n"})
+            self.assertEqual(kept, ["launch-odd_name-4-start.txt",
+                                    "launch-odd_name-4-logcat.txt",
+                                    "launch-odd_name-4-logcat-g.txt"])
+            sizes = {name: len((pathlib.Path(directory) / name).read_bytes())
+                     for name in kept}
+        self.assertEqual(sizes["launch-odd_name-4-logcat.txt"],
+                         runner.LAUNCH_LOGCAT_TAIL)
+        self.assertEqual(sizes["launch-odd_name-4-logcat-g.txt"],
+                         len("buffers\n"))
 
 
 if __name__ == "__main__":

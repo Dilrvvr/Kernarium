@@ -160,7 +160,7 @@ index 76b3cc9740463a32d5b4dc1ebad096a7bc09fc05..318a0cbd32a608cab739ff7ebc066b1b
                                    ? "coherent device"
                                    : "device";
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 6c4626675a06f9e2bb437c1cd186acbf453d6279..3113d5fbad3c41824f223378264b2d4fab2eacd2 100644
+index 95c65b1ca17f1e8d03011f2c70f87306e5ecafbd..23b1927bb64ddc56aae82f9dbad234296e23c477 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -497,6 +497,20 @@ if with_tests

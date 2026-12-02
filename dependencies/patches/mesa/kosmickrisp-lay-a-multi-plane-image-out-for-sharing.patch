@@ -355,7 +355,7 @@ index b96eeec993ce569cd356babceec691048608d933..f5a849c8120e591bcfda885f31a8e24b
        return kk_image_aspects_to_plane(image, aspectMask);
     }
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index e84afbe9f311e68f646b729e89d52f64b2685b9e..09f61bcdd8e99c05ee94d93803c8d4e218147801 100644
+index 11f5c59c2a9ce71e876afd5e7c69fed5775765f1..bc714200ed446003cddb39a1c02c2ac9e17c94f8 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -1029,6 +1029,19 @@ if with_tests

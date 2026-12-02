@@ -54,6 +54,17 @@ SLOT_PSTATE = 0x100
 # keeps no link register in it at an indirect branch, so the lookup of the
 # branch's target waits there.
 SLOT_LR = 0x108
+# A counting layout (UML_AOT_COUNT_RETIRED) keeps one more slot, the count as
+# it was when the instruction in progress began, so that an instruction that
+# starts again (the refill thunk filled the TLB entry) or leaves for the
+# engine (which counts it) gives back what it counted: each instruction is
+# counted once, where it completes. The frame is 16 bytes larger there.
+SLOT_SAVED = 0x110
+FRAME_COUNTING = 0x120
+
+
+def frame_bytes(count_retired: bool) -> int:
+    return FRAME_COUNTING if count_retired else FRAME
 # CrossTable::Entry (aot_runtime.hpp): the offsets the cross-library thunk
 # reads from the entry the host answers with.
 CROSS_BIAS, CROSS_PAGES = 16, 24
@@ -61,8 +72,14 @@ CROSS_BIAS, CROSS_PAGES = 16, 24
 REFILL_FRAME = 0x2a0
 # The members of the host table that ENTER's last argument names (CrossTable
 # in aot_runtime.hpp) the generated thunks call through.
-XTAB_REFILL, XTAB_LOOKUP, XTAB_MOPS = 0, 8, 16
-COND_LO, COND_MI = 3, 4
+XTAB_REFILL, XTAB_LOOKUP, XTAB_MOPS, XTAB_CROSS = 0, 8, 16, 24
+# The block the page-crossing thunk pushes below the refill frame for the
+# host routine that performs the access: the guest's x19-x23 and x29, which
+# live in host registers a callee keeps (darwin/cpu/arm64/aot/aot_frame.h).
+CROSS_EXTRA = 48
+COND_EQ, COND_LO, COND_MI = 0, 3, 4
+# cmp x0, #2
+CMP_X0_2 = 0xf100081f
 # The kinds the host's MOPS epilogue routine takes.
 MOPS_KIND = {"cpyf": 0, "cpy": 1, "set": 2}
 VSLOT = {18: 0xC0, 24: 0xC8, 25: 0xD0, 26: 0xD8, 27: 0xE0, 28: 0xE8}
@@ -73,18 +90,26 @@ VIRTUAL = frozenset(VSLOT) | {"sp"}
 # indirect branch can land on, is at most this long.
 RUN_LIMIT = 32
 
-EXIT_BUDGET, EXIT_BRANCH, EXIT_STEP = 0, 1, 2
+EXIT_BUDGET, EXIT_BRANCH, EXIT_STEP, EXIT_SVC = 0, 1, 2, 3
 ABSOLUTE = 0x100
 
 PAGE = 4096
-# The magic names the entry table's layout: 16-bit entries and an anchor per
-# text page (Library.fill_entry16).
-ENTRY_MAGIC = b"UMLAOT16"
-# A function this long or longer makes the page that holds its end a row of
-# branches in the entry table (Library.entry16_wide_pages).
-WIDE16_FUNCTION = 32768
-# The farthest an entry of a page may lie from its anchor: 65535 words.
-ENTRY16_REACH = 4 * 65535
+# The magic names the entry table's layout: a record of one byte per source
+# word and a 32-bit anchor for each group of 16 words (Library.fill_entries).
+ENTRY_MAGIC = b"UMLAOT19"
+# The source words of a group, and the bytes of its record: one byte for each
+# word, then the anchor.
+GROUP_WORDS = 16
+GROUP_RECORD = GROUP_WORDS + 4
+# The farthest apart the first and the last entry of a group may lie: 254
+# words, so that a byte reaches each from the anchor, one word below the
+# first. A group whose entries are further apart is a row of branches.
+ENTRY_REACH = 4 * 254
+# What the layout before the final one is allowed to underestimate by: a
+# group is given a row when its entries lie within this many words of the
+# reach (Library.estimate_rows); the final layout decides, and adds a row
+# for a group the estimate missed.
+ENTRY_SLACK = 8
 # The version of the layout the magic names (see the runtime's blob_version):
 # 2 adds the count of libraries the rewriter left to the engine, 3 the
 # digests of the release's manifest and system partition beside its ID, which
@@ -373,6 +398,9 @@ SIMD_CLASSES = {
 }
 SIMD_FEATURES = {"FEAT_AdvSIMD", "FEAT_AES", "FEAT_PMULL", "FEAT_SHA1",
                  "FEAT_SHA256"}
+# SDOT and UDOT, by element and by vector, run as the host's own instruction;
+# the others of the dot-product family (USDOT, SUDOT) stay with the engine.
+DOT_CLASSES = {"asimdelem", "asimdsame2"}
 # Scalar floating point. The engine runs these as the host's own instruction
 # under the guest FPCR and FPSR for single and double precision; its software
 # paths exist for half precision (FEAT_FP16), BFloat16, FRINT32/64
@@ -439,12 +467,34 @@ CENSUS_OUTER = {"branch_imm": "branch", "condbranch": "branch",
                 "comswap": "atomic", "hint": "hint"}
 
 
+# The most bytes one run of accesses off the same base covers (the refill
+# routines name an access's size in the byte above its kind).
+RUN_SPAN_LIMIT = 255
+
+
+@dataclasses.dataclass
+class Run:
+    """Consecutive loads (or stores) with an immediate offset off one base
+    register, no member writing the base: one probe of the bytes from the
+    lowest offset to the end of the highest can serve all of them."""
+    leader: int
+    members: list
+    base: int
+    load: bool
+    lo: int
+    span: int
+
+
 @dataclasses.dataclass
 class Stats:
     functions: int = 0
+    runs: int = 0
+    run_members: int = 0
     instructions: int = 0
     inlined: int = 0
     steps: int = 0
+    # Groups of the entry table that are a row of branches.
+    entry_rows: int = 0
     steps_by_cause: collections.Counter = dataclasses.field(
         default_factory=collections.Counter)
     kinds: collections.Counter = dataclasses.field(
@@ -466,8 +516,20 @@ class Library:
 
     def __init__(self, index: int, name: str, elf: elf64.Elf,
                  decoder: a64decode.Decoder, layout: dict[str, int],
-                 count_retired: bool = False) -> None:
+                 count_retired: bool = False,
+                 count_runs: bool = False,
+                 count_tags: bool = False) -> None:
         self.count_retired = count_retired
+        # A diagnostics layout that also counts, in the count word, the runs
+        # of accesses the planner finds and those whose bytes would cross a
+        # page (it needs the counting layout's count word).
+        self.count_runs = count_runs
+        # A diagnostics layout that counts, at each access off a register
+        # other than SP, the access, whether its address has a tag in the top
+        # byte and whether that differs from the previous such access of the
+        # entry (it needs the counting layout's count word, and shares its
+        # fields with --count-runs, so one at a time).
+        self.count_tags = count_tags
         self.index = index
         self.name = name
         self.elf = elf
@@ -523,6 +585,12 @@ class Library:
         # The guest offset of the instruction being emitted.
         self.cur = 0
         self.charge = self._plan_charges()
+        # The runs of accesses off one base (see Run), planned only for the
+        # diagnostics layout that counts them.
+        self.runs: dict[int, Run] = {}
+        self.run_follower: dict[int, int] = {}
+        if count_runs:
+            self._plan_runs()
         # One census code per emitted word (see CENSUS).
         self.census = bytearray()
 
@@ -563,6 +631,8 @@ class Library:
         budget and one unpaid run.
         """
         points = {function.start for function in self.functions}
+        # Every instruction a direct branch of the library lands on.
+        self.branch_targets: set[int] = set()
         flow: dict[int, tuple[str, int | None]] = {}
         for offset, word in self.words.items():
             kind, target = self._flow(word, offset)
@@ -570,6 +640,8 @@ class Library:
             if target is not None and target in self.covered and (
                     kind == "call" or target <= offset):
                 points.add(target)
+            if target is not None and target in self.covered:
+                self.branch_targets.add(target)
         run: dict[int, int] = {}
         for offset in sorted(self.words, reverse=True):
             kind, target = flow[offset]
@@ -588,6 +660,117 @@ class Library:
                 points.add(offset)
         return {offset: run[offset] for offset in points
                 if offset in self.covered}
+
+    def _run_member(self, word: int):
+        """What a plain load or store with an immediate offset and no
+        writeback contributes to a run: (load, base field, offset, bytes,
+        element bytes of a pair or 0, whether it writes its base register),
+        or None when the access is not one a run can hold (a form _memory
+        steps is none either)."""
+        if (word & 0x3a000000) not in (0x38000000, 0x28000000):
+            return None
+        encoding = self.decoder.decode(word)
+        if encoding is None or encoding.feature not in MEM_FEATURES:
+            return None
+        cls = encoding.decode_class
+        if cls not in ("ldst_pos", "ldst_unscaled", "ldstpair_off"):
+            return None
+        if (cls in RESERVED_CORNER_CLASSES and reserved_corner(cls, word)) \
+                or reserved_form(cls, word):
+            return None
+        vector = (word >> 26) & 1
+        if cls == "ldstpair_off":
+            opc = word >> 30
+            if opc == 3:
+                return None
+            load = bool((word >> 22) & 1)
+            rt2, base, rt = (word >> 10) & 31, (word >> 5) & 31, word & 31
+            n = {0: 4, 1: 8, 2: 16}[opc] if vector else \
+                {0: 4, 1: 4, 2: 8}[opc]
+            if load and rt == rt2:
+                return None
+            if not vector and rt == rt2 and rt in VIRTUAL:
+                return None
+            offset = sext((word >> 15) & 0x7f, 7) * n
+            writes = (not vector and load and base != 31 and
+                      base in (rt, rt2))
+            return load, base, offset, 2 * n, n, writes
+        size = word >> 30
+        mem_opc = (word >> 22) & 3
+        base, rt = (word >> 5) & 31, word & 31
+        if not vector and size == 3 and mem_opc == 2:
+            return None
+        n = 16 if (vector and size == 0 and mem_opc >= 2) else 1 << size
+        load = bool(mem_opc & 1) if vector else mem_opc != 0
+        if cls == "ldst_pos":
+            offset = ((word >> 10) & 0xfff) * n
+        else:
+            offset = sext((word >> 12) & 0x1ff, 9)
+        writes = not vector and load and base != 31 and base == rt
+        return load, base, offset, n, 0, writes
+
+    def _plan_runs(self) -> None:
+        """Find the runs of accesses off one base a single probe can serve
+        (see Run). A run lies in one function and one text page, its members
+        follow each other, and no member after the first is a target of a
+        direct branch or a charge point: nothing enters a run but at its
+        first instruction. The offsets from the lowest must be reachable by
+        the access forms the followers take (a pair's by its scaled
+        offset)."""
+        words = self.words
+        for function in self.functions:
+            current: list = []
+
+            def flush() -> None:
+                if len(current) >= 2:
+                    self._close_run(current)
+                current.clear()
+
+            for offset in range(function.start, function.end, 4):
+                member = self._run_member(words[offset])
+                if member is not None and member[5]:
+                    # A load of its own base register ends the run before
+                    # it, and the next run starts after it.
+                    flush()
+                    continue
+                if member is None:
+                    flush()
+                    continue
+                interior = offset in self.branch_targets or \
+                    offset in self.charge or offset % PAGE == 0
+                if current:
+                    first = current[0][1]
+                    if interior or member[0] != first[0] or \
+                            member[1] != first[1] or \
+                            not self._run_fits(current + [(offset, member)]):
+                        flush()
+                current.append((offset, member))
+            flush()
+
+    @staticmethod
+    def _run_fits(members: list) -> bool:
+        lo = min(m[2] for _, m in members)
+        end = max(m[2] + m[3] for _, m in members)
+        if end - lo > RUN_SPAN_LIMIT:
+            return False
+        for _, (_, _, offset, _, element, _) in members:
+            if element and ((offset - lo) % element or
+                            (offset - lo) // element > 63):
+                return False
+        return True
+
+    def _close_run(self, members: list) -> None:
+        lo = min(m[2] for _, m in members)
+        end = max(m[2] + m[3] for _, m in members)
+        leader = members[0][0]
+        first = members[0][1]
+        run = Run(leader, [offset for offset, _ in members], first[1],
+                  first[0], lo, end - lo)
+        self.runs[leader] = run
+        for offset, _ in members[1:]:
+            self.run_follower[offset] = leader
+        self.stats.runs += 1
+        self.stats.run_members += len(members)
 
     # labels
     def tag(self, kind: str, start: int) -> None:
@@ -688,29 +871,32 @@ class Library:
         emit_refill_stubs(asm, self)
         self.tag("stub.refill", before)
         before = len(asm._w)
-        self.wide16 = self.entry16_wide_pages()
-        have = set(self.entry_labels)
-        for page in self.wide16:
-            # One `b` per word of the page, to the word's native code: the
-            # page's 16-bit entries index it (see fill_entry16).
-            asm.label(f"TR{page:x}")
-            for word in range(page * 1024, (page + 1) * 1024):
-                offset = self.table_base + 4 * word
-                if offset in have:
-                    asm.b(self.lab("G" if offset in self.charge else "E",
-                                   offset))
-                else:
-                    asm.word(0)
-        self.tag("table", before)
         asm.label("TAB")
-        before = len(asm._w)
-        asm.data(bytes(self.table_region_bytes()))
+        asm.data(bytes(self.table_bytes()))
         self.tag("table", before)
         asm.label("SRC")
         before = len(asm._w)
         asm.data(page_hashes(source))
         self.tag("src", before)
-        unit = bytearray(asm.resolve())
+        # The rows come last: a group the estimate missed gets its row after
+        # the layout is known, and no address before them moves.
+        self.entry_set = set(self.entry_labels)
+        rows = self.estimate_rows()
+        emitted: set[int] = set()
+        while True:
+            self.emit_rows(sorted(rows - emitted))
+            emitted |= rows
+            unit = bytearray(asm.resolve())
+            table_at = asm.label_address("TAB")
+            entries = {offset: asm.label_address(
+                self.lab("G" if offset in self.charge else "E", offset))
+                for offset in self.entry_labels}
+            rows_at = {group: asm.label_address(f"TR{group:x}")
+                       for group in emitted}
+            missing = self.fill_entries(unit, table_at, entries, rows_at)
+            if not missing:
+                break
+            rows |= missing
         self.stats.census = {
             name: 4 * self.census.count(code)
             for name, code in CENSUS_CODE.items()}
@@ -722,74 +908,102 @@ class Library:
             raise RuntimeError(
                 f"{self.name}: {self.stats.census['other']} bytes of the "
                 "unit have no census kind")
-        table_at = asm.label_address("TAB")
-        entries = {offset: asm.label_address(
-            self.lab("G" if offset in self.charge else "E", offset))
-            for offset in self.entry_labels}
-        self.fill_entry16(unit, table_at, entries, {
-            page: asm.label_address(f"TR{page:x}") for page in self.wide16})
         return {"unit": bytes(unit), "table_at": table_at,
-                "table_region": self.table_region_bytes(),
+                "table_region": self.table_bytes() +
+                4 * GROUP_WORDS * len(emitted),
                 "hashes_at": asm.label_address("SRC")}
 
     # ---- the entry table ----------------------------------------------------
     #
-    # The table holds 16 bits per source word (the unit offset of the word's
-    # native code, 0 for a word without), followed (from the next 4 KiB, so
-    # that the array is one add away) by one signed 32-bit anchor per text
-    # page, relative to that array: a word's entry is the anchor of its page
-    # plus four bytes for each unit of its 16 bits. The anchor is the page's
-    # lowest entry less one word, so the page's entries must lie within
-    # 256 KiB of code. A function's out-of-line stubs follow it, so a page
-    # that holds the end of a function of WIDE16_FUNCTION bytes or more (and
-    # the start of the next) can be wider than that: it gets a row of 1024
-    # branches instead, one to each word's native code, and its entries
-    # index the row. A table that cannot be formed (a page whose entries are
-    # still further apart, or more than 16 MiB of entries) raises
-    # EntryTableRefused, and the library is left to the engine.
+    # The table is one record for each group of GROUP_WORDS source words: a
+    # byte for each word (the offset of its native code from the group's
+    # anchor, in words; 0 for a word without) and a signed 32-bit anchor
+    # relative to the record. The anchor is the group's lowest entry less one
+    # word, so the entries of a group must lie within 254 words (ENTRY_REACH).
+    # A group whose entries lie further apart (the code of its words is long,
+    # or the out-of-line stubs of a function end between them) is a row of
+    # branches, one to each word's native code, placed at the end of the
+    # unit: the anchor points at the row and the bytes index it.
 
-    def entry16_wide_pages(self) -> tuple[int, ...]:
-        """The pages whose entries are reached through a row of branches."""
-        pages = set()
-        for function in self.functions:
-            if function.end - function.start >= WIDE16_FUNCTION and \
-                    function.end % PAGE:
-                pages.add((function.end - 4 - self.table_base) // PAGE)
-        return tuple(sorted(pages))
+    def table_groups(self) -> int:
+        return (self.table_words + GROUP_WORDS - 1) // GROUP_WORDS
 
-    def table_len16(self) -> int:
-        return (2 * self.table_words + PAGE - 1) & ~(PAGE - 1)
+    def table_bytes(self) -> int:
+        return GROUP_RECORD * self.table_groups()
 
-    def table_region_bytes(self) -> int:
-        return self.table_len16() + 4 * ((self.table_words + 1023) // 1024)
+    def estimate_rows(self) -> set[int]:
+        """The groups that get a row before the layout is known: those whose
+        entries, not counting the words that relaxing a branch will add, lie
+        within ENTRY_SLACK words of the reach."""
+        asm = self.asm
+        asm._here()
+        labels = asm._labels
+        limit = ENTRY_REACH // 4 - ENTRY_SLACK
+        low: dict[int, int] = {}
+        high: dict[int, int] = {}
+        for offset in self.entry_labels:
+            group = (offset - self.table_base) // (4 * GROUP_WORDS)
+            at = labels[self.lab("G" if offset in self.charge else "E",
+                                 offset)]
+            if group not in low or at < low[group]:
+                low[group] = at
+            if at > high.get(group, 0):
+                high[group] = at
+        return {group for group, first in low.items()
+                if high[group] - first > limit}
 
-    def fill_entry16(self, unit: bytearray, table_at: int,
+    def emit_rows(self, groups) -> None:
+        """A row of GROUP_WORDS branches for each of `groups`: one to the
+        native code of each word that has any."""
+        asm = self.asm
+        have = self.entry_set
+        before = len(asm._w)
+        self.stats.entry_rows += len(groups)
+        for group in groups:
+            asm.label(f"TR{group:x}")
+            for word in range(group * GROUP_WORDS, (group + 1) * GROUP_WORDS):
+                offset = self.table_base + 4 * word
+                if offset in have:
+                    asm.b(self.lab("G" if offset in self.charge else "E",
+                                   offset))
+                else:
+                    asm.word(0)
+        self.tag("table", before)
+
+    def fill_entries(self, unit: bytearray, table_at: int,
                      entries: dict[int, int],
-                     rows: dict[int, int] | None = None) -> None:
+                     rows: dict[int, int] | None = None) -> set[int]:
+        """Write the records of the words in `entries` (a source offset to
+        the unit offset of its native code) at `table_at`; `rows` gives the
+        unit offset of each group's row. Returns the groups that have no row
+        and whose entries lie too far apart for one: nothing is written for
+        them."""
         rows = rows or {}
-        pb_at = table_at + self.table_len16()
-        pages: dict[int, list[tuple[int, int]]] = collections.defaultdict(
+        groups: dict[int, list[tuple[int, int]]] = collections.defaultdict(
             list)
         for offset, address in entries.items():
             word = (offset - self.table_base) // 4
-            pages[word // 1024].append((word, address))
-        for page, items in pages.items():
-            if page in rows:
-                struct.pack_into("<i", unit, pb_at + 4 * page,
-                                 rows[page] - 4 - pb_at)
+            groups[word // GROUP_WORDS].append((word, address))
+        missing = set()
+        for group, items in groups.items():
+            record = table_at + GROUP_RECORD * group
+            if group in rows:
+                struct.pack_into("<i", unit, record + GROUP_WORDS,
+                                 rows[group] - 4 - record)
                 for word, _ in items:
-                    struct.pack_into("<H", unit, table_at + 2 * word,
-                                     word % 1024 + 1)
+                    unit[record + word % GROUP_WORDS] = \
+                        word % GROUP_WORDS + 1
                 continue
-            anchor = min(address for _, address in items) - 4
-            if max(address for _, address in items) - anchor > ENTRY16_REACH:
-                raise EntryTableRefused(
-                    f"{self.name}: the entries of text page {page} span "
-                    "more than 256 KiB of code")
-            struct.pack_into("<i", unit, pb_at + 4 * page, anchor - pb_at)
+            low = min(address for _, address in items)
+            if max(address for _, address in items) - low > ENTRY_REACH:
+                missing.add(group)
+                continue
+            anchor = low - 4
+            struct.pack_into("<i", unit, record + GROUP_WORDS,
+                             anchor - record)
             for word, address in items:
-                struct.pack_into("<H", unit, table_at + 2 * word,
-                                 (address - anchor) // 4)
+                unit[record + word % GROUP_WORDS] = (address - anchor) // 4
+        return missing
 
     def _emit_function(self, function: elf64.Function) -> None:
         asm = self.asm
@@ -822,10 +1036,15 @@ class Library:
             if self.count_retired:
                 before = len(asm._w)
                 asm.word(A.ldr_x(T2, 31, SLOT_COUNT))
+                asm.word(A.str_x(T2, 31, SLOT_SAVED))
                 asm.word(A.add_imm(T2, T2, 1))
                 asm.word(A.str_x(T2, 31, SLOT_COUNT))
                 self.tag("count", before)
-                self.stats.words["count"] += 3
+                self.stats.words["count"] += 4
+            if self.count_runs and offset in self.runs:
+                self._count_run(self.runs[offset])
+            elif self.count_runs and offset in self.run_follower:
+                self._count_member()
             self.entry_labels.append(offset)
             self.stats.instructions += 1
             last_falls_through = self._emit_instruction(offset, word)
@@ -837,6 +1056,92 @@ class Library:
         before = len(asm._w)
         self._emit_stubs(function)
         self.stats.words["stubs"] += len(asm._w) - before
+
+    def _count_tag(self, ea: int) -> None:
+        """Diagnostics: count an access off a register other than SP in the
+        count word's bits 16 to 30, one whose address has a tag in the top
+        byte in bits 32 to 47, and one whose tag-or-not differs from the
+        entry's previous such access in bits 48 to 62. Bit 63 keeps the tag
+        state of the last access and bit 31 whether there was one: the first
+        access of an entry has no previous to differ from. The flags and `ea`
+        stay untouched."""
+        asm = self.asm
+        before = len(asm._w)
+        first = f"L{self.index}TF{self.cur:x}"
+        done = f"L{self.index}TD{self.cur:x}"
+        asm.word(A.lsr_imm(T1, ea, 56))
+        asm.word(A.add_imm(T1, T1, 255))
+        asm.word(A.lsr_imm(T1, T1, 8))
+        asm.word(A.ldr_x(T2, 31, SLOT_COUNT))
+        asm.word(A.add_imm(T2, T2, 16, shift12=True))
+        asm.word(A.add_reg(T2, T2, T1, shift=0, amount=32))
+        asm.tbz(T2, 31, first)
+        asm.word(A.eor_reg(T1, T1, T2, shift=1, amount=63))
+        asm.word(A.add_reg(T2, T2, T1, shift=0, amount=48))
+        asm.word(A.eor_reg(T2, T2, T1, shift=0, amount=63))
+        asm.b(done)
+        asm.label(first)
+        asm.word(A.eor_reg(T2, T2, T1, shift=0, amount=63))
+        asm.word(A.orr_bit(T2, T2, 31))
+        asm.label(done)
+        asm.word(A.str_x(T2, 31, SLOT_COUNT))
+        self.tag("count", before)
+        self.stats.words["count"] += len(asm._w) - before
+
+    def _count_member(self) -> None:
+        """Diagnostics: at a run's member that is not its first, count the
+        member (bits 48 to 63 of the count word). Each member counts itself
+        where the retired count counts the instruction, so an instruction
+        that the engine runs, or that starts again after a refill, gives it
+        back with the rest of what it counted (the saved count). The flags
+        are the guest's and stay untouched."""
+        asm = self.asm
+        before = len(asm._w)
+        asm.word(A.ldr_x(T2, 31, SLOT_COUNT))
+        asm.word(A.movz(T0, 1, 3))
+        asm.word(A.add_reg(T2, T2, T0))
+        asm.word(A.str_x(T2, 31, SLOT_COUNT))
+        self.tag("count", before)
+        self.stats.words["count"] += len(asm._w) - before
+
+    def _count_run(self, run: Run) -> None:
+        """Diagnostics: at a run's first instruction, count the run (bits
+        16 to 31 of the count word), its first member (bits 48 to 63; the
+        others count themselves, _count_member) and, when its bytes from the
+        lowest offset to the end of the highest lie on two pages, the
+        crossing (bits 32 to 47). An entry starts at most a few thousand
+        instructions, so no field overflows into the next. The flags are the
+        guest's and stay untouched."""
+        asm = self.asm
+        before = len(asm._w)
+        base_g = self._resolve(run.base, True)
+        if base_g in VIRTUAL:
+            self._load_guest(T0, base_g)
+            source = T0
+        else:
+            source = run.base
+        if run.lo:
+            self._add_immediate(T0, source, run.lo)
+        elif source != T0:
+            asm.word(A.add_imm(T0, source, 0))
+        if base_g != "sp":
+            asm.word(A.ubfx(T0, T0, 0, 56))
+        asm.word(A.add_imm(T1, T0, run.span - 1))
+        asm.word(A.eor_reg(T1, T1, T0))
+        asm.word(A.lsr_imm(T1, T1, 12))
+        asm.word(A.ldr_x(T2, 31, SLOT_COUNT))
+        asm.word(A.movz(T0, 1, 1))
+        asm.word(A.add_reg(T2, T2, T0))
+        asm.word(A.movz(T0, 1, 3))
+        asm.word(A.add_reg(T2, T2, T0))
+        skip = f"L{self.index}RC{run.leader:x}"
+        asm.cbz(T1, skip, sf=1)
+        asm.word(A.movz(T0, 1, 2))
+        asm.word(A.add_reg(T2, T2, T0))
+        asm.label(skip)
+        asm.word(A.str_x(T2, 31, SLOT_COUNT))
+        self.tag("count", before)
+        self.stats.words["count"] += len(asm._w) - before
 
     # classification of one instruction; returns whether it falls through
     def _emit_instruction(self, offset: int, word: int) -> bool:
@@ -880,6 +1185,8 @@ class Library:
             return self._test_branch(offset, word, target)
         if cls == "branch_reg" and mnemonic in ("BR", "BLR", "RET"):
             return self._indirect_branch(offset, word, mnemonic)
+        if cls == "exception" and mnemonic == "SVC":
+            return self._svc(offset)
         if cls == "pcreladdr":
             return self._pc_relative(offset, word, mnemonic == "ADRP")
         if cls in MEM_CLASSES and feature in MEM_FEATURES:
@@ -907,6 +1214,16 @@ class Library:
         if fields is not None:
             return self._copy(offset, word, encoding, fields)
         return self._step(offset, f"{cls}:{mnemonic}:{feature}")
+
+    def _svc(self, offset: int) -> bool:
+        """SVC leaves by an exit of its own, at the next instruction: the
+        host reports the system call as the engine's svc gadget does (the
+        number is in x8, the immediate is not read), so no engine run, no
+        fetch of the word and no decode stand between the two."""
+        self.stats.inlined += 1
+        self.stats.kinds["svc"] += 1
+        self._exit_to(offset + 4, "EXIT_SVC")
+        return False
 
     def _hint(self, offset: int, word: int) -> bool:
         self._site_key = "hint"
@@ -956,6 +1273,14 @@ class Library:
         if cls == "float2fix" and feature in FP_FEATURES:
             return [(5, False)] if (word >> 16) & 7 in (2, 3) else \
                 [(0, False)]
+        if cls in DOT_CLASSES and feature == "FEAT_DotProd" and \
+                mnemonic in ("SDOT", "UDOT") and (word >> 22) & 3 == 2:
+            # Integer dot products name vector registers only. The runtime
+            # refuses a host without FEAT_DotProd (host_runs_blob). Only the
+            # size 10 forms are allocated: the decoder's rows leave the size
+            # open, the engine raises an illegal instruction at the others
+            # and the host would raise it, so they stay with the engine.
+            return []
         if cls in SIMD_CLASSES and feature in SIMD_FEATURES:
             if cls == "asimdins" and not (word >> 29) & 1:
                 # INS (general), DUP (general), SMOV and UMOV (op = 0); INS
@@ -1330,6 +1655,8 @@ class Library:
         # crossing is a miss. A miss restarts the instruction from its entry
         # after the host fills the entry, or steps it when the host cannot.
         self.tag("mem.ea", census_start)
+        if self.count_tags and literal is None and base_g != "sp":
+            self._count_tag(ea)
         census_start = len(asm._w)
         if literal is None and base_g != "sp":
             asm.word(A.ubfx(T0, ea, 0, 56))
@@ -1772,27 +2099,24 @@ class Library:
 
 # ---- the entry and exit routines -----------------------------------------
 
-def _entry16_jump(asm: A.Assembler, library: "Library", off: int, table: int,
-                  page: int, none: str | None = None) -> None:
+def _entry_jump(asm: A.Assembler, off: int, table: int, page: int,
+                none: str | None = None) -> None:
     """Branch to the native code of the source word at byte offset `off`
-    (register `off`, clobbered) through the 16-bit entry table; `table` and
-    `page` are scratch. With `none`, a word without an entry branches
-    there (with the registers clobbered); without, it is a word the caller
-    knows has one."""
-    len16 = library.table_len16()
-    if len16 >> 12 >= 4096:
-        raise EntryTableRefused(f"{library.name}: the entry table of "
-                                f"{len16} bytes is too large for one add")
+    (register `off`, clobbered) through the entry table; `table` and `page`
+    are scratch. With `none`, a word without an entry branches there (with
+    the registers clobbered); without, it is a word the caller knows has
+    one."""
     asm.adrp_add(table, "TAB")
-    asm.word(A.lsr_imm(page, off, 12))
-    asm.word(A.lsr_imm(off, off, 2))
-    asm.word(A.ldrh_reg(off, table, off))
+    asm.word(A.lsr_imm(page, off, 6))
+    asm.word(A.ubfx(off, off, 2, 4))
+    asm.word(A.add_reg(page, page, page, shift=0, amount=2))
+    asm.word(A.add_reg(table, table, page, shift=0, amount=2))
+    asm.word(A.ldrb_reg(off, table, off))
+    asm.word(A.ldrsw_imm(page, table, GROUP_WORDS))
     if none is not None:
         asm.cbz(off, none, sf=0, nz=False)
-    asm.word(A.add_imm(table, table, len16 >> 12, shift12=True))
-    asm.word(A.ldrsw_reg(page, table, page))
+    asm.word(A.add_reg(page, table, page))
     asm.word(A.add_reg(page, page, off, shift=0, amount=2))
-    asm.word(A.add_reg(page, page, table))
     asm.word(A.br(page))
 
 
@@ -1802,7 +2126,7 @@ def emit_enter(asm: A.Assembler, layout: dict[str, int],
     cpu_regs = L["UML_GADGET_CPU_X0"]
     v0 = L["UML_GADGET_CPU_V0"]
     asm.label("ENTER")
-    asm.word(A.add_imm(31, 31, FRAME, sub=True))
+    asm.word(A.add_imm(31, 31, frame_bytes(count_retired), sub=True))
     asm.word(A.stp_x(29, 30, 31, 0))
     for index, pair in enumerate(((19, 20), (21, 22), (23, 24), (25, 26),
                                   (27, 28))):
@@ -1901,8 +2225,14 @@ def emit_exits(asm: A.Assembler, library: "Library") -> None:
     for name, reason in (("EXIT_BUDGET", EXIT_BUDGET),
                          ("EXIT_BRANCH", EXIT_BRANCH),
                          ("EXIT_STEP", EXIT_STEP),
+                         ("EXIT_SVC", EXIT_SVC),
                          ("EXIT_BRANCH_ABS", EXIT_BRANCH | ABSOLUTE)):
         asm.label(name)
+        if name == "EXIT_STEP" and library.count_retired:
+            # The engine runs this instruction and counts it: what the
+            # entry counted of it is given back (T2 is free here).
+            asm.word(A.ldr_x(T2, 31, SLOT_SAVED))
+            asm.word(A.str_x(T2, 31, SLOT_COUNT))
         asm.word(A.movz(T1, reason))
         asm.b("EXIT_COMMON")
     asm.label("EXIT_COMMON")
@@ -1950,7 +2280,7 @@ def emit_exits(asm: A.Assembler, library: "Library") -> None:
     for index, pair in enumerate(((19, 20), (21, 22), (23, 24), (25, 26),
                                   (27, 28))):
         asm.word(A.ldp_x(pair[0], pair[1], 31, 16 + 16 * index))
-    asm.word(A.add_imm(31, 31, FRAME))
+    asm.word(A.add_imm(31, 31, frame_bytes(library.count_retired)))
     asm.word(A.ret_())
 
     # The host-call thunks. Both save every register a C++ call may change,
@@ -1971,32 +2301,95 @@ def emit_exits(asm: A.Assembler, library: "Library") -> None:
     def restore() -> None:
         emit_restore_state(asm)
 
+    base_pages = library.table_base >> 12
+    if library.table_base & 0xfff or library.table_base >= 1 << 32:
+        raise A.AsmError("a library's code must start page-aligned below "
+                         "4 GiB")
+
+    def table_address(dst: int, src: int) -> None:
+        # dst = the library's first code byte + src (a slot's byte offset).
+        if base_pages < 4096:
+            asm.word(A.add_imm(dst, src, base_pages, shift12=True))
+        else:
+            asm.word(A.movz(dst, library.table_base & 0xffff))
+            asm.word(A.movk(dst, library.table_base >> 16, 1))
+            asm.word(A.add_reg(dst, dst, src))
+
+    # The host answers 1 when it filled the entry (the instruction restarts),
+    # 2 when the access crosses a page (REFILL_CROSS) and 0 when the engine
+    # must run the instruction.
     asm.label("REFILL")
     save()
     asm.word(A.ldr_x(9, 31, rf + SLOT_XTAB))
-    asm.word(A.ldr_x(9, 9, 0))
+    asm.word(A.ldr_x(9, 9, XTAB_REFILL))
     asm.word(A.mov_reg(0, TLB))
     asm.word(A.mov_reg(1, T0))
     asm.word(A.mov_reg(2, T2))
     asm.word(A.blr(9))
+    asm.word(CMP_X0_2)
+    asm.bcond(COND_EQ, "REFILL_CROSS")
     asm.word(A.mov_reg(T2, 0))
     restore()
     asm.cbz(T2, "REFILL_FAIL", sf=1, nz=False)
     # T1 = the slot's byte offset; T0 and T2 are free here, the instruction
     # recomputes what it needs from its entry.
-    _entry16_jump(asm, library, T1, T0, T2)
+    if library.count_retired:
+        # It starts again and counts itself again: give back what it counted.
+        asm.word(A.ldr_x(T0, 31, SLOT_SAVED))
+        asm.word(A.str_x(T0, 31, SLOT_COUNT))
+    _entry_jump(asm, T1, T0, T2)
     asm.label("REFILL_FAIL")
-    base_pages = library.table_base >> 12
-    if library.table_base & 0xfff or library.table_base >= 1 << 32:
-        raise A.AsmError("a library's code must start page-aligned below "
-                         "4 GiB")
-    if base_pages < 4096:
-        asm.word(A.add_imm(T0, T1, base_pages, shift12=True))
-    else:
-        asm.word(A.movz(T0, library.table_base & 0xffff))
-        asm.word(A.movk(T0, library.table_base >> 16, 1))
-        asm.word(A.add_reg(T0, T0, T1))
+    table_address(T0, T1)
     asm.b("EXIT_STEP")
+
+    # A page-crossing access (T0 = its last byte, T2 = its code, T1 = the
+    # instruction's slot, the refill frame still pushed). The host performs
+    # the access and its register writes from the saved registers; the guest
+    # registers that live in x19-x23 and x29 go below the refill frame for it
+    # and come back after. When it did the access, the code goes on at the
+    # next instruction through the entry table: its page is the same (the
+    # host refuses an instruction on a page's last word), and a word with no
+    # entry leaves by the branch exit. Otherwise nothing changed and the
+    # instruction steps.
+    asm.label("REFILL_CROSS")
+    asm.word(A.add_imm(31, 31, CROSS_EXTRA, sub=True))
+    asm.word(A.stp_x(19, 20, 31, 0))
+    asm.word(A.stp_x(21, 22, 31, 16))
+    asm.word(A.stp_x(23, 29, 31, 32))
+    asm.word(A.ldr_x(3, 31, CROSS_EXTRA + rf + SLOT_BIAS))
+    asm.word(A.add_reg(3, 3, T1))
+    table_address(4, 3)
+    asm.word(A.mov_reg(3, 4))
+    asm.word(A.mov_reg(0, TLB))
+    asm.word(A.mov_reg(1, T0))
+    asm.word(A.mov_reg(2, T2))
+    asm.word(A.add_imm(4, 31, 0))
+    asm.word(A.ldr_x(9, 31, CROSS_EXTRA + rf + SLOT_XTAB))
+    asm.word(A.ldr_x(9, 9, XTAB_CROSS))
+    asm.word(A.blr(9))
+    asm.word(A.mov_reg(T2, 0))
+    asm.word(A.ldp_x(19, 20, 31, 0))
+    asm.word(A.ldp_x(21, 22, 31, 16))
+    asm.word(A.ldp_x(23, 29, 31, 32))
+    asm.word(A.add_imm(31, 31, CROSS_EXTRA))
+    restore()
+    asm.cbz(T2, "REFILL_FAIL", sf=1, nz=False)
+    asm.word(A.add_imm(T1, T1, 4))
+    asm.word(A.str_x(T1, 31, SLOT_LR))
+    span = library.table_end - library.table_base
+    if (span >> 12) < 4096 and span % 4096 == 0:
+        asm.word(A.add_imm(T2, T1, span >> 12, sub=True, shift12=True))
+    else:
+        asm.word(A.movz(T2, span & 0xffff))
+        asm.word(A.movk(T2, (span >> 16) & 0xffff, 1))
+        asm.word(A.add_reg(T2, T1, T2, sub=True))
+    asm.tbz(T2, 63, "REFILL_NEXT_NONE", nz=False)
+    _entry_jump(asm, T1, T0, T2, none="REFILL_NEXT_NONE")
+    asm.label("REFILL_NEXT_NONE")
+    asm.word(A.ldr_x(T1, 31, SLOT_LR))
+    table_address(T0, T1)
+    asm.label("REFILL_NEXT_EXIT")
+    asm.b("EXIT_BRANCH")
 
     # An indirect branch: T0 = the guest target, the budget already charged.
     # The target is inside this library when it lies in the code span.
@@ -2031,7 +2424,7 @@ def emit_exits(asm: A.Assembler, library: "Library") -> None:
     # T0, the guest target, is the register the lookup needs most: it waits
     # in the frame's link slot (free at an indirect branch).
     asm.word(A.str_x(T0, 31, SLOT_LR))
-    _entry16_jump(asm, library, T1, T0, T2, none="IND_NOENTRY")
+    _entry_jump(asm, T1, T0, T2, none="IND_NOENTRY")
     asm.label("IND_NOENTRY")
     asm.word(A.ldr_x(T0, 31, SLOT_LR))
     asm.b("EXIT_BRANCH_ABS")
@@ -2408,11 +2801,14 @@ def expand_libraries(root: pathlib.Path, mounts: dict[str, pathlib.Path],
 def build_unit(job: tuple) -> dict:
     """One library to its self-contained unit (runs in a worker process)."""
     index, name, file_path, count_retired = job[:4]
+    count_runs = len(job) > 4 and job[4]
+    count_tags = len(job) > 5 and job[5]
     decoder = a64decode.Decoder(a64decode.DEFAULT_TABLE)
     layout = read_layout(LAYOUT_HEADER)
     data = pathlib.Path(file_path).read_bytes()
     elf = elf64.Elf(data)
-    library = Library(index, name, elf, decoder, layout, count_retired)
+    library = Library(index, name, elf, decoder, layout, count_retired,
+                      count_runs, count_tags)
     segment = library.segment
     digests = []
     pages = []
@@ -2443,6 +2839,9 @@ def build_unit(job: tuple) -> dict:
         "sites": library.sites,
         "host_path": file_path,
         "stats": {"functions": library.stats.functions,
+                  "runs": library.stats.runs,
+                  "run_members": library.stats.run_members,
+                  "entry_rows": library.stats.entry_rows,
                   "instructions": library.stats.instructions,
                   "inlined": library.stats.inlined,
                   "steps": library.stats.steps,
@@ -2567,6 +2966,7 @@ def build_blob(units: list[dict], layout: dict[str, int],
                                    "filesz": unit["filesz"]},
             "unit_bytes": len(unit["unit"]),
             "table_bytes": unit["table_region"],
+            "entry_rows": unit["stats"]["entry_rows"],
             "functions": unit["stats"]["functions"],
             "instructions": unit["stats"]["instructions"],
             "inlined": unit["stats"]["inlined"],
@@ -2630,6 +3030,15 @@ def main(argv: list[str] | None = None) -> int:
                         help="count the instructions each entry starts and "
                         "report that count (a diagnostics build, to measure "
                         "the budget's bound independently)")
+    parser.add_argument("--count-runs", action="store_true",
+                        help="with --count-retired, also count the runs of "
+                        "accesses off one base and those whose bytes cross "
+                        "a page (a diagnostics build)")
+    parser.add_argument("--count-tags", action="store_true",
+                        help="with --count-retired, count the accesses off "
+                        "a register other than SP, those whose address has "
+                        "a tag and the changes between the two (a "
+                        "diagnostics build; not with --count-runs)")
     parser.add_argument("--jobs", type=int, default=0,
                         help="worker processes (default: about half the CPUs)")
     arguments = parser.parse_args(argv)
@@ -2638,14 +3047,22 @@ def main(argv: list[str] | None = None) -> int:
         guest, _, directory = item.partition("=")
         mounts[guest.rstrip("/")] = pathlib.Path(directory)
     count = arguments.count_retired
+    if arguments.count_runs and not count:
+        parser.error("--count-runs needs --count-retired")
+    runs = arguments.count_runs
+    tags = arguments.count_tags
+    if tags and not count:
+        parser.error("--count-tags needs --count-retired")
+    if tags and runs:
+        parser.error("--count-tags and --count-runs share the count word")
     arguments.library, skipped = expand_libraries(
         arguments.root, mounts, arguments.library)
     jobs = [(index, path, str(resolve_library(arguments.root, mounts, path)),
-             count)
+             count, runs, tags)
             for index, path in enumerate(arguments.library)]
     for item in arguments.generated:
         guest, _, host = item.partition("=")
-        jobs.append((len(jobs), guest, host, count))
+        jobs.append((len(jobs), guest, host, count, runs, tags))
     workers = arguments.jobs or max(1, (os.cpu_count() or 2) // 2)
     order = sorted(jobs, key=lambda job: -pathlib.Path(job[2]).stat().st_size)
     if workers == 1 or len(jobs) == 1:

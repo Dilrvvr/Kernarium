@@ -504,7 +504,7 @@ index fb3cd714bb3a433a3413a1ce6160011528322886..42716090f5c48b55a0081ec11684e307
        .EXT_load_store_op_none = true,
        .EXT_memory_budget = true,
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 0fa84eb69971ae2cdb2cd7bd3f1c85d5e56f9834..2b05f2e146f9f6a5c6b64c3121d1ff7c9bf7d1b9 100644
+index 8cf078e72b985c1e8f4a98cd06d930e615602fd3..ee1b25169211bd930fe09046a6f12eb6994a2d88 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -946,6 +946,16 @@ if with_tests

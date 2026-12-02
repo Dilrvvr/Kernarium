@@ -38,7 +38,7 @@ struct RunEndScreenTests {
         #expect(refused.headline == "The virtual machine could not start")
         #expect(
             refused.advice
-                == "This device could not give it 2.5 GiB of memory. Close Andarium in the App Switcher and open it again, then lower the memory with Edit under Virtual machine."
+                == "This device couldn’t give it 2.5 GiB of memory. Close Andarium in the App Switcher and reopen it, then lower the memory with Edit under Virtual machine."
         )
         let stopped = EndWords(
             LiveRuntime.runEnd(result: -4, memoryMiB: 2560, stoppedByUser: true), leastOfferedMiB: 1536)

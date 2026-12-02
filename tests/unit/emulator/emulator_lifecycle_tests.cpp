@@ -10,7 +10,9 @@
 #include "emulator_test_support.hpp"
 #include "guest_console.hpp"
 #include "guest_console_test_support.hpp"
+#include "guest_files.hpp"
 #include "guest_hibernation.hpp"
+#include "guest_hold_participant.hpp"
 #include "kernel_threads.hpp"
 #include "memory_pressure_response.hpp"
 #include "require.hpp"
@@ -1271,6 +1273,8 @@ std::atomic<int> restoreFailures {0};
 struct Steps final : uml::runtime::HibernationSteps {
 	bool restoreSucceeds {true};
 	bool holdSucceeds {true};
+	/* The hold evaluates the condition it is given until it accepts. */
+	bool asksTheCondition {false};
 	/* Called on the quiescing thread as the steps run. */
 	std::function<void()> atHold;
 	std::function<void()> atWrite;
@@ -1285,9 +1289,16 @@ struct Steps final : uml::runtime::HibernationSteps {
 		return true;
 	}
 	bool hold(uml::runtime::HibernationReport &,
-		uml::runtime::HoldCondition) noexcept override
+		uml::runtime::HoldCondition condition) noexcept override
 	{
 		hibernationLog.add("hold");
+		/* The production hold asks the condition with every thread held, and
+		 * runs again until it accepts. */
+		if (asksTheCondition && condition != nullptr) {
+			for (unsigned attempt = 0; attempt < 100U && !condition();
+				++attempt) {
+			}
+		}
 		if (atHold)
 			atHold();
 		return holdSucceeds;
@@ -1344,6 +1355,75 @@ Steps *installSteps(uml_emulator *emulator)
 }
 
 using Entries = std::vector<std::string>;
+
+/* The process's audio as the host's hold meets it: it logs its calls with the
+ * rest of what happens, refuses the first `refusals` moments it is asked
+ * about, and lets a test act inside each call, on the thread that makes it. */
+class HoldParticipant final {
+public:
+	explicit HoldParticipant(unsigned refusals = 0U) : refusals_{refusals}
+	{
+		slot_ = {.context = this, .begin = &begin, .settled = &settled,
+			.end = &end};
+		::uml::runtime::set_guest_hold_participant(&slot_);
+	}
+
+	HoldParticipant(const HoldParticipant &) = delete;
+	HoldParticipant &operator=(const HoldParticipant &) = delete;
+
+	~HoldParticipant()
+	{
+		::uml::runtime::set_guest_hold_participant(nullptr);
+	}
+
+	std::function<void()> atBegin;
+	std::function<void()> atSettled;
+	std::function<void()> atEnd;
+
+	[[nodiscard]] unsigned begun() const noexcept { return begun_.load(); }
+	[[nodiscard]] unsigned asked() const noexcept { return asked_.load(); }
+	[[nodiscard]] unsigned ended() const noexcept { return ended_.load(); }
+
+private:
+	static bool begin(void *context) noexcept
+	{
+		auto &self = *static_cast<HoldParticipant *>(context);
+		/* A hold that is on is not begun again. */
+		if (self.on_.exchange(true))
+			return false;
+		++self.begun_;
+		hibernationLog.add("begin");
+		if (self.atBegin)
+			self.atBegin();
+		return true;
+	}
+
+	static bool settled(void *context) noexcept
+	{
+		auto &self = *static_cast<HoldParticipant *>(context);
+		const unsigned asked = self.asked_.fetch_add(1U) + 1U;
+		if (self.atSettled)
+			self.atSettled();
+		return asked > self.refusals_;
+	}
+
+	static void end(void *context) noexcept
+	{
+		auto &self = *static_cast<HoldParticipant *>(context);
+		self.on_ = false;
+		++self.ended_;
+		hibernationLog.add("end");
+		if (self.atEnd)
+			self.atEnd();
+	}
+
+	::uml::runtime::GuestHoldParticipant slot_ {};
+	unsigned refusals_;
+	std::atomic<bool> on_ {false};
+	std::atomic<unsigned> begun_ {0U};
+	std::atomic<unsigned> asked_ {0U};
+	std::atomic<unsigned> ended_ {0U};
+};
 
 /* The wake is the first thing the guest can act on, so by then the RAM must be
  * whole and every thread released. */
@@ -1513,9 +1593,12 @@ void aSuspendThatNeverAnsweredIsWokenAtTheResume()
 	console.holdSuspend = FakeGuestConsole::Hold::silent;
 	(void)installSteps(emulator.get());
 	(void)hibernationLog.take();
+	HoldParticipant participant;
 	require(console.requests(5U, [&] {
 		require(uml_emulator_quiesce(emulator.get(), nullptr) == 0);
 	}) == Requests {"sync", "trim once", "suspend", "wake", "sync"});
+	require(participant.begun() == 0U,
+		"a suspension nobody confirmed begins no hold");
 	require(hibernationLog.take().empty(),
 		"an unconfirmed suspension is not hibernated");
 	/* It may be asleep, and a request would end that sleep. */
@@ -1536,6 +1619,8 @@ void aSuspendThatNeverAnsweredIsWokenAtTheResume()
 	require(console.requests(1U, [&] { uml_emulator_resume(emulator.get()); })
 			== Requests {"wake"},
 		"an unconfirmed guest is woken at the resume");
+	require(participant.begun() == 0U && participant.asked() == 0U &&
+		participant.ended() == 0U, "and no hold is asked of the participant");
 }
 
 void aGuestWithoutAConsoleIsNotHibernated()
@@ -1717,6 +1802,11 @@ public:
 		return uml::testing::waitUntil(
 			[&] { return writes_.load() > before + 2U; },
 			std::chrono::seconds {5}, std::chrono::milliseconds {2});
+	}
+
+	[[nodiscard]] std::uint64_t writes() const noexcept
+	{
+		return writes_.load();
 	}
 
 	/* The guest wrote nothing for a while, which no thread that runs can
@@ -2000,6 +2090,228 @@ void aGuestTheHostDoesNotHoldIsAskedAgain()
 	require(console.requests(1U, [&] { uml_emulator_resume(emulator.get()); })
 		== Requests {"wake"});
 	(void)hibernationLog.take();
+}
+
+/* ---- The participant in the host's hold. ---- */
+
+/* A guest file whose flush fails (a pipe cannot be synced) for as long as it
+ * is open and recorded: a quiesce that flushes the host's files before the
+ * test closes it reports it as failed. */
+class UnflushableGuestFile final {
+public:
+	UnflushableGuestFile()
+	{
+		int ends[2];
+		require(::pipe(ends) == 0, "make the pipe");
+		read_ = ends[0];
+		write_ = ends[1];
+		::uml::platform::record_guest_file(write_, O_WRONLY);
+	}
+
+	UnflushableGuestFile(const UnflushableGuestFile &) = delete;
+	UnflushableGuestFile &operator=(const UnflushableGuestFile &) = delete;
+
+	~UnflushableGuestFile() { close(); }
+
+	void close() noexcept
+	{
+		if (read_ >= 0)
+			(void)::close(read_);
+		if (write_ >= 0)
+			(void)::close(write_);
+		read_ = write_ = -1;
+	}
+
+private:
+	int read_ {-1};
+	int write_ {-1};
+};
+
+void logConsoleRequests(FakeGuestConsole &console)
+{
+	console.onRequest = [](const std::string &command) {
+		hibernationLog.add("console:" + command);
+	};
+}
+
+/* The slot is asked three times around a resident quiesce, with the real
+ * fence evaluating the condition (the hibernation fake does not): when the
+ * suspension is confirmed, at each moment the threads are held, and when they
+ * are back. The participant refuses the first three moments; the hold takes
+ * the fourth, and not before. */
+void theParticipantIsAskedAroundAResidentQuiesce()
+{
+	const auto emulator = makeEmulator();
+	FakeGuestConsole console;
+	logConsoleRequests(console);
+	UnflushableGuestFile unflushable;
+	(void)hibernationLog.take();
+	/* The control: with the slot empty the host's flush of the recorded pipe
+	 * fails, and the quiesce says so. */
+	require(console.requests(3U, [&] {
+		require(uml_emulator_quiesce_resident(emulator.get(), nullptr) == 1,
+			"the flush of the recorded pipe fails");
+	}) == Requests {"sync", "trim once", "suspend"});
+	require(console.requests(1U, [&] { uml_emulator_resume(emulator.get()); })
+		== Requests {"wake"});
+	(void)hibernationLog.take();
+
+	HoldParticipant participant {3U};
+	participant.atBegin = [&] { unflushable.close(); };
+	require(console.requests(3U, [&] {
+		require(uml_emulator_quiesce_resident(emulator.get(), nullptr) == 0,
+			"the hold began before the host's files were flushed");
+	}) == Requests {"sync", "trim once", "suspend"});
+	require(hibernationLog.take() == Entries {"console:sync",
+		"console:trim once", "console:suspend", "begin"},
+		"the hold begins once the suspension is confirmed");
+	require(participant.begun() == 1U && participant.ended() == 0U);
+	require(participant.asked() == 4U,
+		"three refusals, then the moment the hold accepts");
+	/* Held: a sync reports the saved outcome and asks no one. */
+	require(console.requests(0U, [&] {
+		uml_emulator_settle settle = blankSettle();
+		require(uml_emulator_sync(emulator.get(), &settle) == 0);
+		require(settle.guest_suspension ==
+			UML_EMULATOR_GUEST_SUSPENSION_SUSPENDED,
+			"a guest held after the refusals is held");
+	}).empty());
+	require(console.requests(1U, [&] { uml_emulator_resume(emulator.get()); })
+		== Requests {"wake"});
+	require(hibernationLog.take() == Entries {"end", "console:wake"},
+		"the hold ends before the guest is woken");
+	require(participant.begun() == 1U && participant.ended() == 1U);
+}
+
+/* The participant is begun with the guest's threads running, is asked with
+ * every one of them stopped, and ends with them running again. */
+void theParticipantSeesTheThreadsAsTheHoldFindsThem()
+{
+	const auto emulator = makeEmulator();
+	FakeGuestConsole console;
+	GuestDisk disk;
+	WakingGuest guest {disk.descriptor()};
+	HoldParticipant participant {2U};
+	std::atomic<bool> ranAtBegin {false};
+	std::atomic<bool> stoppedWhenAsked {true};
+	std::atomic<bool> ranAtEnd {false};
+	participant.atBegin = [&] { ranAtBegin = guest.runsAgain(); };
+	participant.atSettled = [&] {
+		const auto before = guest.writes();
+		uml::testing::nap(5000);
+		if (guest.writes() != before)
+			stoppedWhenAsked = false;
+	};
+	participant.atEnd = [&] { ranAtEnd = guest.runsAgain(); };
+	require(console.requests(3U, [&] {
+		require(uml_emulator_quiesce_resident(emulator.get(), nullptr) == 0);
+	}) == Requests {"sync", "trim once", "suspend"});
+	require(participant.asked() == 3U);
+	require(console.requests(1U, [&] { uml_emulator_resume(emulator.get()); })
+		== Requests {"wake"});
+	require(ranAtBegin.load(), "the hold began with the guest running");
+	require(stoppedWhenAsked.load(),
+		"the participant was asked with a thread of the guest running");
+	require(ranAtEnd.load(), "the hold ended with the guest's threads held");
+}
+
+/* The same order where the RAM is hibernated: the hold's condition asks the
+ * participant, and the hold ends only once the RAM and the threads are back. */
+void theParticipantEndsOnlyOnceTheRamIsBack()
+{
+	const auto emulator = makeEmulator();
+	FakeGuestConsole console;
+	logConsoleRequests(console);
+	Steps *const steps = installSteps(emulator.get());
+	steps->asksTheCondition = true;
+	HoldParticipant participant {3U};
+	(void)hibernationLog.take();
+	require(console.requests(3U, [&] {
+		require(uml_emulator_quiesce(emulator.get(), nullptr) == 0);
+	}) == Requests {"sync", "trim once", "suspend"});
+	require(hibernationLog.take() == Entries {"console:sync",
+		"console:trim once", "console:suspend", "begin", "prepare", "hold",
+		"write"}, "the hold begins before the hibernation holds");
+	require(participant.asked() == 4U,
+		"the hibernation's hold waits for the participant");
+	require(console.requests(1U, [&] { uml_emulator_resume(emulator.get()); })
+		== Requests {"wake"});
+	require(hibernationLog.take() == Entries {"abort", "restore", "release",
+		"end", "console:wake"},
+		"the hold ends after the RAM is back and before the wake");
+}
+
+/* A guest the host does not hold, whether it refused to suspend or never
+ * said, is nothing for the participant: it neither begins nor ends. */
+void aGuestThatDidNotSuspendIsNothingToTheParticipant()
+{
+	const auto emulator = makeEmulator();
+	FakeGuestConsole console;
+	console.refuseSuspend = true;
+	HoldParticipant participant;
+	require(console.requests(4U, [&] {
+		require(uml_emulator_quiesce_resident(emulator.get(), nullptr) == 0);
+	}) == Requests {"sync", "trim once", "suspend", "sync"});
+	require(console.requests(0U, [&] { uml_emulator_resume(emulator.get()); })
+		.empty());
+	require(participant.begun() == 0U && participant.asked() == 0U &&
+		participant.ended() == 0U,
+		"a guest that kept running is not held");
+}
+
+/* An empty slot is no participant: every moment is accepted and nothing is
+ * begun. */
+void anEmptySlotAcceptsEveryMoment()
+{
+	require(!::uml::runtime::begin_guest_hold());
+	require(::uml::runtime::guest_hold_settled());
+	::uml::runtime::end_guest_hold();
+	const auto emulator = makeEmulator();
+	FakeGuestConsole console;
+	require(console.requests(3U, [&] {
+		require(uml_emulator_quiesce_resident(emulator.get(), nullptr) == 0);
+	}) == Requests {"sync", "trim once", "suspend"});
+	require(console.requests(1U, [&] { uml_emulator_resume(emulator.get()); })
+		== Requests {"wake"});
+}
+
+/* A second quiesce of a held guest does not begin another hold. The hold
+ * ends with the emulator that began it, and with the guest state a restart
+ * forgets, wherever no resume came. */
+void theHoldEndsWithTheEmulatorThatBeganIt()
+{
+	FakeGuestConsole console;
+	logConsoleRequests(console);
+	HoldParticipant participant;
+	{
+		auto emulator = makeEmulator();
+		require(console.requests(3U, [&] {
+			require(uml_emulator_quiesce_resident(emulator.get(), nullptr) ==
+				0);
+		}) == Requests {"sync", "trim once", "suspend"});
+		require(console.requests(0U, [&] {
+			require(uml_emulator_quiesce_resident(emulator.get(), nullptr) ==
+				0);
+		}).empty());
+		require(participant.begun() == 1U && participant.ended() == 0U,
+			"a held guest is not held again");
+		emulator.reset();
+		require(participant.ended() == 1U,
+			"the emulator that began the hold ended it");
+	}
+	{
+		auto emulator = makeEmulator();
+		require(console.requests(3U, [&] {
+			require(uml_emulator_quiesce_resident(emulator.get(), nullptr) ==
+				0);
+		}) == Requests {"sync", "trim once", "suspend"});
+		require(participant.begun() == 2U);
+		uml::emulator::testing::reset_guest_state(emulator.get());
+		require(participant.ended() == 2U,
+			"a guest that starts again is not held");
+		emulator.reset();
+		require(participant.ended() == 2U, "and the hold ends once");
+	}
 }
 
 /* ---- The guest's memory figures. ---- */
@@ -2776,6 +3088,12 @@ int main(int argc, char **argv)
 	aSuspendThatStatesItSyncedConfirmsTheStorage();
 	aSuspendThatStatesItDidNotSyncConfirmsNothingMore();
 	aGuestTheHostDoesNotHoldIsAskedAgain();
+	anEmptySlotAcceptsEveryMoment();
+	theParticipantIsAskedAroundAResidentQuiesce();
+	theParticipantSeesTheThreadsAsTheHoldFindsThem();
+	theParticipantEndsOnlyOnceTheRamIsBack();
+	aGuestThatDidNotSuspendIsNothingToTheParticipant();
+	theHoldEndsWithTheEmulatorThatBeganIt();
 	/* Last: a run removes the console's directory when it returns. */
 	aRunningGuestWithoutAConsoleIsNotSettled();
 	return EXIT_SUCCESS;

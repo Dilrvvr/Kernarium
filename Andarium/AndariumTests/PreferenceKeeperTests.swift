@@ -257,76 +257,145 @@ struct PreferenceKeeperTests {
         }
     }
 
-    @Test func theJitChoiceIsWrittenWhenMade() async throws {
+    @Test func theScreenAreaChoiceIsWrittenWhenMadeAndASecondSessionReadsIt() async throws {
         try await withDefaults { defaults in
             let model = model()
-            #expect(model.jitToKeep == false)
+            #expect(model.screenArea == ScreenAreaPreference.defaultArea)
+            #expect(model.screenAreaToKeep == ScreenAreaPreference.defaultArea)
             let keeper = PreferenceKeeper(model: model, defaults: defaults)
             keeper.start()
 
-            model.setJit(true)
-            try await written(by: keeper)
-            #expect(JitPreference(defaults: defaults).isOn)
-            model.setJit(false)
-            try await written(by: keeper)
-            #expect(!JitPreference(defaults: defaults).isOn)
+            // Each pick differs from the one before it, the default's own among them: it is written once another
+            // value was stored.
+            for area in [ScreenArea.safeArea, .bottom, .whole, .safeArea] {
+                #expect(area != model.screenArea)
+                model.screenArea = area
+                try await written(by: keeper)
+                #expect(ScreenAreaPreference(defaults: defaults).area == area)
+                // The value itself is stored: a missing key reads as the default, the whole screen, so a keeper that
+                // removed the key would pass the reads of this loop when the pick is the default.
+                #expect(defaults.string(forKey: ScreenAreaPreference.key) == area.rawValue)
+                // A new session starts as the person left it.
+                let next = ScreenAreaPreference(defaults: defaults).launch(automated: false)
+                #expect(next.area == area && next.keepsChanges)
+            }
         }
     }
 
-    @Test func aLaunchThatDecidedTheJitLeavesTheStoredChoice() async {
-        await withDefaults { defaults in
-            JitPreference(defaults: defaults).keep(true)
-            let model = model()
-            model.jitDecidedByLaunch = true
-            model.jitOn = false
-            #expect(model.jitToKeep == nil)
-            let keeper = PreferenceKeeper(model: model, defaults: defaults)
-            keeper.start()
-
-            model.setJit(true)
-            model.setJit(false)
-            await keeper.pending?.value
-            keeper.keep()
-            #expect(JitPreference(defaults: defaults).isOn)
-        }
-    }
-
-    @Test func theTranslatedLibrariesChoiceIsWrittenWhenMadeAndASecondSessionReadsIt() async throws {
+    /// An install that never chose keeps no value of its own, so it follows the default as it is.
+    @Test func anUnrelatedChangeWritesNoValueOfTheScreenArea() async throws {
         try await withDefaults { defaults in
             let model = model()
-            #expect(model.translatedLibrariesOn && model.translatedLibrariesToKeep == true)
             let keeper = PreferenceKeeper(model: model, defaults: defaults)
             keeper.start()
 
-            model.setTranslatedLibraries(false)
+            model.session.showStats = true
             try await written(by: keeper)
-            #expect(!TranslatedLibrariesPreference(defaults: defaults).isOn)
-            // A new session starts as the person left it.
-            let next = TranslatedLibrariesPreference(defaults: defaults).launch(automated: false)
-            #expect(!next.isOn && next.keepsChanges)
-            model.setTranslatedLibraries(true)
-            try await written(by: keeper)
-            #expect(TranslatedLibrariesPreference(defaults: defaults).isOn)
+            #expect(defaults.object(forKey: ScreenAreaPreference.key) == nil)
         }
     }
 
-    @Test func aLaunchThatDecidedTheTranslatedLibrariesLeavesTheStoredChoice() async {
+    @Test func aLaunchThatDecidedTheScreenAreaLeavesTheStoredChoice() async {
         await withDefaults { defaults in
-            TranslatedLibrariesPreference(defaults: defaults).keep(false)
+            let stored = ScreenArea.safeArea
+            ScreenAreaPreference(defaults: defaults).keep(stored)
             let model = model()
-            model.translatedLibrariesOn = true
-            model.translatedLibrariesDecidedByLaunch = true
-            #expect(model.translatedLibrariesToKeep == nil)
+            model.screenArea = ScreenAreaPreference.defaultArea
+            model.screenAreaDecidedByLaunch = true
+            #expect(model.screenAreaToKeep == nil)
             let keeper = PreferenceKeeper(model: model, defaults: defaults)
             keeper.start()
 
-            model.setTranslatedLibraries(false)
-            model.setTranslatedLibraries(true)
+            model.screenArea = stored
+            model.screenArea = ScreenAreaPreference.defaultArea
             model.session.showStats = true
             await keeper.pending?.value
             keeper.keep()
             #expect(
-                !TranslatedLibrariesPreference(defaults: defaults).isOn, "a harness launch replaced the person's choice")
+                ScreenAreaPreference(defaults: defaults).area == stored,
+                "a harness launch replaced the person's choice")
+        }
+    }
+
+    /// The opacity is written only once the person has chosen: a fresh model
+    /// writes nothing, whatever else changes, so a later change of the default
+    /// reaches whoever never chose. A choice is written clamped, and the write
+    /// re-arms the observation.
+    @Test func theSideKeysOpacityIsWrittenWhenChosenAndAFreshModelWritesNone() async throws {
+        let key = SideKeysPreference.key
+        try await withDefaults { defaults in
+            let model = model()
+            #expect(model.sideKeysIdleOpacity == SideKeysPreference.defaultIdleOpacity)
+            let keeper = PreferenceKeeper(model: model, defaults: defaults)
+            keeper.start()
+
+            keeper.keep()
+            #expect(defaults.object(forKey: key) == nil, "a fresh model wrote the opacity")
+            model.session.showStats = true
+            try await written(by: keeper)
+            #expect(StatsPreference(defaults: defaults).isOn)
+            #expect(defaults.object(forKey: key) == nil, "another setting's change wrote the opacity")
+
+            model.sideKeysIdleOpacity = 0.4
+            try await written(by: keeper)
+            #expect(SideKeysPreference(defaults: defaults).idleOpacity == 0.4)
+            // The write re-armed the observation.
+            model.sideKeysIdleOpacity = 0.3
+            try await written(by: keeper)
+            #expect(SideKeysPreference(defaults: defaults).idleOpacity == 0.3)
+            // What is written stays within what the setting allows.
+            model.sideKeysIdleOpacity = SideKeysPreference.minimumIdleOpacity - 3
+            try await written(by: keeper)
+            #expect(defaults.object(forKey: key) as? Double == SideKeysPreference.minimumIdleOpacity)
+            model.sideKeysIdleOpacity = 9
+            try await written(by: keeper)
+            #expect(defaults.object(forKey: key) as? Double == 1)
+        }
+    }
+
+    @Test func aLaunchThatDecidedTheSideKeysOpacityLeavesTheStoredChoice() async {
+        await withDefaults { defaults in
+            SideKeysPreference(defaults: defaults).keep(0.3)
+            let model = model()
+            model.sideKeysIdleOpacity = 1
+            model.sideKeysIdleOpacityDecidedByLaunch = true
+            #expect(model.sideKeysIdleOpacityToKeep == nil)
+            let keeper = PreferenceKeeper(model: model, defaults: defaults)
+            keeper.start()
+
+            model.sideKeysIdleOpacity = 0.8
+            model.session.showStats = true
+            await keeper.pending?.value
+            keeper.keep()
+            #expect(SideKeysPreference(defaults: defaults).idleOpacity == 0.3, "a harness launch replaced the person's choice")
+        }
+    }
+
+    /// The translated libraries have no choice to keep: what an earlier version
+    /// stored under its switch's key is left as it is, and nothing is written
+    /// there.
+    @Test func theKeeperLeavesWhatTheRetiredAotSwitchStoredAlone() async {
+        let key = "andarium.translatedLibraries"
+        await withDefaults { defaults in
+            defaults.set(false, forKey: key)
+            let model = model()
+            let keeper = PreferenceKeeper(model: model, defaults: defaults)
+            keeper.start()
+
+            model.session.showStats = true
+            await keeper.pending?.value
+            keeper.keep()
+            #expect(defaults.object(forKey: key) as? Bool == false)
+        }
+        await withDefaults { defaults in
+            let model = model()
+            let keeper = PreferenceKeeper(model: model, defaults: defaults)
+            keeper.start()
+
+            model.session.showStats = true
+            await keeper.pending?.value
+            keeper.keep()
+            #expect(defaults.object(forKey: key) == nil, "the keeper wrote a value for the retired switch")
         }
     }
 }

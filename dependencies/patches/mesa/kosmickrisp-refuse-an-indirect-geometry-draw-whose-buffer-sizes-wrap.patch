@@ -230,10 +230,10 @@ index 5861647d5becdba23ed75ab3d0fc6b9e5c1805ea..10fb0346325192c19629b06681ee6130
     return 0;
  }
 diff --git a/src/poly/geometry.h b/src/poly/geometry.h
-index 25160b8c0032d43f4a0c5ac4430592f4e22cb84b..2e06f6dbd3aad2b549b3a14c24cb74783b48a204 100644
+index 7af9e43226e2390c252629b7e8e64a14ac0a88ef..c89b09e008f27b7f422a87995e8221f4da03675c 100644
 --- a/src/poly/geometry.h
 +++ b/src/poly/geometry.h
-@@ -314,7 +314,7 @@ poly_index_buffer(uint64_t index_buffer, uint size_el, uint offset_el,
+@@ -347,7 +347,7 @@ poly_index_buffer(uint64_t index_buffer, uint size_el, uint offset_el,
                    uint elsize_B)
  {
     if (offset_el < size_el)
@@ -242,7 +242,7 @@ index 25160b8c0032d43f4a0c5ac4430592f4e22cb84b..2e06f6dbd3aad2b549b3a14c24cb7478
     else
        return nir_load_ro_sink_address_poly();
  }
-@@ -529,9 +529,11 @@ poly_geometry_params_set_draw(struct poly_geometry_params *p,
+@@ -562,9 +562,11 @@ poly_geometry_params_set_draw(struct poly_geometry_params *p,
                                enum poly_gs_shape shape, uint32_t max_indices,
                                uint32_t vertex_count, uint32_t instance_count)
  {
@@ -256,7 +256,7 @@ index 25160b8c0032d43f4a0c5ac4430592f4e22cb84b..2e06f6dbd3aad2b549b3a14c24cb7478
  
     /* Invoke GS as (primitives, instances) */
     p->grid[0] = prim_per_instance;
-@@ -808,8 +810,69 @@ poly_increment_ia(global uint32_t *ia_vertices, global uint32_t *ia_primitives,
+@@ -841,8 +843,69 @@ poly_increment_ia(global uint32_t *ia_vertices, global uint32_t *ia_primitives,
     poly_increment_counters(ia_primitives, c_prims, c_invs, prims);
  }
  
@@ -328,7 +328,7 @@ index 25160b8c0032d43f4a0c5ac4430592f4e22cb84b..2e06f6dbd3aad2b549b3a14c24cb7478
  static inline bool
  poly_gs_setup_indirect(uint64_t index_buffer, constant uint *draw,
                         global struct poly_vertex_params *vp /* output */,
-@@ -830,6 +893,17 @@ poly_gs_setup_indirect(uint64_t index_buffer, constant uint *draw,
+@@ -863,6 +926,17 @@ poly_gs_setup_indirect(uint64_t index_buffer, constant uint *draw,
     poly_geometry_params_set_draw(p, prim, shape, max_indices,
                                   vertex_count, instance_count);
  
@@ -346,7 +346,7 @@ index 25160b8c0032d43f4a0c5ac4430592f4e22cb84b..2e06f6dbd3aad2b549b3a14c24cb7478
     /* If indexing is enabled, the third word is the offset into the index buffer
      * in elements. Apply that offset now that we have it. For a hardware
      * indirect draw, the hardware would do this for us, but for software input
-@@ -844,13 +918,9 @@ poly_gs_setup_indirect(uint64_t index_buffer, constant uint *draw,
+@@ -877,13 +951,9 @@ poly_gs_setup_indirect(uint64_t index_buffer, constant uint *draw,
     }
  
     /* We need to allocate VS and GS count buffers, do so now */
@@ -361,7 +361,7 @@ index 25160b8c0032d43f4a0c5ac4430592f4e22cb84b..2e06f6dbd3aad2b549b3a14c24cb7478
           return false;
        p->count_buffer = (global uint *)(heap->base + offs);
     }
-@@ -862,7 +932,7 @@ poly_gs_setup_indirect(uint64_t index_buffer, constant uint *draw,
+@@ -895,7 +965,7 @@ poly_gs_setup_indirect(uint64_t index_buffer, constant uint *draw,
     vp->outputs = vs_outputs;
  
     if (shape == POLY_GS_SHAPE_DYNAMIC_INDEXED) {

@@ -52,9 +52,7 @@ struct GuestRunEndTests {
         #expect(refused.message.contains("memory"))
         #expect(refused.message.contains("smaller size"))
         #expect(!refused.message.contains("returned"))
-        #expect(
-            refused.message.hasSuffix("Relaunch Kernarium to start it again.")
-        )
+        #expect(refused.message.hasSuffix("then relaunch Kernarium."))
         #expect(refused.systemName == "memorychip")
         // The advice to choose a smaller size is given only where the
         // settings offer one: a run at the least size keeps its title and the
@@ -95,10 +93,10 @@ struct GuestRunEndTests {
         )
         #expect(looping.restartedInALoop)
         #expect(looping.title == "Guest kept restarting")
-        #expect(looping.message.contains("restarted itself"))
+        #expect(looping.message.contains("stopped booting"))
         #expect(!looping.message.contains("returned"))
         #expect(
-            looping.message.hasSuffix("Relaunch Kernarium to start it again.")
+            looping.message.hasSuffix("Relaunch Kernarium to try again.")
         )
         let failed = GuestRunEnd(result: -5)
         #expect(!failed.restartedInALoop)

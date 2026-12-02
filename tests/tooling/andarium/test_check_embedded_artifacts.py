@@ -18,6 +18,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import gzip
+import hashlib
 import importlib.util
 import json
 import os
@@ -39,6 +40,11 @@ import release_inputs  # noqa: E402
 
 sys.path.insert(0, str(REPOSITORY / "tools/aot"))
 import release_artifact  # noqa: E402
+sys.path.insert(0, str(REPOSITORY / "tests/tooling/support"))
+from aot_blob import layout_blob  # noqa: E402
+import application_executable  # noqa: E402
+sys.path.insert(0, str(REPOSITORY / "Andarium/scripts"))
+import acknowledgements as generator  # noqa: E402
 
 
 RELEASE_ID = "20261201-los24-r99"
@@ -224,11 +230,35 @@ class Fixture:
     def layout(disk: bytes) -> dict:
         import hashlib
 
+        # A whole layout of the smallest geometry the launcher's reader takes: the packaged
+        # system's identity is read through it, with every refusal it has. Only the disk's digest
+        # and the system partition's matter to these tests; the size is the layout's own.
+        file_type = "0fc63daf-8483-4772-8e79-3d69d8477de4"
+        partitions = [
+            {"name": name, "start_bytes": 20480 + 4096 * index, "size_bytes": 4096, "image_bytes": 4096,
+             "sha256": digest, "type_guid": file_type, "unique_guid": f"00000000-0000-4000-8000-00000000000{index}"}
+            for index, (name, digest) in enumerate(
+                (("init_boot", "11" * 32), ("recovery", "22" * 32), ("system", AOT_SYSTEM_SHA256)))
+        ]
         return {
-            "schema_version": 2,
+            "schema_version": 2, "sector_size": 512,
             "system_disk": {
-                "size_bytes": len(disk), "sha256": hashlib.sha256(disk).hexdigest(),
-                "partitions": [{"name": "system", "sha256": AOT_SYSTEM_SHA256}],
+                "size_bytes": 53248, "sha256": hashlib.sha256(disk).hexdigest(), "alignment_bytes": 4096,
+                "partition_entry_count": 128, "disk_guid": "00000000-0000-4000-8000-0000000000ff",
+                "partitions": partitions,
+            },
+            "data_disk": {
+                "layout_version": 1, "alignment_bytes": 1048576, "partition_entry_count": 128,
+                "disk_guid": "00000000-0000-4000-8000-0000000000fe", "trailing_free_bytes": 1048576,
+                "capacity_gib": {"minimum": 4, "default": 8, "maximum": 128},
+                "partitions": [
+                    {"name": "misc", "start_bytes": 1048576, "size_bytes": 1048576, "type_guid": file_type,
+                     "unique_guid": "00000000-0000-4000-8000-0000000000a0"},
+                    {"name": "metadata", "start_bytes": 2097152, "size_bytes": 16777216, "type_guid": file_type,
+                     "unique_guid": "00000000-0000-4000-8000-0000000000a1"},
+                    {"name": "userdata", "start_bytes": 67108864, "size_bytes": None, "type_guid": file_type,
+                     "unique_guid": "00000000-0000-4000-8000-0000000000a2"},
+                ],
             },
         }
 
@@ -285,9 +315,16 @@ class Fixture:
 
     @staticmethod
     def write_info(app: Path, **info: object) -> None:
-        """The application's Info.plist, as the build writes it: no profile link."""
+        """The application's Info.plist, as the build writes it: no profile link, the usage text of Bluetooth LE
+        and an executable that loads CoreBluetooth, which every archive carries. A test that names its own
+        executable writes it, and the Info.plist then names it."""
         with (app / "Info.plist").open("wb") as handle:
-            plistlib.dump({"CFBundleName": "Andarium", **info}, handle)
+            plistlib.dump(
+                {"CFBundleName": "Andarium", "CFBundleExecutable": "Andarium",
+                 "NSBluetoothAlwaysUsageDescription": "Fixture text.", **info}, handle)
+        executable = app / "Andarium"
+        if not executable.exists():
+            executable.write_bytes(application_executable.executable())
 
     def run(self, *arguments: str, decision: str | None = None, app: bool = True, python: str = sys.executable):
         environment = {key: value for key, value in os.environ.items() if key != "PENDING_INPUTS_DECISION"}
@@ -887,22 +924,30 @@ class CheckTests(unittest.TestCase):
 AOT_DESCRIPTOR = release_artifact.ACCEPTED_DESCRIPTOR
 AOT_DIRECTORY = f"lineage24-mainline6.18-4k-{RELEASE_ID}"
 AOT_FRAMEWORK = "UmlArm64Aot"
+ACKNOWLEDGEMENTS = "Andarium/Andarium/Shared/Acknowledgements.json"
+GENERATOR = "Andarium/scripts/acknowledgements.py"
+NOTICE = "Copyright (c) 2020 The Authors\n\nPermission is granted to anyone to use this library.\n"
+
+
+def licences_of(notice: str) -> dict:
+    """The licences.json of an artifact whose one library states `notice`."""
+    return {"release_id": RELEASE_ID, "libraries": [
+        {"path": "/system/lib64/libz.so", "labels": [], "notices": [{"id": "n1", "text": notice}]}]}
 
 
 def aot_blob(
     manifest_sha256: str, release_id: str = RELEASE_ID, filler: int = 1,
     system_sha256: str = AOT_SYSTEM_SHA256,
 ) -> bytes:
-    """A blob with the header rewrite.py gives one, and bytes after it."""
-    blob = bytearray(16384)
-    struct.pack_into("<8sI", blob, 0, release_artifact.BLOB_MAGIC, 3)
+    """A blob of the layout rewrite.py gives one (verify reads its libraries
+    and tables), with the release it names; `filler` makes two differ."""
+    blob = layout_blob(filler)
     blob[release_artifact.BLOB_RELEASE_ID_OFFSET:
          release_artifact.BLOB_RELEASE_ID_OFFSET + len(release_id)] = release_id.encode()
     blob[release_artifact.BLOB_MANIFEST_SHA256_OFFSET:
          release_artifact.BLOB_MANIFEST_SHA256_OFFSET + 32] = bytes.fromhex(manifest_sha256)
     blob[release_artifact.BLOB_SYSTEM_SHA256_OFFSET:
          release_artifact.BLOB_SYSTEM_SHA256_OFFSET + 32] = bytes.fromhex(system_sha256)
-    blob[8192:] = bytes([filler]) * (len(blob) - 8192)
     return bytes(blob)
 
 
@@ -931,7 +976,7 @@ class AotTests(unittest.TestCase):
         directory.mkdir(parents=True)
         (directory / "blob.bin").write_bytes(self.blob)
         write(directory, "manifest.json", json.dumps({"release_id": RELEASE_ID, "blob_bytes": len(self.blob)}))
-        write(directory, "licences.json", json.dumps({"release_id": RELEASE_ID, "libraries": {}}))
+        write(directory, "licences.json", json.dumps(licences_of(NOTICE)))
         libraries, boot = release_artifact.library_list(self.repo)
         description = release_artifact.write_description(directory, self.bound, libraries, boot, self.repo)
         text = release_artifact.render_accepted(
@@ -1079,6 +1124,62 @@ class AotTests(unittest.TestCase):
         self.passes(result)
         self.assertIn("the packaged AOT blob is made from the packaged system", result.stdout)
 
+    def test_a_staged_proof_is_compared_by_both_manifests_it_is_named_by(self) -> None:
+        # A proof is refused in an archive in any case; the blob comparison is the
+        # launcher's, so a proof is named as the launcher names it: by the manifest
+        # staging completed and by the one it was staged from, whose digest the staged
+        # manifest records under staging's rule (the disk it verified is the producer's
+        # and the layout's). Here only the ID differs from the blob (the proof has its
+        # own), so a blob that names either digest has only the ID named; a third does
+        # not match, and neither does the as-built digest of a manifest staged without
+        # that rule (the earlier stager recorded it with no check of the staged disk).
+        disk = hashlib.sha256(DISK).hexdigest()
+        manifest = self.fixture.proof_manifest()
+        manifest["producer"] = {"system_disk_sha256": disk}
+        manifest["proof_staging"] = {"derived": [], "from": [], "staged_disk_sha256": disk,
+                                     "original_manifest_sha256": "ab" * 32}
+        text = json.dumps(manifest)
+        own = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        legacy = json.loads(text)
+        del legacy["proof_staging"]["staged_disk_sha256"]
+        broken = json.loads(text)
+        broken["proof_staging"]["staged_disk_sha256"] = "dd" * 32
+        broken["producer"]["system_disk_sha256"] = "dd" * 32
+        for index, (label, digest, named, content) in enumerate((
+                ("as built", "ab" * 32, ["release_id"], text),
+                ("staged file", own, ["release_id"], text),
+                ("another manifest", "cc" * 32, ["release_id", "release_manifest_sha256"], text),
+                ("as built by the earlier stager", "ab" * 32, ["release_id", "release_manifest_sha256"],
+                 json.dumps(legacy)))):
+            with self.subTest(label):
+                self.blob = aot_blob(digest, filler=index + 1)
+                self.bound = {"release_id": RELEASE_ID, "release_manifest_sha256": digest,
+                              "system_partition_sha256": AOT_SYSTEM_SHA256}
+                self.accept("yes")
+                self.package_aot()
+                write(self.fixture.app / "andarium-system", "release-manifest.json", content)
+                result = self.run_check()
+                self.fails(result, "was not made from the packaged system",
+                           f"{', '.join(named)} differ", "an unsigned proof image")
+        # A staged disk that is not the layout's contradicts it: the proof has no identity at all
+        # (neither digest names it), so the packaged blob cannot be compared with it.
+        self.blob = aot_blob("ab" * 32, filler=9)
+        self.bound = {"release_id": RELEASE_ID, "release_manifest_sha256": "ab" * 32,
+                      "system_partition_sha256": AOT_SYSTEM_SHA256}
+        self.accept("yes")
+        self.package_aot()
+        write(self.fixture.app / "andarium-system", "release-manifest.json", json.dumps(broken))
+        self.fails(self.run_check(), "cannot be compared with the packaged system", "contradicts")
+        # The same manifest that does not state it is named by its own bytes alone.
+        del manifest["proof_staging"]
+        self.blob = aot_blob("ab" * 32)
+        self.bound = {"release_id": RELEASE_ID, "release_manifest_sha256": "ab" * 32,
+                      "system_partition_sha256": AOT_SYSTEM_SHA256}
+        self.accept("yes")
+        self.package_aot()
+        write(self.fixture.app / "andarium-system", "release-manifest.json", json.dumps(manifest))
+        self.fails(self.run_check(), "release_id, release_manifest_sha256 differ")
+
     def test_a_packaged_system_that_is_a_link_is_not_read_for_the_blob(self) -> None:
         # The Android check reports the link, and the blob's release is not then read
         # through it: the packaged system is what the blob would be compared with.
@@ -1151,6 +1252,232 @@ class AotTests(unittest.TestCase):
             [sys.executable, "-B", str(SCRIPT), "--repository", str(self.repo), "--aot"],
             check=False, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
         self.passes(result)
+
+
+    # --acknowledgements: the list the application shows was generated from
+    # the notices of the accepted AOT artifact.
+
+    def run_acknowledgements(self, *arguments: str, decision: str | None = None, app: bool = True):
+        return self.fixture.run("--aot", "--acknowledgements", *arguments, decision=decision, app=app)
+
+    def installed_digest(self) -> str:
+        return release_artifact.sha256_file(self.repo / ".build/android/aot" / AOT_DIRECTORY / "licences.json")
+
+    def listing(self, digest: str | None = None) -> dict:
+        """The list the generator writes for the installed artifact (its
+        digest replaced by `digest`): the translated libraries' entry among
+        the other projects, which this fixture leaves out."""
+        directory = self.repo / ".build/android/aot" / AOT_DIRECTORY
+        licences = json.loads((directory / "licences.json").read_text(encoding="utf-8"))
+        return {
+            "schema": 1, "generated_from": {"aot_licences_sha256": digest or self.installed_digest()},
+            "groups": [], "licenses": {},
+            "projects": [generator.translated_project(generator.notices_of(licences))]}
+
+    def acknowledge(self, digest: str | None = None, *, tree: bool = True, bundle: bool = True,
+                    document: dict | None = None) -> str:
+        """The list generated from the notices of the installed artifact, or of
+        one whose licences.json has `digest`, in the work tree (committed) and
+        in the application."""
+        digest = digest or self.installed_digest()
+        text = json.dumps(document if document is not None else self.listing(digest))
+        if tree:
+            write(self.repo, ACKNOWLEDGEMENTS, text)
+            commit(self.repo, "regenerate the acknowledgements")
+        if bundle:
+            (self.fixture.app / "Acknowledgements.json").write_text(text, encoding="utf-8")
+        return digest
+
+    def test_a_list_generated_from_the_accepted_notices_passes(self) -> None:
+        self.accept("yes")
+        self.package_aot()
+        self.assertTrue(self.listing()["projects"][0]["texts"])
+        self.acknowledge()
+        result = self.run_acknowledgements()
+        self.passes(result)
+        self.assertIn("the Acknowledgements list the notices of the AOT artifact of", result.stdout)
+
+    def test_a_list_generated_from_other_notices_fails_naming_the_generator_and_no_decision_covers_it(self) -> None:
+        self.accept("yes")
+        self.package_aot()
+        stale = self.acknowledge("ab" * 32)
+        for decision in (None, f"aot-{RELEASE_ID}", RELEASE_ID):
+            with self.subTest(decision=decision):
+                result = self.run_acknowledgements(decision=decision)
+                self.fails(
+                    result, "the Acknowledgements list the notices of another AOT artifact",
+                    f"generated from licences.json {stale[:10]}", f"the accepted artifact's is {self.installed_digest()[:10]}",
+                    f"regenerate the list with {GENERATOR}", "then commit it")
+
+    def test_a_new_accepted_artifact_with_other_notices_makes_the_list_stale(self) -> None:
+        self.accept("yes")
+        self.package_aot()
+        self.acknowledge()
+        self.passes(self.run_acknowledgements())
+        # The next release's artifact states another notice; the list of the last one does not.
+        directory = self.repo / ".build/android/aot" / AOT_DIRECTORY
+        write(directory, "licences.json", json.dumps(licences_of("a notice that was not there\n")))
+        libraries, boot = release_artifact.library_list(self.repo)
+        description = release_artifact.write_description(directory, self.bound, libraries, boot, self.repo)
+        write(self.repo, AOT_DESCRIPTOR, release_artifact.render_accepted(
+            description, release_artifact.sha256_file(directory / "artifact.json"), "yes"))
+        commit(self.repo, "accept the next AOT artifact")
+        self.fails(self.run_acknowledgements(), "the Acknowledgements list the notices of another AOT artifact")
+        self.acknowledge()
+        self.passes(self.run_acknowledgements())
+
+    def test_the_applications_own_copy_is_the_one_compared(self) -> None:
+        self.accept("yes")
+        self.package_aot()
+        self.acknowledge(tree=True, bundle=False)
+        self.acknowledge("ab" * 32, tree=False)
+        self.fails(self.run_acknowledgements(), "another AOT artifact")
+        # With no application, the work tree's copy is read.
+        self.passes(self.run_acknowledgements(app=False))
+        self.acknowledge("cd" * 32, tree=True, bundle=False)
+        self.fails(self.run_acknowledgements(app=False), "another AOT artifact")
+
+    def test_a_list_that_records_no_digest_fails(self) -> None:
+        self.accept("yes")
+        self.package_aot()
+        for document in ({"schema": 1}, {"schema": 1, "generated_from": []},
+                         {"schema": 1, "generated_from": {"aot_licences_sha256": 7}}):
+            with self.subTest(document=document):
+                self.acknowledge(document=document)
+                self.fails(self.run_acknowledgements(), "record no digest of the AOT notices",
+                           "generated_from.aot_licences_sha256", f"regenerate the list with {GENERATOR}")
+
+    def test_an_application_without_a_list_fails(self) -> None:
+        self.accept("yes")
+        self.package_aot()
+        self.acknowledge(bundle=False)
+        self.fails(self.run_acknowledgements(), "cannot be compared", "Acknowledgements.json is unreadable")
+
+    def test_without_the_option_the_list_is_not_read(self) -> None:
+        self.accept("yes")
+        self.package_aot()
+        self.passes(self.run_check())
+
+    def test_the_option_needs_the_aot_artifact_named(self) -> None:
+        result = self.fixture.run("--acknowledgements")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("name --aot too", result.stderr)
+
+    def test_an_application_that_may_not_carry_the_component_is_not_compared(self) -> None:
+        # The notices page is shown only where the framework is: with the
+        # switch at no and no framework, a list of other notices is no fault.
+        self.accept("no")
+        self.acknowledge("ab" * 32)
+        self.passes(self.run_acknowledgements())
+
+    def test_a_list_with_the_digest_kept_and_the_text_changed_fails(self) -> None:
+        # The digest says which artifact the list came from; the entry the
+        # application shows is compared with what the generator renders.
+        self.accept("yes")
+        self.package_aot()
+
+        def edited(change) -> dict:
+            document = self.listing()
+            change(document["projects"][0], document)
+            return document
+
+        cases = {
+            "a notice text": (lambda project, _: project["texts"][0].update(
+                text=project["texts"][0]["text"] + "\nAn added condition.\n"), "texts"),
+            "a notice title": (lambda project, _: project["texts"][0].update(title="Another"), "texts"),
+            "a notice dropped": (lambda project, _: project.update(texts=[]), "texts"),
+            "the framework it needs": (lambda project, _: project.update(requires_framework="Other"),
+                                       "requires_framework"),
+            "the framework it needs removed": (lambda project, _: project.pop("requires_framework"),
+                                               "requires_framework"),
+            "its parent": (lambda project, _: project.update(parent="linux"), "parent"),
+            "its group": (lambda project, _: project.update(group="libraries"), "group"),
+        }
+        for name, (change, field) in cases.items():
+            with self.subTest(change=name):
+                self.acknowledge(document=edited(change))
+                self.fails(
+                    self.run_acknowledgements(),
+                    "entry is not the one the notices of the AOT artifact of", f"in: {field}",
+                    f"regenerate the list with {GENERATOR}")
+        # No decision covers it.
+        self.acknowledge(document=edited(cases["a notice text"][0]))
+        self.fails(self.run_acknowledgements(decision=f"aot-{RELEASE_ID}"),
+                   "entry is not the one the notices of the AOT artifact of")
+        # The list as generated passes again.
+        self.acknowledge()
+        self.passes(self.run_acknowledgements())
+
+    def test_a_list_without_or_with_two_translated_entries_fails(self) -> None:
+        self.accept("yes")
+        self.package_aot()
+        entry = self.listing()["projects"][0]
+        cases = {
+            "no": ([], "have no aot-libraries entry"),
+            "two": ([entry, dict(entry)], "have more than one aot-libraries entry"),
+            "projects that is no list": ("aot-libraries", "have no aot-libraries entry"),
+        }
+        for name, (projects, title) in cases.items():
+            with self.subTest(projects=name):
+                document = self.listing()
+                document["projects"] = projects
+                self.acknowledge(document=document)
+                self.fails(self.run_acknowledgements(), title)
+
+    def test_notices_that_cannot_be_listed_fail(self) -> None:
+        self.accept("yes")
+        directory = self.repo / ".build/android/aot" / AOT_DIRECTORY
+        for licences in ({"release_id": RELEASE_ID, "libraries": []},
+                         {"release_id": RELEASE_ID, "libraries": [{"path": "/p"}]}):
+            with self.subTest(licences=licences):
+                write(directory, "licences.json", json.dumps(licences))
+                libraries, boot = release_artifact.library_list(self.repo)
+                description = release_artifact.write_description(directory, self.bound, libraries, boot, self.repo)
+                write(self.repo, AOT_DESCRIPTOR, release_artifact.render_accepted(
+                    description, release_artifact.sha256_file(directory / "artifact.json"), "yes"))
+                commit(self.repo, "accept an artifact without notices")
+                self.package_aot()
+                self.acknowledge(self.installed_digest(), document={
+                    "schema": 1, "generated_from": {"aot_licences_sha256": self.installed_digest()},
+                    "projects": []})
+                self.fails(self.run_acknowledgements(), "cannot be listed in the Acknowledgements")
+
+    def test_an_artifact_that_is_not_installed_cannot_be_compared_and_fails_whatever_is_decided(self) -> None:
+        self.accept("yes", install=False)
+        self.package_aot()
+        self.acknowledge("ab" * 32, document={
+            "schema": 1, "generated_from": {"aot_licences_sha256": "ab" * 32}, "projects": []})
+        for decision in (None, f"aot-{RELEASE_ID}"):
+            with self.subTest(decision=decision):
+                result = self.run_acknowledgements(decision=decision)
+                self.fails(
+                    result, "the Acknowledgements cannot be compared with the notices of the AOT artifact of",
+                    "is not installed", "install-release.py --aot-artifact")
+                if decision is not None:
+                    # The decision covers the tools that cannot be compared, not the list.
+                    self.assertIn("the archive will not carry it", result.stderr)
+
+    def test_an_artifact_that_is_not_installed_fails_with_the_list_missing_too(self) -> None:
+        self.accept("yes", install=False)
+        self.package_aot()
+        self.fails(
+            self.run_acknowledgements(decision=f"aot-{RELEASE_ID}"),
+            "the Acknowledgements cannot be compared with the notices of the AOT artifact of")
+
+    def test_an_artifact_that_is_not_installed_is_only_pending_without_the_list_check(self) -> None:
+        # The option asks for the list; without it the tools finding alone stays
+        # one a decision covers, as before.
+        self.accept("yes", install=False)
+        self.package_aot()
+        self.fails(self.run_check(), "is not installed")
+        self.passes(self.run_check(decision=f"aot-{RELEASE_ID}"))
+
+    def test_an_uncommitted_list_fails(self) -> None:
+        self.accept("yes")
+        self.package_aot()
+        self.acknowledge()
+        write(self.repo, ACKNOWLEDGEMENTS, "{}\n")
+        self.fails(self.run_acknowledgements(), "uncommitted changes", ACKNOWLEDGEMENTS)
 
 
 class ConfigParityTests(unittest.TestCase):
@@ -1247,6 +1574,8 @@ class BuildPhaseTests(unittest.TestCase):
         self.assertIn("--android-release", self.script)
         self.assertIn("--kernel android", self.script)
         self.assertIn("--aot", self.script)
+        # And that its Acknowledgements are those of the accepted AOT artifact.
+        self.assertIn("--aot --acknowledgements", self.script)
         # And that the application carries no AOT diagnostics build.
         self.assertIn("check-no-aot-diagnostics.py", self.script)
 

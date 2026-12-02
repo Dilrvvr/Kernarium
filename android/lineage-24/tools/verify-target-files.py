@@ -6,6 +6,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import collections
 import functools
 import hashlib
 import io
@@ -208,6 +209,21 @@ VENDOR_MULTILIB_PROPERTIES = {
 }
 
 
+# "Start in safe mode": the host passes androidboot.kernarium.safe_mode=1 on the first boot of a run
+# (ro.boot.kernarium.safe_mode in the guest), and one platform init file turns it into ro.sys.safemode, which
+# is Android's own safe-mode switch and the property Magisk reads to turn its modules and Zygisk off. It is a
+# system_ext file because ro.sys.safemode is a system-internal property that vendor_init may not set. The file
+# is exactly one action, and nothing else sets the property: an image that set it always would be in safe
+# mode at every boot.
+SAFE_MODE_RC = "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc"
+SAFE_MODE_PROPERTY = "ro.sys.safemode"
+SAFE_MODE_ARGUMENT_PROPERTY = "ro.boot.kernarium.safe_mode"
+SAFE_MODE_LINES = [
+    f"on early-init && property:{SAFE_MODE_ARGUMENT_PROPERTY}=1",
+    f"setprop {SAFE_MODE_PROPERTY} 1",
+]
+
+
 REQUIRED_ENTRIES = {
     "VENDOR/bin/hw/android.hardware.sensors-service.multihal",
     "VENDOR/etc/sensors/hals.conf",
@@ -223,6 +239,13 @@ REQUIRED_ENTRIES = {
     "VENDOR/bin/hw/android.hardware.thermal-service.andarium",
     "VENDOR/etc/init/android.hardware.thermal-service.andarium.rc",
     "VENDOR/etc/vintf/manifest/android.hardware.thermal-service.andarium.xml",
+    "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium",
+    "VENDOR/etc/init/android.hardware.bluetooth-service.andarium.rc",
+    "VENDOR/etc/vintf/manifest/android.hardware.bluetooth-service.andarium.xml",
+    "VENDOR/etc/permissions/kernarium_bluetooth/android.hardware.bluetooth.xml",
+    "VENDOR/etc/permissions/kernarium_bluetooth/android.hardware.bluetooth_le.xml",
+    "VENDOR/etc/permissions/kernarium_bluetooth/kernarium_bluetooth_settings.xml",
+    "SYSTEM_EXT/etc/init/kernarium_bluetooth.rc",
     "VENDOR/etc/displayconfig/default.xml",
     "VENDOR/bin/kernarium_gamepad",
     "VENDOR/etc/init/kernarium_gamepad.rc",
@@ -243,6 +266,7 @@ REQUIRED_ENTRIES = {
     "IMAGES/userdata.img",
     "IMAGES/vendor.img",
     "META/init_boot_filesystem_config.txt",
+    "META/system_ext_filesystem_config.txt",
     "META/kernel_configs.txt",
     "META/kernel_version.txt",
     "META/misc_info.txt",
@@ -273,10 +297,13 @@ REQUIRED_ENTRIES = {
     "SYSTEM_EXT/etc/init/kernarium_time_zone.rc",
     "SYSTEM_EXT/bin/kernarium_keyboard_default.sh",
     "SYSTEM_EXT/etc/init/kernarium_keyboard_default.rc",
+    SAFE_MODE_RC,
     "SYSTEM_EXT/bin/kernarium_oldapp",
     "SYSTEM_EXT/framework/kernarium_oldapp.jar",
     "SYSTEM_EXT/bin/kernarium_apps",
     "SYSTEM_EXT/framework/kernarium_apps.jar",
+    "SYSTEM_EXT/bin/kernarium_media",
+    "SYSTEM_EXT/framework/kernarium_media.jar",
     "VENDOR/usr/keylayout/Vendor_1af4_Product_0002.kl",
     "VENDOR/usr/idc/Vendor_1af4_Product_0003.idc",
     "VENDOR/usr/idc/Vendor_1af4_Product_0004.idc",
@@ -303,7 +330,6 @@ REQUIRED_ENTRIES = {
     f"VENDOR/etc/seccomp_policy/{VIDEO_ENCODER_SECCOMP_EXTENDED}",
     f"VENDOR/etc/vintf/manifest/{VIDEO_ENCODER_SERVICE}.xml",
     "VENDOR/lib64/libc2plugin_store.so",
-    "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml",
     "VENDOR/etc/permissions/handheld_core_hardware.xml",
     "VENDOR/etc/primary_audio_policy_configuration.xml",
     "VENDOR/etc/r_submix_audio_policy_configuration.xml",
@@ -329,6 +355,11 @@ REQUIRED_ENTRIES = {
     "SYSTEM_EXT/etc/init/kernarium_sms_listener.rc",
     # The application that draws the launcher applications' icons for kernarium_apps (overlay/app_icons).
     "SYSTEM_EXT/app/KernariumIcons/KernariumIcons.apk",
+    # The display edges helper (overlay/edges) and the allowlist that grants it its one privileged permission.
+    "SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk",
+    "SYSTEM_EXT/etc/permissions/privapp-permissions-android.kernarium.edges.xml",
+    # The helper's exemption from battery saver, which defers the job that takes a request.
+    "SYSTEM_EXT/etc/sysconfig/power-save-android.kernarium.edges.xml",
     *ABI_LIST_PROPERTY_FILES,
     *MESA_ELF_ENTRIES,
     *MESA_HAL_ENTRIES,
@@ -414,6 +445,9 @@ TARGET_PARTITIONS = {"SYSTEM", "SYSTEM_EXT", "PRODUCT", "VENDOR", "ODM"}
 # built for both ABIs: the bootstrap linker that starts the first processes.
 ELF32_BIN_EXCEPTIONS = {"SYSTEM/bin/bootstrap/linker"}
 FORBIDDEN_STATIC_ENTRIES = {
+    # The inherited product's unavailable-feature file for Bluetooth would take the
+    # features back that the kernarium_bluetooth directory declares for a host that offers it.
+    "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml",
     "IMAGES/super.img",
     "IMAGES/super_empty.img",
     "IMAGES/system_other.img",
@@ -599,9 +633,9 @@ def camera_layout_files() -> frozenset[str]:
     """The files of the camera layouts, by their path in the target-files archive."""
     return frozenset(camera_layouts.installed())
 
+# The Bluetooth features are not in this set: they are declared in one directory of their own
+# and nowhere else (BLUETOOTH_FEATURES).
 FORBIDDEN_FEATURE_NAMES = {
-    "android.hardware.bluetooth",
-    "android.hardware.bluetooth_le",
     "android.hardware.context_hub",
     "android.hardware.ethernet",
     "android.hardware.fingerprint",
@@ -986,6 +1020,23 @@ APPS_WRAPPER_REQUIRED = (
     "base=/system_ext",
     f"exec app_process $base/bin {APPS_CLASS}",
 )
+# The media reader of the Lock Screen's Now Playing (overlay/media_bridge) is the same kind of shell tool. It keeps no
+# property and no file and the shell domain reaches the media session service as it is, so it has no policy of its own
+# for the verifier to check; the property that names its protocol version is the publisher's to read.
+MEDIA_COMMAND = "kernarium_media"
+MEDIA_WRAPPER = "SYSTEM_EXT/bin/kernarium_media"
+# The mode of an installed file is the one that the partition's filesystem config gives it, not the one of the file
+# in the target-files tree (the build stages a command as 644 and installs it as 755).
+SYSTEM_EXT_FILESYSTEM_CONFIG = "META/system_ext_filesystem_config.txt"
+MEDIA_FILESYSTEM_PATH = "system_ext/bin/kernarium_media"
+MEDIA_JAR = "SYSTEM_EXT/framework/kernarium_media.jar"
+MEDIA_CLASS = "com.kernarium.media.Main"
+MEDIA_WRAPPER_REQUIRED = (
+    "#!/system/bin/sh",
+    "CLASSPATH=$base/framework/kernarium_media.jar",
+    "base=/system_ext",
+    f"exec app_process $base/bin {MEDIA_CLASS}",
+)
 OLDAPP_PROPERTY_PREFIX = "persist.sys.kernarium.oldapp."
 OLDAPP_PROPERTY_TYPE = "kernarium_oldapp_prop"
 OLDAPP_SETTER = "shell"
@@ -1124,7 +1175,11 @@ def reject_nonstatic_payload(path: PurePosixPath) -> None:
         fail(f"Cuttlefish fstab is forbidden: {path}")
     if any(part in FORBIDDEN_APP_DIRECTORIES for part in path.parts):
         fail(f"unneeded built-in application payload is forbidden: {path}")
-    if path.name in FORBIDDEN_FEATURE_DECLARATIONS and "permissions" in path.parts:
+    if (
+        path.name in FORBIDDEN_FEATURE_DECLARATIONS
+        and "permissions" in path.parts
+        and canonical not in BLUETOOTH_FEATURE_FILES
+    ):
         fail(f"absent hardware feature declaration is forbidden: {path}")
 
 
@@ -1154,6 +1209,24 @@ def check_apex_payload_filesystem(
             payload = apex.getinfo("apex_payload.img")
             with apex.open(payload) as source:
                 prefix = source.read(APEX_PAYLOAD_MAGIC_SIZE)
+                # SystemConfig reads the permission files of every APEX with the flags that allow features:
+                # the .xml files of a payload stay readable in its bytes (the compress hints), and a declaration
+                # of either Bluetooth feature there would give a host that offers none an adapter.
+                chunk, carry = prefix, b""
+                while chunk:
+                    window = carry + chunk
+                    if BLUETOOTH_FEATURE_DECLARATION.search(window):
+                        fail(f"APEX {info.filename} declares a Bluetooth feature: only {BLUETOOTH_PERMISSION_DIRECTORY} does")
+                    # A window of raw bytes cannot tell a comment from an element (a comment may open in an earlier
+                    # window, or in another file of the payload), so a match inside a comment is refused too: the
+                    # safe side. A file that parses is read by its elements (overrides_bluetooth_settings).
+                    if BLUETOOTH_COMPONENT_OVERRIDE.search(window):
+                        fail(
+                            f"APEX {info.filename} overrides a Settings page that needs Bluetooth: only "
+                            f"{BLUETOOTH_SETTINGS_FILE} does"
+                        )
+                    carry = window[-512:]
+                    chunk = source.read(1 << 20)
     except (KeyError, OSError, zipfile.BadZipFile) as error:
         fail(f"cannot inspect APEX payload {info.filename}: {error}")
     if prefix[EXT4_MAGIC_OFFSET : EXT4_MAGIC_OFFSET + len(EXT4_MAGIC)] == EXT4_MAGIC:
@@ -1617,6 +1690,7 @@ def check_boot_policy(
         ),
         read_small(archive, infos["SYSTEM_EXT/bin/kernarium_keyboard_default.sh"]),
     )
+    check_safe_mode(archive, infos)
     check_oldapp_switch(
         read_small(archive, infos[OLDAPP_WRAPPER]),
         read_small(archive, infos[OLDAPP_JAR]),
@@ -1626,6 +1700,12 @@ def check_boot_policy(
         read_small(archive, infos[APPS_WRAPPER]),
         read_small(archive, infos[APPS_JAR]),
         set(infos),
+    )
+    check_media_command(
+        read_small(archive, infos[MEDIA_WRAPPER]),
+        read_small(archive, infos[MEDIA_JAR]),
+        set(infos),
+        read_small(archive, infos[SYSTEM_EXT_FILESYSTEM_CONFIG], PLATFORM_POLICY_LIMIT).decode("utf-8", errors="strict"),
     )
     check_icons_app(
         archive,
@@ -2864,6 +2944,11 @@ SERVICES_JAR_MARKERS = (
     ),
     (b"kernarium_compass", "the directory that SystemConfig topic reads"),
     (
+        b"ro.boot.kernarium.bluetooth",
+        "the SystemConfig topic that reads the Bluetooth features for a host that offers Bluetooth",
+    ),
+    (b"kernarium_bluetooth", "the directory that SystemConfig topic reads"),
+    (
         b"kernarium: no reminder for a camera that the hardware toggle blocks",
         "the SensorPrivacyService topic that withholds the reminder of a camera under the hardware toggle",
     ),
@@ -3326,6 +3411,31 @@ def init_commands(text: str) -> list[list[str]]:
     return commands
 
 
+def check_safe_mode(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+    """The one init file that sets ro.sys.safemode does so once, for the host's argument, and no other init
+    file sets it (build.prop is checked with every property file)."""
+    payload = read_small(archive, infos[SAFE_MODE_RC]).decode("utf-8", errors="strict")
+    lines = [
+        " ".join(line.split())
+        for line in payload.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    if lines != SAFE_MODE_LINES:
+        fail(
+            f"{SAFE_MODE_RC} is not the one action {SAFE_MODE_LINES[0]!r} with the one command "
+            f"{SAFE_MODE_LINES[1]!r}: {lines}"
+        )
+    for name in sorted(infos):
+        if name == SAFE_MODE_RC or infos[name].is_dir() or not name.endswith(".rc"):
+            continue
+        for command in init_commands(read_small(archive, infos[name]).decode("utf-8", errors="replace")):
+            if len(command) >= 2 and command[0] == "setprop" and command[1] == SAFE_MODE_PROPERTY:
+                fail(
+                    f"{name} sets {SAFE_MODE_PROPERTY}: only {SAFE_MODE_RC} does, for the host's one-shot "
+                    "safe-mode argument"
+                )
+
+
 def check_motion_properties_in_init(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
     """The launch alone states what the host feeds: no init script of the image sets the properties the
     sensors' list and the compass feature follow (build.prop is checked with every property file). A command
@@ -3335,10 +3445,10 @@ def check_motion_properties_in_init(archive: zipfile.ZipFile, infos: dict[str, z
             continue
         for command in init_commands(read_small(archive, infos[name]).decode("utf-8", errors="replace")):
             if len(command) >= 2 and command[0] == "setprop" and command[1] in (
-                    MOTION_ORIENTATION_PROPERTY, MOTION_COMPASS_PROPERTY):
+                    MOTION_ORIENTATION_PROPERTY, MOTION_COMPASS_PROPERTY, BLUETOOTH_PROPERTY):
                 fail(
                     f"{name} sets {command[1]}: the launch alone states whether the host feeds the "
-                    "device-orientation sensor and has a magnetometer"
+                    "device-orientation sensor, has a magnetometer and offers Bluetooth"
                 )
 
 
@@ -3607,6 +3717,348 @@ def check_thermal_hal(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo
     if not THERMAL_FILE_CONTEXT.search(read_small(archive, infos["VENDOR/etc/selinux/vendor_file_contexts"])):
         fail("vendor_file_contexts does not give the thermal HAL its hal_thermal_default_exec label")
     check_default_display_config(archive, infos)
+
+
+# Bluetooth (overlay/bluetooth) is offered only to a host that says so at boot
+# (androidboot.kernarium.bluetooth=1, ro.boot.kernarium.bluetooth in the guest): then init starts the
+# Bluetooth HAL, a platform rc sets the stack to Low Energy GATT alone, and SystemConfig (the p0007
+# topic) reads the permission directory below, which holds the two features that make system_server
+# start the Bluetooth service and which nothing else reads. Nothing else may declare either feature
+# or take it away, since either would give a host without Bluetooth an adapter or a host with it
+# none; the HAL's fragment declares IBluetoothHci/default on every boot (an AIDL service that is not
+# declared cannot register) and no other Bluetooth HAL is declared. The launch alone sets the property.
+BLUETOOTH_HAL_NAME = "android.hardware.bluetooth"
+BLUETOOTH_SERVICE = "android.hardware.bluetooth-service.andarium"
+BLUETOOTH_BINARY = f"VENDOR/bin/hw/{BLUETOOTH_SERVICE}"
+BLUETOOTH_FRAGMENT = f"VENDOR/etc/vintf/manifest/{BLUETOOTH_SERVICE}.xml"
+BLUETOOTH_INTERFACE = "android.hardware.bluetooth.IBluetoothHci/default"
+BLUETOOTH_PROPERTY = "ro.boot.kernarium.bluetooth"
+BLUETOOTH_FEATURES = ("android.hardware.bluetooth", "android.hardware.bluetooth_le")
+BLUETOOTH_PERMISSION_DIRECTORY = "VENDOR/etc/permissions/kernarium_bluetooth"
+BLUETOOTH_FEATURE_FILES = {
+    f"{BLUETOOTH_PERMISSION_DIRECTORY}/{feature}.xml": feature for feature in BLUETOOTH_FEATURES
+}
+# The Settings pages that need Bluetooth are disabled in the application's manifest and enabled for a
+# host that offers it by a component override in the same directory (SystemConfig applies it to the
+# packages as they are scanned, so no component state is written and none outlives a boot).
+BLUETOOTH_SETTINGS_FILE = f"{BLUETOOTH_PERMISSION_DIRECTORY}/kernarium_bluetooth_settings.xml"
+BLUETOOTH_SETTINGS_PACKAGE = "com.android.settings"
+BLUETOOTH_SETTINGS_COMPONENTS = frozenset(
+    {
+        "com.android.settings.Settings$ConnectedDeviceDashboardActivity",
+        "com.android.settings.Settings$AdvancedConnectedDeviceActivity",
+        "com.android.settings.Settings$BluetoothDashboardActivity",
+        "com.android.settings.Settings$BluetoothDeviceDetailActivity",
+        "com.android.settings.Settings$PreviouslyConnectedDeviceActivity",
+        "com.android.settings.bluetooth.BluetoothSettings",
+        "com.android.settings.Settings$BluetoothSettingsActivity",
+    }
+)
+# An attribute of an XML start tag; a quoted value may hold a '>'. The patterns below read raw bytes, so
+# they match the attributes of a tag in any order.
+XML_ATTRIBUTE = rb"""\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*')"""
+# A <component> of one of those pages, in the raw bytes of an XML file (a window of an APEX payload, a file that
+# does not parse), spelt in full or, as SystemConfig also reads it, relative to the package (".Settings$X").
+# A file that parses is read by its elements: overrides_bluetooth_settings.
+BLUETOOTH_COMPONENT_OVERRIDE = re.compile(
+    rb"<component(?:" + XML_ATTRIBUTE + rb")*?\s+class\s*=\s*[\"'](?:"
+    + b"|".join(
+        re.escape(spelling.encode())
+        for name in sorted(BLUETOOTH_SETTINGS_COMPONENTS)
+        for spelling in (name, name[len(BLUETOOTH_SETTINGS_PACKAGE) :])
+    )
+    + rb")[\"']"
+)
+BLUETOOTH_STACK_RC = "SYSTEM_EXT/etc/init/kernarium_bluetooth.rc"
+BLUETOOTH_BOOT_TRIGGER = ["on", "boot", "&&", f"property:{BLUETOOTH_PROPERTY}=1"]
+BLUETOOTH_STACK_TRIGGER = ["on", "early-init", "&&", f"property:{BLUETOOTH_PROPERTY}=1"]
+# What the platform rc sets, for a host that offers Bluetooth, and nothing else: GATT on, every other
+# profile of the inherited product off, and no vendor commands on the host's controller.
+BLUETOOTH_PROFILES_OFF = (
+    "a2dp.source", "asha.central", "avrcp.target", "bap.broadcast.assist", "bap.unicast.client",
+    "bas.client", "ccp.server", "csip.set_coordinator", "hap.client", "hfp.ag", "hid.device",
+    "hid.host", "map.server", "mcp.server", "opp", "pan.nap", "pan.panu", "pbap.server",
+    "vcp.controller",
+)
+BLUETOOTH_STACK_PROPERTIES = (
+    {"bluetooth.profile.gatt.enabled": "true"}
+    | {f"bluetooth.profile.{profile}.enabled": "false" for profile in BLUETOOTH_PROFILES_OFF}
+    | {"bluetooth.core.le.vendor_capabilities.enabled": "false", "bluetooth.ble.vnd.included": "false"}
+)
+# The options of the service block, and no others (init's order is free, a repeated one is a second option).
+BLUETOOTH_SERVICE_OPTIONS = (
+    ("class", "hal"),
+    ("disabled",),
+    ("group", "bluetooth"),
+    ("interface", "aidl", BLUETOOTH_INTERFACE),
+    ("user", "bluetooth"),
+)
+# A declaration of either Bluetooth feature, in the raw bytes of an XML file, whatever the order of its attributes.
+BLUETOOTH_FEATURE_DECLARATION = re.compile(
+    rb"<(?:unavailable-)?feature(?:" + XML_ATTRIBUTE + rb")*?\s+name\s*=\s*[\"']android\.hardware\.bluetooth(?:_le)?[\"']"
+)
+BLUETOOTH_MODE = 0o755
+BLUETOOTH_FILE_CONTEXT = re.compile(
+    re.escape(rb"/(vendor|system/vendor)/bin/hw/android\.hardware\.bluetooth-service\.andarium")
+    + rb"\s+u:object_r:hal_bluetooth_default_exec:s0"
+)
+
+
+FILESYSTEM_CONFIG_NAME = re.compile(r"META/(\w+_)?filesystem_config\.txt")
+# A listing shorter than this is a fixture's, not an image's: it says nothing of a file it lacks.
+FILESYSTEM_CONFIG_COMPLETE = 100
+
+
+def filesystem_config(
+    archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]
+) -> tuple[dict[str, tuple[int, int, int]], int]:
+    """{path: (uid, gid, mode)} over every META/*filesystem_config.txt (the init_boot one is the ramdisk's;
+    the first record of a path wins), and the number of records read."""
+    records: dict[str, tuple[int, int, int]] = {}
+    count = 0
+    for name in sorted(infos):
+        if not FILESYSTEM_CONFIG_NAME.fullmatch(name) or "init_boot" in name or infos[name].is_dir():
+            continue
+        for line in read_small(archive, infos[name], 32 << 20).decode("utf-8", errors="replace").splitlines():
+            words = line.split()
+            if len(words) < 4 or words[0].startswith("#"):
+                continue
+            try:
+                record = (int(words[1]), int(words[2]), int(words[3], 8))
+            except ValueError:
+                continue
+            count += 1
+            records.setdefault(words[0], record)
+    return records, count
+
+
+def overrides_bluetooth_settings(raw: bytes) -> bool:
+    """True when an XML file overrides the enabled state of a Settings page that needs Bluetooth: a
+    <component-override> of the Settings package that has a <component> of one of them. A comment, another
+    component of the package and an override of another package do not count. A file that does not parse is
+    read as raw bytes, since SystemConfig applies what it has read before an error."""
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return BLUETOOTH_COMPONENT_OVERRIDE.search(raw) is not None
+    # SystemConfig expands a class name that starts with a dot against the override's package.
+    return any(
+        (BLUETOOTH_SETTINGS_PACKAGE + name if name.startswith(".") else name) in BLUETOOTH_SETTINGS_COMPONENTS
+        for override in root.iter("component-override")
+        if override.get("package") == BLUETOOTH_SETTINGS_PACKAGE
+        for component in override.iter("component")
+        for name in [component.get("class") or ""]
+    )
+
+
+def check_bluetooth(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+    # The HAL: one fragment, and no other Bluetooth HAL in any manifest (the Cuttlefish HAL's APEX
+    # and the audio HAL's module are not installed).
+    for name, info in infos.items():
+        path = PurePosixPath(name)
+        if (
+            info.is_dir()
+            or path.suffix != ".xml"
+            or path.parts[0] not in TARGET_PARTITIONS
+            or path.parts[1:3] != ("etc", "vintf")
+            or not (path.name.startswith("manifest") or "manifest" in path.parts)
+            or name == BLUETOOTH_FRAGMENT
+        ):
+            continue
+        try:
+            root = ET.fromstring(read_small(archive, info))
+        except ET.ParseError as error:
+            fail(f"cannot parse VINTF manifest {name}: {error}")
+        for declared, _, _ in declared_hals(root):
+            if declared is not None and declared.startswith(BLUETOOTH_HAL_NAME):
+                fail(f"{name} declares {declared}: only {BLUETOOTH_FRAGMENT} declares a Bluetooth HAL")
+    try:
+        fragment = ET.fromstring(read_small(archive, infos[BLUETOOTH_FRAGMENT]))
+    except ET.ParseError as error:
+        fail(f"cannot parse {BLUETOOTH_FRAGMENT}: {error}")
+    hals = declared_hals(fragment)
+    if (
+        len(hals) != 1
+        or hals[0][0] != BLUETOOTH_HAL_NAME
+        or hals[0][1] not in (None, "1")
+        or hals[0][2] != ["IBluetoothHci/default"]
+        or any(hal.get("format") != "aidl" for hal in fragment.iter("hal"))
+    ):
+        fail(f"{BLUETOOTH_FRAGMENT} must declare exactly the AIDL IBluetoothHci/default at version 1: {hals}")
+
+    # The service starts only under the launch's property, for no one else.
+    script = read_small(archive, infos[f"VENDOR/etc/init/{BLUETOOTH_SERVICE}.rc"]).decode("utf-8", errors="strict")
+    lines = [line.strip() for line in script.splitlines() if line.strip() and not line.strip().startswith("#")]
+    service = [line for line in lines if line.startswith("service ")]
+    if len(service) != 1 or not re.fullmatch(
+        rf"service \S+ /vendor/bin/hw/{re.escape(BLUETOOTH_SERVICE)}", service[0]
+    ):
+        fail("the Bluetooth init script must define one service that runs the Andarium Bluetooth HAL")
+    for required in (f"interface aidl {BLUETOOTH_INTERFACE}", "class hal", "user bluetooth", "group bluetooth",
+                     "disabled"):
+        if required not in lines:
+            fail(f"the Bluetooth service must carry '{required}': it starts for a host that offers Bluetooth alone")
+    if "oneshot" in lines or "critical" in lines:
+        fail("the Bluetooth service is neither oneshot nor critical: init restarts it when it exits")
+    service_name = service[0].split()[1]
+    commands = init_commands(script)
+    # The service block is these options and no others: a second class, a seclabel, capabilities or another
+    # user would give the HAL more than the policy and the design allow it.
+    first = next(index for index, command in enumerate(commands) if command[:1] == ["service"])
+    last = next(
+        (index for index in range(first + 1, len(commands)) if commands[index][:1] in (["service"], ["on"], ["import"])),
+        len(commands),
+    )
+    if sorted(tuple(command) for command in commands[first + 1 : last]) != sorted(BLUETOOTH_SERVICE_OPTIONS):
+        fail(
+            f"the Bluetooth service must have exactly the options {[' '.join(option) for option in BLUETOOTH_SERVICE_OPTIONS]}: "
+            f"{[' '.join(command) for command in commands[first + 1 : last]]}"
+        )
+    triggers = [index for index, command in enumerate(commands) if command[:1] == ["on"]]
+    if len(triggers) != 1 or commands[triggers[0]] != BLUETOOTH_BOOT_TRIGGER:
+        fail(f"the Bluetooth init script has no trigger but '{' '.join(BLUETOOTH_BOOT_TRIGGER)}'")
+    if commands[triggers[0] + 1 :] != [["enable", service_name], ["start", service_name]]:
+        fail(f"'{' '.join(BLUETOOTH_BOOT_TRIGGER)}' must enable and start {service_name}, and do nothing else")
+    if not BLUETOOTH_FILE_CONTEXT.search(read_small(archive, infos["VENDOR/etc/selinux/vendor_file_contexts"])):
+        fail("vendor_file_contexts does not give the Bluetooth HAL its hal_bluetooth_default_exec label")
+
+    # The binary is a program: an AArch64 ELF with content, runnable by its mode in the image's own
+    # filesystem configuration (a listing that is too short to be the image's says nothing of it).
+    binary = infos[BLUETOOTH_BINARY]
+    prefix = None if binary.is_dir() or binary.file_size == 0 else read_elf_prefix(archive, binary)
+    if prefix is None:
+        fail(f"{BLUETOOTH_BINARY} is empty or not an ELF file: the HAL would not start")
+    elf_type, machine = struct.unpack_from("<HH", prefix, 16)
+    if elf_type != ET_DYN or machine != android_image.EM_AARCH64:
+        fail(f"{BLUETOOTH_BINARY} is not an AArch64 executable (ET_DYN)")
+    records, listed = filesystem_config(archive, infos)
+    record = records.get(f"vendor/bin/hw/{BLUETOOTH_SERVICE}")
+    if record is None and listed >= FILESYSTEM_CONFIG_COMPLETE:
+        fail(f"the filesystem configuration ({listed} records) has no record of {BLUETOOTH_BINARY}")
+    if record is not None and record[2] != BLUETOOTH_MODE:
+        fail(f"{BLUETOOTH_BINARY} has mode {record[2]:04o} in the filesystem configuration, not {BLUETOOTH_MODE:04o}")
+
+    # No other init file starts, enables or defines the service, or sets what the stack's own platform rc
+    # sets: such a command would start the HAL, or turn a profile on, for a host that did not offer Bluetooth
+    # (or after the early-init action did its work).
+    hal_rc = f"VENDOR/etc/init/{BLUETOOTH_SERVICE}.rc"
+    interface_trigger = ("ctl.start", "ctl.restart", "ctl.interface_start")
+    for name in sorted(infos):
+        if name in (hal_rc, BLUETOOTH_STACK_RC) or infos[name].is_dir() or not name.endswith(".rc"):
+            continue
+        for command in init_commands(read_small(archive, infos[name]).decode("utf-8", errors="replace")):
+            if command[:1] in (["start"], ["enable"], ["restart"]) and service_name in command[1:2]:
+                fail(f"{name} runs '{' '.join(command)}': only the Bluetooth HAL's own boot action starts it")
+            if command[:1] == ["service"] and (
+                command[1:2] == [service_name] or f"/vendor/bin/hw/{BLUETOOTH_SERVICE}" in command[2:3]
+            ):
+                fail(f"{name} defines the Bluetooth HAL's service again: {' '.join(command)}")
+            if command[:1] == ["setprop"] and len(command) >= 3 and (
+                (command[1] in interface_trigger and (service_name in command[2] or BLUETOOTH_INTERFACE in command[2]))
+                or command[1] in BLUETOOTH_STACK_PROPERTIES
+                or command[1].startswith("bluetooth.profile.")
+            ):
+                fail(f"{name} sets {command[1]}: the stack's profiles are set by {BLUETOOTH_STACK_RC} alone")
+
+    # The stack's profile set: a platform rc (init sets any property from it), under the same property.
+    text = read_small(archive, infos[BLUETOOTH_STACK_RC]).decode("utf-8", errors="strict")
+    commands = init_commands(text)
+    if not commands or commands[0] != BLUETOOTH_STACK_TRIGGER:
+        fail(f"{BLUETOOTH_STACK_RC} must be one '{' '.join(BLUETOOTH_STACK_TRIGGER)}' action")
+    properties: dict[str, str] = {}
+    for command in commands[1:]:
+        if len(command) != 3 or command[0] != "setprop" or command[1] in properties:
+            fail(f"{BLUETOOTH_STACK_RC} has a command that is not one setprop of a property once: {command}")
+        properties[command[1]] = command[2]
+    if properties != BLUETOOTH_STACK_PROPERTIES:
+        fail(
+            f"{BLUETOOTH_STACK_RC} must set exactly GATT on, every other profile off and no vendor "
+            f"commands (differs: {sorted(set(properties.items()) ^ set(BLUETOOTH_STACK_PROPERTIES.items()))})"
+        )
+
+    # The features: one directory, two files, each declaring its feature alone.
+    for feature_file, feature in BLUETOOTH_FEATURE_FILES.items():
+        try:
+            root = ET.fromstring(read_small(archive, infos[feature_file]))
+        except ET.ParseError as error:
+            fail(f"cannot parse {feature_file}: {error}")
+        children = list(root)
+        if (
+            root.tag != "permissions"
+            or len(children) != 1
+            or children[0].tag != "feature"
+            or children[0].attrib != {"name": feature}
+            or any(element.tag.rsplit("}", 1)[-1] == "unavailable-feature" for element in root.iter())
+        ):
+            fail(f"{feature_file} is not one <feature name=\"{feature}\"/> in <permissions>")
+    # The Settings pages: one override of the Settings package that enables exactly the pages that need
+    # Bluetooth, read for a host that offers it alone.
+    try:
+        settings_root = ET.fromstring(read_small(archive, infos[BLUETOOTH_SETTINGS_FILE]))
+    except ET.ParseError as error:
+        fail(f"cannot parse {BLUETOOTH_SETTINGS_FILE}: {error}")
+    overrides = list(settings_root)
+    listed = (
+        [(component.attrib, len(component)) for component in overrides[0]]
+        if len(overrides) == 1 and overrides[0].tag == "component-override"
+        else []
+    )
+    if (
+        settings_root.tag != "permissions"
+        or len(overrides) != 1
+        or overrides[0].tag != "component-override"
+        or overrides[0].attrib != {"package": BLUETOOTH_SETTINGS_PACKAGE}
+        or any(component.tag != "component" for component in overrides[0])
+        or any(attrib.keys() != {"class", "enabled"} or attrib["enabled"] != "true" or children
+               for attrib, children in listed)
+        or len(listed) != len(BLUETOOTH_SETTINGS_COMPONENTS)
+        or {attrib["class"] for attrib, _ in listed} != BLUETOOTH_SETTINGS_COMPONENTS
+    ):
+        fail(
+            f"{BLUETOOTH_SETTINGS_FILE} must be one <component-override package=\"{BLUETOOTH_SETTINGS_PACKAGE}\"> "
+            f"in <permissions> that enables exactly {sorted(BLUETOOTH_SETTINGS_COMPONENTS)}"
+        )
+    allowed_in_directory = set(BLUETOOTH_FEATURE_FILES) | {BLUETOOTH_SETTINGS_FILE}
+    for name in sorted(infos):
+        if name.startswith(f"{BLUETOOTH_PERMISSION_DIRECTORY}/") and name not in allowed_in_directory:
+            fail(
+                f"{name} is in {BLUETOOTH_PERMISSION_DIRECTORY}, which holds the two Bluetooth features "
+                "and the Settings component override alone"
+            )
+        # Another file that overrides the Settings package would enable or disable those pages for every
+        # launch: SystemConfig applies a component override from every directory it reads, whatever the flags.
+        other_path = PurePosixPath(name)
+        if (
+            name != BLUETOOTH_SETTINGS_FILE
+            and not infos[name].is_dir()
+            and other_path.suffix == ".xml"
+            and ("permissions" in other_path.parts or "sysconfig" in other_path.parts)
+            and overrides_bluetooth_settings(read_small(archive, infos[name]))
+        ):
+            fail(
+                f"{name} overrides a Settings page that needs Bluetooth: only "
+                f"{BLUETOOTH_SETTINGS_FILE} does, for a host that offers Bluetooth"
+            )
+        # SystemConfig reads etc/sysconfig of every partition with the flags that allow features: a
+        # declaration or an unavailable-feature there would be read for every launch.
+        path = PurePosixPath(name)
+        if infos[name].is_dir() or path.suffix != ".xml" or "sysconfig" not in path.parts:
+            continue
+        raw = read_small(archive, infos[name])
+        try:
+            other = ET.fromstring(raw)
+        except ET.ParseError as error:
+            # SystemConfig applies a feature as soon as its element is read and only logs a later error: a file
+            # that does not parse may still declare one.
+            if BLUETOOTH_FEATURE_DECLARATION.search(raw):
+                fail(f"the sysconfig file {name} does not parse ({error}) and declares a Bluetooth feature")
+            continue
+        if any(
+            element.tag.rsplit("}", 1)[-1] in ("feature", "unavailable-feature")
+            and element.attrib.get("name") in BLUETOOTH_FEATURES
+            for element in other.iter()
+        ):
+            fail(f"a Bluetooth feature is declared or taken away in the sysconfig file {name}")
 
 
 # The host's cameras (overlay/camera; routes p0030 and p0031). The camera device gives the guest V4L2
@@ -4007,6 +4459,27 @@ GAMEPAD_VSOCK_RULE = re.compile(
 GAMEPAD_VSOCK_PERMISSIONS = frozenset({"create", "bind", "listen", "accept", "read", "write", "shutdown"})
 
 
+EDGES_PACKAGE = "android.kernarium.edges"
+EDGES_POWER_SAVE_FILE = "SYSTEM_EXT/etc/sysconfig/power-save-android.kernarium.edges.xml"
+
+
+def check_edges_power_save(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+    """The display edges helper is exempt from battery saver, and from nothing else: its sysconfig file holds the one
+    allow-in-power-save entry of its package. SystemConfig reads the partition's sysconfig directory with every flag."""
+    info = infos.get(EDGES_POWER_SAVE_FILE)
+    if info is None or info.is_dir():
+        fail(f"{EDGES_POWER_SAVE_FILE} is missing: battery saver would hold the display edges helper's jobs")
+    try:
+        root = ET.fromstring(read_small(archive, info))
+    except ET.ParseError as error:
+        fail(f"cannot parse {EDGES_POWER_SAVE_FILE}: {error}")
+    if root.tag != "config":
+        fail(f"{EDGES_POWER_SAVE_FILE} has the root element <{root.tag}>, not <config>")
+    entries = [(element.tag, dict(element.attrib)) for element in root]
+    if entries != [("allow-in-power-save", {"package": EDGES_PACKAGE})]:
+        fail(f'{EDGES_POWER_SAVE_FILE} is not one <allow-in-power-save package="{EDGES_PACKAGE}"/>: {entries}')
+
+
 def check_gamepad_relay(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
     """The init script runs the relay at boot as the user and group that may open /dev/uhid."""
     name, executable = GAMEPAD_SERVICE
@@ -4106,6 +4579,14 @@ def check_hardware_features(
         except ET.ParseError as error:
             fail(f"cannot parse hardware permission XML {name}: {error}")
         for element in root.iter():
+            if (
+                element.tag.rsplit("}", 1)[-1] == "unavailable-feature"
+                and element.attrib.get("name") in BLUETOOTH_FEATURES
+            ):
+                fail(
+                    f"{name} takes the Bluetooth feature {element.attrib.get('name')} away: it would "
+                    "cancel the declaration that a host which offers Bluetooth reads"
+                )
             if element.tag.rsplit("}", 1)[-1] != "feature":
                 continue
             feature = element.attrib.get("name")
@@ -4119,6 +4600,12 @@ def check_hardware_features(
                 fail(
                     f"a camera feature is declared outside the camera layouts in {name}: {feature}; "
                     "the host's cameras decide it, through the permission directory of the layout"
+                )
+            if feature in BLUETOOTH_FEATURES and BLUETOOTH_FEATURE_FILES.get(name) != feature:
+                fail(
+                    f"the Bluetooth feature {feature} is declared outside {BLUETOOTH_PERMISSION_DIRECTORY} "
+                    f"in {name}: only a host that offers Bluetooth has an adapter, and SystemConfig reads "
+                    "that directory for such a host alone"
                 )
             if feature == COMPASS_FEATURE and name != COMPASS_FEATURE_FILE:
                 fail(
@@ -4911,6 +5398,36 @@ def check_apps_command(wrapper: bytes, jar: bytes, packaged: set[str]) -> None:
     check_shell_java_tool(wrapper, jar, packaged, APPS_COMMAND, APPS_JAR, APPS_CLASS, APPS_WRAPPER_REQUIRED)
 
 
+def filesystem_config_modes(config: str, path: str) -> list[int]:
+    """The modes that a target-files filesystem config gives {path} (as installed, with no leading slash): one for each of
+    its lines `path uid gid mode [capabilities=...]` that names it."""
+    modes = []
+    for line in config.splitlines():
+        fields = line.split()
+        if len(fields) >= 4 and fields[0] == path:
+            try:
+                modes.append(int(fields[3], 8))
+            except ValueError:
+                fail(f"{SYSTEM_EXT_FILESYSTEM_CONFIG} gives {path} the mode {fields[3]}, which is not octal")
+    return modes
+
+
+def check_media_command(wrapper: bytes, jar: bytes, packaged: set[str], config: str) -> None:
+    """The media reader's wrapper and jar (see check_shell_java_tool), and the wrapper's mode in the image: the adb
+    shell user is neither the owner nor in the group of a file in system_ext, so it can start the command only if
+    everyone may read and run it, and the image takes that mode from the partition's filesystem config ({config},
+    its text), where the build gives an installed command 755 whatever the staged file's mode is."""
+    check_shell_java_tool(wrapper, jar, packaged, MEDIA_COMMAND, MEDIA_JAR, MEDIA_CLASS, MEDIA_WRAPPER_REQUIRED)
+    modes = filesystem_config_modes(config, MEDIA_FILESYSTEM_PATH)
+    if not modes:
+        fail(f"{SYSTEM_EXT_FILESYSTEM_CONFIG} has no line for {MEDIA_FILESYSTEM_PATH}: the adb shell user could not run it")
+    for mode in modes:
+        permissions = stat.S_IMODE(mode)
+        if permissions & 0o005 != 0o005:
+            fail(f"/system_ext/bin/{MEDIA_COMMAND} is mode {permissions:o} in {SYSTEM_EXT_FILESYSTEM_CONFIG}: "
+                 "the adb shell user could not run it")
+
+
 def check_shell_java_tool(
     wrapper: bytes,
     jar: bytes,
@@ -5675,7 +6192,8 @@ CIL_TYPE_TRANSITION_RULE = re.compile(rb"^\(typetransition (\S+) (\S+) process (
 VSOCK_SOCKET_TYPES = frozenset({
     "adbd", "adbd_tradeinmode", "aisealhostservice", "aisealhostservice_virtualizationmanager", "compos_fd_server",
     "compos_verify_virtualizationmanager", "composd_virtualizationmanager", "early_virtmgr_vendor",
-    "hal_camera_default", "hal_graphics_composer_default", "hal_light_cuttlefish", "hal_sensors_default",
+    "hal_bluetooth_default", "hal_camera_default", "hal_graphics_composer_default", "hal_light_cuttlefish",
+    "hal_sensors_default",
     "hal_thermal_default", "hal_vibrator_default", "kernarium_gamepad", "libcuttlefish_rild",
     "platform_app_all_virtualizationmanager", "priv_app_all_virtualizationmanager", "shell_virtualizationmanager",
     "socket_vsock_proxy", "storageproxyd_system", "tombstone_transmit", "traced",
@@ -6540,10 +7058,22 @@ def check_property_file(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> None
                 fail(f"unexpected ABI in {info.filename}: {key}={value!r}, not {expected!r}")
         if key == "ro.zygote" and value != VENDOR_MULTILIB_PROPERTIES["ro.zygote"]:
             fail(f"unexpected zygote in {info.filename}: {value}")
+        # Only a track that asks for the deep buffer reaches it: the property would also send
+        # flagless media to it (including a game's music), and with it the game's latency.
+        if key.strip() == AUDIO_DEEP_BUFFER_MEDIA:
+            fail(
+                f"{AUDIO_DEEP_BUFFER_MEDIA} is set in {info.filename}: media would no longer "
+                "keep the primary output unless it asks for the deep buffer"
+            )
         if key == OVERLAY_THEME_PROPERTY:
             fail(
                 f"{info.filename} sets {key}={value}: a vendor overlay theme enables overlays at "
                 "boot, and the navigation mode overlays are the platform's to choose"
+            )
+        if key == SAFE_MODE_PROPERTY:
+            fail(
+                f"{info.filename} sets {key}={value}: only the host's one-shot safe-mode argument sets it, "
+                "and an image that set it always would start in Android's safe mode at every boot"
             )
         if key == MOTION_ORIENTATION_PROPERTY:
             fail(
@@ -6554,6 +7084,23 @@ def check_property_file(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> None
             fail(
                 f"{info.filename} sets {key}={value}: the launch alone states whether the host has a "
                 "magnetometer, which lists the sensor and declares the compass feature"
+            )
+        if key == BLUETOOTH_PROPERTY:
+            fail(
+                f"{info.filename} sets {key}={value}: the launch alone states whether the host offers "
+                "Bluetooth; a property file that set it would start the HAL and declare the features at "
+                "every boot"
+            )
+        if (
+            key.startswith("bluetooth.profile.")
+            and key.endswith(".enabled")
+            and key not in BLUETOOTH_STACK_PROPERTIES
+            and value.lower() not in FALSE_PROPERTY_VALUES
+        ):
+            fail(
+                f"{info.filename} enables {key}: the stack's profile set is GATT alone, and "
+                f"{BLUETOOTH_STACK_RC} turns off only the profiles it names, so another enabled profile "
+                "would run for a host that offers Bluetooth"
             )
         if key == "persist.sys.usb.config":
             fail(
@@ -6848,6 +7395,13 @@ AUDIO_RING_PROPERTIES = {
     "ro.hardware.audio.tinyalsa.period_size_multiplier": "4",
 }
 AUDIO_HAL_DOMAIN = "hal_audio_default"
+# The mixer outputs of the primary audio policy, in order: name -> flags.
+AUDIO_OUTPUT_PORTS = {
+    "primary output": "AUDIO_OUTPUT_FLAG_PRIMARY",
+    "deep_buffer": "AUDIO_OUTPUT_FLAG_DEEP_BUFFER",
+}
+AUDIO_DEEP_BUFFER_MEDIA = "audio.deep_buffer.media"
+XINCLUDE_NAMESPACE = "http://www.w3.org/2001/XInclude"
 
 
 def check_audio_ring_policy(contexts: list[str], policies: tuple[bytes, ...]) -> None:
@@ -6879,6 +7433,15 @@ def check_audio_policy(
     except ET.ParseError as error:
         fail(f"cannot parse UML audio policy: {error}")
 
+    # The checks below read the primary policy as written. The overlay's file uses no XInclude,
+    # and one would put a module the checks never see (a board's primary-only module chosen
+    # over the two-output one left in its fallback, or the reverse) behind the ports they count.
+    if any(
+        element.tag.startswith("{" + XINCLUDE_NAMESPACE + "}") for element in primary_root.iter()
+    ):
+        fail("UML primary audio policy contains an XInclude: the verifier does not resolve "
+             "includes, so the module the framework loads would go unchecked")
+
     includes = {
         element.attrib["href"]
         for element in main_root.iter()
@@ -6904,17 +7467,42 @@ def check_audio_policy(
     profiles = elements("profile")
     device_ports = elements("devicePort")
     routes = elements("route")
+    # The outputs are exactly these two: the primary output (a fast mixer, the path of games and
+    # voice) and a deep-buffer output that only a track asking for a deep buffer reaches. The
+    # primary audio HAL declares the same two ports (route p0005): a policy port without one
+    # cannot be opened, and a third output has no substream of the Virtio sound device to use.
+    outputs = {
+        port.attrib.get("name"): port.attrib.get("flags")
+        for port in mix_ports
+        if port.attrib.get("role") == "source"
+    }
+    if outputs != AUDIO_OUTPUT_PORTS or [
+        port.attrib.get("name") for port in mix_ports if port.attrib.get("role") == "source"
+    ] != list(AUDIO_OUTPUT_PORTS):
+        fail("UML primary audio policy must declare exactly the two outputs "
+             f"{AUDIO_OUTPUT_PORTS}: {outputs}")
     if [port.attrib for port in mix_ports] != [
         {
             "name": "primary output",
             "role": "source",
             "flags": "AUDIO_OUTPUT_FLAG_PRIMARY",
         },
+        {
+            "name": "deep_buffer",
+            "role": "source",
+            "flags": "AUDIO_OUTPUT_FLAG_DEEP_BUFFER",
+        },
         {"name": "primary input", "role": "sink"},
     ]:
-        fail("UML primary audio policy must expose one ordinary mixer output "
-             "and one ordinary mixer input")
+        fail("UML primary audio policy must expose its primary and deep-buffer mixer "
+             "outputs and one ordinary mixer input")
     if [profile.attrib for profile in profiles] != [
+        {
+            "name": "",
+            "format": "AUDIO_FORMAT_PCM_16_BIT",
+            "samplingRates": "48000",
+            "channelMasks": "AUDIO_CHANNEL_OUT_STEREO",
+        },
         {
             "name": "",
             "format": "AUDIO_FORMAT_PCM_16_BIT",
@@ -6944,12 +7532,23 @@ def check_audio_policy(
         },
     ]:
         fail("UML primary audio policy must expose only its speaker and built-in microphone")
-    if [route.attrib for route in routes] != [
-        {"type": "mix", "sink": "Speaker", "sources": "primary output"},
-        {"type": "mix", "sink": "primary input", "sources": "Built-In Mic"},
+    # A route's sources are the names in a comma-separated list, each looked up by tag name
+    # (Serializer.cpp's RouteTraits deserializer, which adds the route to every one): their
+    # order is no part of the route, a repeated name and one led by a space are.
+    if [
+        (
+            {name: value for name, value in route.attrib.items() if name != "sources"},
+            collections.Counter(
+                source for source in route.attrib.get("sources", "").split(",") if source
+            ),
+        )
+        for route in routes
+    ] != [
+        ({"type": "mix", "sink": "Speaker"}, collections.Counter(AUDIO_OUTPUT_PORTS.keys())),
+        ({"type": "mix", "sink": "primary input"}, collections.Counter(["Built-In Mic"])),
     ]:
-        fail("UML primary audio routes do not connect the mixer to the speaker "
-             "and the built-in microphone to the input mixer")
+        fail("UML primary audio routes do not connect the primary and deep-buffer mixers to "
+             "the speaker and the built-in microphone to the input mixer")
     if [item.text for item in elements("item")] != ["Speaker", "Built-In Mic"]:
         fail("UML primary audio policy must attach only its speaker and built-in microphone")
     if set(re.findall(rb"AUDIO_DEVICE_IN_[A-Z0-9_]+", primary_payload)) != {
@@ -7215,7 +7814,7 @@ def main() -> None:
                 if path.suffix == ".apex":
                     check_apex_payload_filesystem(archive, info)
                     apex_count += 1
-            if path.name in {"build.prop", "default.prop"}:
+            if path.name in {"build.prop", "default.prop", "prop.default"}:
                 check_property_file(archive, info)
             if path.parts[0] not in TARGET_PARTITIONS:
                 continue
@@ -7249,8 +7848,10 @@ def main() -> None:
         check_pinner_overlay(archive, infos)
         check_application_manifests(archive, infos, build_variant)
         check_thermal_hal(archive, infos)
+        check_bluetooth(archive, infos)
         check_camera(archive, infos)
         check_gamepad_relay(archive, infos)
+        check_edges_power_save(archive, infos)
         check_sms_service_files(archive, infos)
         check_cas_hal(archive, infos)
         check_wifi_hals(archive, infos)

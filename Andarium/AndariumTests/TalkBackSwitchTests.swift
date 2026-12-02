@@ -956,10 +956,9 @@ struct TalkBackSwitchTests {
         let none = ScreenReaderWords.wayBack(nil)
         #expect(Set([right, left, none]).count == 3)
         #expect(right.contains("right") && left.contains("left") && !none.contains("edge"))
-        // The footer says it too, and follows the edge as the keys move.
-        #expect(ScreenReaderWords.footer(.right).hasSuffix(right))
-        #expect(ScreenReaderWords.footer(.left).hasSuffix(left))
+        // The announcement says it too; the footer under the switch does not.
         #expect(ScreenReaderWords.announcement(on: true, edge: .left).hasSuffix(left))
+        #expect(!ScreenReaderWords.footer.contains("side keys"))
         #expect(ScreenReaderWords.announcement(on: false, edge: .left) == ScreenReaderWords.announcement(on: false, edge: .right))
     }
 
@@ -1151,11 +1150,11 @@ struct TalkBackSwitchTests {
         let edges: [KeysEdge?] = [.right, .left, nil]
         let explanations = edges.flatMap { edge in
             [
-                ScreenReaderWords.footer(edge), ScreenReaderWords.wayBack(edge),
+                ScreenReaderWords.wayBack(edge),
                 ScreenReaderWords.announcement(on: true, edge: edge), ScreenReaderWords.announcement(on: false, edge: edge),
             ]
         } + [
-            ScreenReaderWords.cantRead, ScreenReaderWords.canRead,
+            ScreenReaderWords.footer, ScreenReaderWords.cantRead, ScreenReaderWords.canRead,
             ScreenReaderWords.noReader, ScreenReaderWords.displayHintDirect, ScreenReaderWords.displayHintOff,
             ScreenReaderWords.changeFailure(turningOn: true, reason: ""), ScreenReaderWords.notReady,
         ]

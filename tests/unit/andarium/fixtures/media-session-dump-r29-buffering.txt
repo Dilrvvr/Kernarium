@@ -1,0 +1,36 @@
+709.96 1421.42
+MEDIA SESSION SERVICE (dumpsys media_session)
+
+4 sessions listeners.
+Global priority session is null
+User Records:
+Record for full_user=0
+  Volume key long-press listener: null
+  Volume key long-press listener package:
+  Media key listener: null
+  Media key listener package:
+  OnMediaKeyEventDispatchedListener: added 0 listener(s)
+  OnMediaKeyEventSessionChangedListener: added 0 listener(s)
+  Last MediaButtonReceiver: MBR {pi=null, componentName=ComponentInfo{org.lineageos.twelve/androidx.media3.session.MediaButtonReceiver}, type=1, pkg=org.lineageos.twelve}
+  Media button session is org.lineageos.twelve/androidx.media3.session.id./1 (userId=0)
+  Sessions Stack - have 1 sessions:
+    androidx.media3.session.id. org.lineageos.twelve/androidx.media3.session.id./1 (userId=0)
+      ownerPid=3120, ownerUid=10084, userId=0
+      package=org.lineageos.twelve
+      launchIntent=PendingIntent{3c1d9e2: PendingIntentRecord{4a7f510 org.lineageos.twelve startActivity (allowlist: 5b2e8c3:+30s0ms/0/NOTIFICATION_SERVICE/NotificationManagerService)}}
+      mediaButtonReceiver=MBR {pi=null, componentName=ComponentInfo{org.lineageos.twelve/androidx.media3.session.MediaButtonReceiver}, type=1, pkg=org.lineageos.twelve}
+      active=true
+      flags=7
+      rating type=1
+      controllers: 6
+      state=PlaybackState {state=BUFFERING(6), position=0, buffered position=0, speed=0.0, updated=709298, actions=7339995, custom actions=[Action:mName='Shuffle off, mIcon=2131231153, mExtras=Bundle[mParcelledData.dataSize=164], Action:mName='Repeat off, mIcon=2131231148, mExtras=Bundle[mParcelledData.dataSize=172]], active item id=2, error=null}
+      audioAttrs=AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MUSIC flags=0x800(FLAG_MUTE_HAPTIC)  tags= bundle=null
+      volumeType=LOCAL, controlType=ABSOLUTE, max=0, current=0, volumeControlId=null
+      metadata: size=10, description=Tone, Three, Probe Artist, Probe Album
+      queueTitle=null, size=3
+Audio playback (lastly played comes first)
+  uid=10084 packages=org.lineageos.twelve
+Media session config:
+  media_session_calback_fgs_allowlist_duration_ms: [cur: 10000, def: 10000]
+  media_session_callback_fgs_while_in_use_temp_allow_duration_ms: [cur: 10000, def: 10000]
+  media_session_temp_user_engaged_duration_ms: [cur: 600000, def: 600000]

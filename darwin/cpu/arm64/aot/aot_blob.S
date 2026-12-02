@@ -8,3 +8,5 @@
 	.globl _uml_aot_blob
 _uml_aot_blob:
 	.incbin AOT_BLOB
+	.globl _uml_aot_blob_end
+_uml_aot_blob_end:

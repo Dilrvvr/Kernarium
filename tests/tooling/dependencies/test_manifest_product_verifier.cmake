@@ -25,16 +25,16 @@ set(_header
     "name\tversion\tproducts\trepository\tcommit\tsource_paths\tpatch_series\n")
 set(_gpu_row
     "gpu\t1\tapple-gpu\thttps://example.invalid/gpu.git\t1111111\t.\t-\n")
-set(_zstd_row
-    "zstd\t1\tios-compression\thttps://example.invalid/zstd.git\t2222222\t.\t-\n")
+set(_lib_row
+    "lib\t1\tother-product\thttps://example.invalid/lib.git\t2222222\t.\t-\n")
 set(_source_manifest "${_fixture_root}/source.tsv")
 set(_unrelated_manifest "${_fixture_root}/unrelated.tsv")
 set(_changed_manifest "${_fixture_root}/changed.tsv")
-file(WRITE "${_source_manifest}" "${_header}${_gpu_row}${_zstd_row}")
+file(WRITE "${_source_manifest}" "${_header}${_gpu_row}${_lib_row}")
 file(WRITE "${_unrelated_manifest}"
-    "${_header}${_gpu_row}zstd\t2\tios-compression\thttps://example.invalid/zstd.git\t3333333\t.\t-\n")
+    "${_header}${_gpu_row}lib\t2\tother-product\thttps://example.invalid/lib.git\t3333333\t.\t-\n")
 file(WRITE "${_changed_manifest}"
-    "${_header}gpu\t2\tapple-gpu\thttps://example.invalid/gpu.git\t4444444\t.\t-\n${_zstd_row}")
+    "${_header}gpu\t2\tapple-gpu\thttps://example.invalid/gpu.git\t4444444\t.\t-\n${_lib_row}")
 
 uml_verify_dependency_manifest_product(
     SOURCE "${_source_manifest}"
@@ -46,7 +46,7 @@ uml_verify_dependency_manifest_product(
 # identifies no new build.
 set(_shared_manifest "${_fixture_root}/shared.tsv")
 file(WRITE "${_shared_manifest}"
-    "${_header}gpu\t1\tapple-gpu,other-gpu\thttps://example.invalid/gpu.git\t1111111\t.\t-\n${_zstd_row}")
+    "${_header}gpu\t1\tapple-gpu,other-gpu\thttps://example.invalid/gpu.git\t1111111\t.\t-\n${_lib_row}")
 uml_verify_dependency_manifest_product(
     SOURCE "${_source_manifest}"
     INSTALLED "${_shared_manifest}"
@@ -80,7 +80,7 @@ set(_series_manifest "${_fixture_root}/series.tsv")
 file(WRITE "${_series_manifest}" "${_header}${_gpu_row}"
     "stack\t1\tapple-gpu\thttps://example.invalid/stack.git\t5555555\t.\t"
     "rootfs-vulkan:patches/stack/series.tsv+patches/stack/series.tsv\n"
-    "${_zstd_row}"
+    "${_lib_row}"
     "net\t1\tios-network,apple-gpu-extra\thttps://example.invalid/net.git\t"
     "6666666\t.\tpatches/net/series.tsv\n")
 function(_expect_series product owned_expected layers_expected)
@@ -107,7 +107,7 @@ _expect_series(apple-gpu
 _expect_series(ios-network
     "net;/source/dependencies/patches/net/series.tsv"
     "/source/dependencies/patches/net/series.tsv")
-_expect_series(ios-compression "" "")
+_expect_series(other-product "" "")
 _expect_series(""
     "stack;/source/dependencies/patches/stack/series.tsv;net;/source/dependencies/patches/net/series.tsv"
     "/source/tools/rootfs/vulkan/patches/stack/series.tsv;/source/dependencies/patches/stack/series.tsv;/source/dependencies/patches/net/series.tsv")

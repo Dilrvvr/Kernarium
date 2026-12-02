@@ -149,7 +149,7 @@ index 680bce4bd8fa7a8117a57700cb840d3fe43a9f3a..80b4be00ac0bffe51e569a6682b2cf03
  static int sys_power_off_handler(struct sys_off_data *data)
  {
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 3c1e95c811b6f5a0d237723edd5148fd42d1f2e1..07c0695ddf9a836c63f53646bf2a2417fe96a240 100644
+index 355dd50c7784a7c1951c8d480fa20cf652909c18..922bba7dd13a2fc9cc86ef2388fae4369bd80924 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -52,6 +52,14 @@ _Static_assert(UML_ARM64_FAULT_EXECUTE == DARWIN_UML_FAULT_EXECUTE,

@@ -91,19 +91,12 @@ struct GuestSpacePauseTests {
     /// asked for.
     private final class PolicyEffects: BackgroundEffects {
         let log = CallLog()
-        let timer = ManualHoldTimer()
         let gpuHold: GuestGPUHold
-        var jobActive = false
-        var guestIsAndroid = false
-        var guestDisplayActive: Bool? = true
-        var automationHoldDelay: TimeInterval = 0
         var pictureInPictureCanStart = false
         var pictureInPictureActive = false
 
         init() {
-            gpuHold = GuestGPUHold(
-                gate: RecordingGate(log), timer: timer.timer
-            )
+            gpuHold = GuestGPUHold(gate: RecordingGate(log))
         }
 
         func flushGuest(until deadline: DispatchTime?) { log.add("flush") }
@@ -116,10 +109,6 @@ struct GuestSpacePauseTests {
         }
         func setBackgroundThrottle(_ enabled: Bool) {
             log.add("throttle \(enabled ? "on" : "off")")
-        }
-        func pressPowerKey() { log.add("power") }
-        func waitForGuestDisplayOff(until deadline: DispatchTime) -> Bool {
-            true
         }
         func stopPictureInPicture() { log.add("stop pip") }
         func keepScheduled(named name: String) -> any BackgroundCancellable {
@@ -151,7 +140,6 @@ struct GuestSpacePauseTests {
         let run: Run
         let effects: PolicyEffects
         let controller: BackgroundController
-        let jobEnds: Count
         let windowRefreshes: Count
 
         var stage: SpacePause.Stage? { pause.pause?.stage }
@@ -171,7 +159,6 @@ struct GuestSpacePauseTests {
         let controller = BackgroundController(
             effects: effects, mode: { mode }
         )
-        let jobEnds = Count()
         let windowRefreshes = Count()
         let source: @Sendable () -> UInt64
         if let harness {
@@ -184,7 +171,6 @@ struct GuestSpacePauseTests {
             freeSpace: source,
             run: run,
             controller: { controller },
-            endJob: { jobEnds.value += 1 },
             refreshWindow: { windowRefreshes.value += 1 },
             harness: harness,
             answerInterval: .milliseconds(10),
@@ -194,7 +180,7 @@ struct GuestSpacePauseTests {
         )
         return Rig(
             pause: pause, free: free, suspension: suspension, run: run,
-            effects: effects, controller: controller, jobEnds: jobEnds,
+            effects: effects, controller: controller,
             windowRefreshes: windowRefreshes
         )
     }
@@ -229,8 +215,7 @@ struct GuestSpacePauseTests {
         #expect(rig.suspension.log == ["suspend low space"])
         #expect(rig.controller.spaceHeld)
         #expect(rig.pause.holdsGuest)
-        // A job keeps a guest running, and a window shows one that runs.
-        #expect(rig.jobEnds.value == 1)
+        // A window shows a guest that runs, and this one does not.
         #expect(rig.windowRefreshes.value >= 1)
     }
 
@@ -423,7 +408,6 @@ struct GuestSpacePauseTests {
     func everyBackgroundModeLeavesAPausedGuestSuspended() async {
         for mode in BackgroundMode.allCases {
             let rig = makeRig(freeMebibytes: 800, mode: mode)
-            rig.effects.jobActive = true
             rig.effects.pictureInPictureCanStart = true
             rig.pause.runStarted()
             await until { rig.stage == .paused }
@@ -492,7 +476,6 @@ struct GuestSpacePauseTests {
         var delivered: [RunStop] = []
         let launcher = EmulatorLauncher(
             configuration: .load(),
-            job: BackgroundJob(scheduler: FakeJobScheduler()),
             deliverStop: { delivered.append($0) }
         )
         let latch = launcher.runBegan()

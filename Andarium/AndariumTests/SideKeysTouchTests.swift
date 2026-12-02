@@ -306,7 +306,7 @@ struct SideKeysTouchTests {
 
     // MARK: The tip's line for Install APK
 
-    private static let installLine = "To install an app, open Settings here and choose Install APK."
+    private static let installLine = "Install apps from Settings › Install APK."
 
     private var withoutApkInstall: Capabilities {
         var capabilities = Capabilities.device

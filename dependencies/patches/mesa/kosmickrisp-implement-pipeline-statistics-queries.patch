@@ -1766,7 +1766,7 @@ index dac32d3d0016066f07c35c801dba2731605d0e53..26e4f95ee17367dbed20e539d40fa7c0
  
  bool kk_nir_lower_custom_border(nir_shader *nir);
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 025dec3c0bb7ad948535e92f1b7023bd8013f174..b5e13a139311a7aa8710c74a114b89c39191daa5 100644
+index 394e3621a58f84dbcc59dc04836f4747529dafa0..087a94a0f25b16ee54b9d455dc8f4b0e820d01eb 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -100,6 +100,7 @@ kk_files = files(
@@ -1840,7 +1840,7 @@ index 025dec3c0bb7ad948535e92f1b7023bd8013f174..b5e13a139311a7aa8710c74a114b89c3
      test(
        'kosmickrisp_line_raster_cache',
        executable(
-@@ -530,4 +580,15 @@ if with_tests
+@@ -539,4 +589,15 @@ if with_tests
      ),
      suite : ['kosmickrisp'],
    )
@@ -5344,10 +5344,10 @@ index 798ca25210e5e1e7570762cf728c79895f43ce5a..f46081cdcf6de0167307e46ea4319e17
  
     uint32_t elsize_B = sizeof(struct poly_tess_point);
 diff --git a/src/poly/geometry.h b/src/poly/geometry.h
-index b9f1affa4b5c13a303277e26e2db9e219f6aa460..25160b8c0032d43f4a0c5ac4430592f4e22cb84b 100644
+index ecf6de938d73c1abfec841987a385d83c39d98b6..7af9e43226e2390c252629b7e8e64a14ac0a88ef 100644
 --- a/src/poly/geometry.h
 +++ b/src/poly/geometry.h
-@@ -762,15 +762,32 @@ poly_prefix_sum(local uint *scratch, global uint *buffer, uint len, uint words,
+@@ -795,15 +795,32 @@ poly_prefix_sum(local uint *scratch, global uint *buffer, uint len, uint words,
     }
  }
  
@@ -5382,7 +5382,7 @@ index b9f1affa4b5c13a303277e26e2db9e219f6aa460..25160b8c0032d43f4a0c5ac4430592f4
        }
     }
  }
-@@ -782,11 +799,11 @@ poly_increment_ia(global uint32_t *ia_vertices, global uint32_t *ia_primitives,
+@@ -815,11 +832,11 @@ poly_increment_ia(global uint32_t *ia_vertices, global uint32_t *ia_primitives,
                    enum mesa_prim prim, unsigned verts_per_patch)
  {
     poly_increment_counters(ia_vertices, vs_invocations, NULL,
