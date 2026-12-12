@@ -20,7 +20,10 @@ prints an invented report name on stderr. Other ``FAKE_*`` variables choose a
 failure: ADB (``never-ready``), CONSOLE (``silent`` after power off), AUTH
 (``missing`` line), AOT (``other-release``: the component is not entered;
 ``silent``: no line about it), FOCUS (``alert`` or ``stuck``), GUEST (``dies``)
-and LOCKED. ``FAKE_LAUNCH_STATES`` lists the launch state of each ``am start -W``
+and LOCKED. ``FAKE_START_DELAY`` holds the console's start line back that many
+seconds (``FAKE_START_LINE`` ``missing``: it never comes), and
+``FAKE_CODESIGN_SECONDS`` makes the signature check that slow.
+``FAKE_LAUNCH_STATES`` lists the launch state of each ``am start -W``
 in order (COLD when the list ends or names none): HOT prints no
 ``Displayed`` line, as a launch that resumes a running activity does on the
 guest, NONE prints no ``LaunchState`` line, and NOMARK reports COLD but logs
@@ -223,7 +226,12 @@ def launch(arguments: list[str]) -> int:
         print(refusal, flush=True)
         while True:
             time.sleep(0.1)
-    print("Andarium thermal state: phase=start state=nominal uptime=2.0", flush=True)
+    # An application that is slow to start, or that never says it started.
+    time.sleep(float(os.environ.get("FAKE_START_DELAY", "0")))
+    if os.environ.get("FAKE_START_LINE") != "missing":
+        # Recorded before it is printed: whoever has read the line acted after it.
+        record("start-line", [])
+        print("Andarium thermal state: phase=start state=nominal uptime=2.0", flush=True)
     if os.environ.get("FAKE_AUTH") != "missing":
         print("Kernarium: ADB authorization is off for this launch", flush=True)
     aot = os.environ.get("FAKE_AOT")
@@ -555,6 +563,7 @@ def main() -> int:
         return devicectl(arguments[1:])
     if tool == "codesign":
         record("codesign", arguments)
+        time.sleep(float(os.environ.get("FAKE_CODESIGN_SECONDS", "0")))
         return 0
     return {"iproxy": iproxy, "adb": adb, "idevicecrashreport": idevicecrashreport}[tool](arguments)
 

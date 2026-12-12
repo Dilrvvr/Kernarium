@@ -51,6 +51,34 @@ class SettingsTests(unittest.TestCase):
             },
         )
 
+    def test_an_authorized_adb_launch_states_no_authorization_setting(self) -> None:
+        # A release runtime, which a published package carries, is started
+        # without the setting; everything else is the default launch.
+        self.assertNotIn("KERNARIUM_ANDROID_ADB_AUTH", settings(adb_authorized=True))
+        self.assertEqual(
+            {n: v for n, v in settings().items() if n != "KERNARIUM_ANDROID_ADB_AUTH"},
+            settings(adb_authorized=True),
+        )
+
+    def test_the_authorization_setting_belongs_to_the_runner_s_own_option(self) -> None:
+        for adb_authorized in (False, True):
+            for value in ("0", "1"):
+                with self.subTest(adb_authorized=adb_authorized, value=value):
+                    with self.assertRaisesRegex(andarium.AndariumError, "authorized-adb"):
+                        settings(
+                            adb_authorized=adb_authorized,
+                            extra={"KERNARIUM_ANDROID_ADB_AUTH": value},
+                        )
+
+    def test_an_authorized_adb_launch_refuses_an_erased_guest(self) -> None:
+        for keywords in ({"erase": True}, {"extra": {"ANDARIUM_ERASE": "1"}}):
+            with self.subTest(keywords=keywords):
+                with self.assertRaisesRegex(andarium.AndariumError, "erase"):
+                    settings(adb_authorized=True, **keywords)
+        # The application erases on "1" alone, and only the option refuses it.
+        settings(adb_authorized=True, extra={"ANDARIUM_ERASE": "0"})
+        settings(erase=True)
+
     def test_a_run_that_tests_haptics_states_no_haptics_setting(self) -> None:
         # The application's own switch then decides, as for a person's launch.
         self.assertNotIn("ANDARIUM_HAPTICS", settings(haptics=True))

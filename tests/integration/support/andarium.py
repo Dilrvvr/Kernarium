@@ -27,7 +27,9 @@ __import__("sys").dont_write_bytecode = True
 from collections.abc import Mapping
 from dataclasses import dataclass
 import pathlib
+import plistlib  # noqa: E402
 import re
+from xml.parsers.expat import ExpatError  # noqa: E402
 
 import aot_start
 import ios_device
@@ -56,7 +58,11 @@ APPLICATION_ACTIVE_LINE = "Andarium: application active"
 APPLICATION_INACTIVE_LINE = "Andarium: application inactive"
 # Only the automation runtime reads the authorization setting, so its name in
 # the Android runtime's binary identifies that build.
-AUTOMATION_SYMBOL = b"KERNARIUM_ANDROID_ADB_AUTH"
+ADB_AUTH_SETTING = "KERNARIUM_ANDROID_ADB_AUTH"
+AUTOMATION_SYMBOL = ADB_AUTH_SETTING.encode()
+# "1", and nothing else, erases the test guest before its start
+# (LaunchOverrides in Andarium/AndariumCore/Sources/AndariumCore/Launch.swift).
+ERASE_SETTING = "ANDARIUM_ERASE"
 ANDROID_RUNTIME_FRAMEWORKS = ("KRuntime_Android_6_18_4K",)
 # Limits.runtimeMemoryRangeMiB caps requests at 1 TiB. The device may offer
 # less, in which case Andarium refuses an explicit size above its ceiling.
@@ -106,6 +112,19 @@ def require_automation_app(app: pathlib.Path) -> None:
                 "Kernarium/scripts/package-ios-frameworks.sh "
                 "--android-automation"
             )
+
+
+def require_launched_identifier(app: pathlib.Path) -> None:
+    """Refuse an application the run would not launch: one of another
+    identifier installs beside the one the runner launches, and the run would
+    measure that one."""
+    try:
+        with (app / "Info.plist").open("rb") as stream:
+            identifier = plistlib.load(stream).get("CFBundleIdentifier")
+    except (OSError, ValueError, ExpatError, AttributeError) as error:
+        raise AndariumError(f"cannot read the Info.plist of {app}: {error}") from None
+    if identifier != BUNDLE_ID:
+        raise AndariumError(f"{app} is {identifier!r}, but the runner launches {BUNDLE_ID!r}")
 
 
 def application_is_active(transcript: str) -> bool:
@@ -205,6 +224,7 @@ def settings_for(
     disk_size_gib: int | None = None,
     haptics: bool = False,
     jit_debugger: bool = False,
+    adb_authorized: bool = False,
     extra: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """The application settings for one run, without the child prefix.
@@ -215,6 +235,11 @@ def settings_for(
 
     The runtime's authorization setting is off because nobody is at the
     screen to answer the prompt; ``host_forward`` keeps that on loopback.
+    ``adb_authorized`` says the guest's data already trusts the adb server's
+    key (the prompt was answered once with "Always allow"): the launch then
+    states no authorization setting, which is how a release runtime, the only
+    one a published package carries, is started. An erase would remove that
+    trust, so the two are refused together.
     An automated run keeps the phone silent: the guest's haptics are off for
     it (``HAPTICS_SETTING``) unless ``haptics`` says the run tests them.
     """
@@ -233,8 +258,9 @@ def settings_for(
         "KERNARIUM_GUEST_MEMORY_MIB": str(memory_mib),
         "KERNARIUM_EXECUTION_ENGINE": engine,
         "KERNARIUM_HOST_FORWARD": host_forward(host_port),
-        "KERNARIUM_ANDROID_ADB_AUTH": "0",
     }
+    if not adb_authorized:
+        settings[ADB_AUTH_SETTING] = "0"
     if engine == "jit":
         # A device's engine is Andarium's JIT setting: the JIT where a debugger
         # prepared its memory and the gadgets otherwise, so the runtime's own
@@ -247,7 +273,7 @@ def settings_for(
         # attached; the application tells an attached debugger to leave.
         settings[JIT_SETTING] = "0"
     if erase:
-        settings["ANDARIUM_ERASE"] = "1"
+        settings[ERASE_SETTING] = "1"
     if disk_size_gib is not None:
         settings["KERNARIUM_ANDROID_DISK_SIZE_GIB"] = str(disk_size_gib)
     if not haptics:
@@ -257,9 +283,16 @@ def settings_for(
             raise AndariumError(f"not an application setting: {name!r}")
         if name == HAPTICS_SETTING:
             raise AndariumError(f"{name} is the runner's haptics option, not a setting")
+        if name == ADB_AUTH_SETTING:
+            raise AndariumError(f"{name} is the runner's authorized-adb option, not a setting")
         if name in settings:
             raise AndariumError(f"{name} is set by the runner's own options")
         settings[name] = value
+    if adb_authorized and settings.get(ERASE_SETTING) == "1":
+        raise AndariumError(
+            f"--authorized-adb cannot erase the test guest (--erase or {ERASE_SETTING}=1): "
+            "the erase removes the trust the run relies on"
+        )
     if jit_debugger:
         settings.setdefault(JIT_DEBUGGER_SETTING, "1")
     return settings

@@ -20,6 +20,7 @@ import io
 import json
 import os
 import pathlib
+import plistlib  # noqa: E402
 import random
 import re
 import socket
@@ -133,7 +134,7 @@ class Scratch:
         self.scenario.write_text(json.dumps(SCENARIO))
         self.runs = 0
 
-    def app(self, *, automation: bool) -> pathlib.Path:
+    def app(self, *, automation: bool, identifier: str = "com.imxieyi.andarium") -> pathlib.Path:
         binary = (
             self.root
             / "Andarium.app"
@@ -145,6 +146,8 @@ class Scratch:
         binary.write_bytes(
             b"x\0KERNARIUM_ANDROID_ADB_AUTH\0y" if automation else b"release runtime"
         )
+        with (binary.parents[2] / "Info.plist").open("wb") as stream:
+            plistlib.dump({"CFBundleIdentifier": identifier}, stream)
         return binary.parents[2]
 
     def run(
@@ -1183,6 +1186,100 @@ class AndroidRunnerTests(unittest.TestCase):
             [c["args"] for c in outcome.tool("adb")],
             [["disconnect", f"127.0.0.1:{outcome.host_port}"]],
         )
+
+    def test_an_authorized_adb_run_drives_a_release_runtime(self) -> None:
+        # The guest's data already trusts the adb server's key: the build may
+        # be a release runtime, the launch states no authorization setting and
+        # the run does not wait for the automation runtime's line.
+        outcome = self.run_android(
+            "--authorized-adb",
+            "--app",
+            str(self.scratch.app(automation=False)),
+            "--script",
+            str(self.scratch.script),
+            environment={"FAKE_AUTH": "missing"},
+        )
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertIs(outcome.summary["authorized_adb"], True)
+        self.assertEqual(len(outcome.devicectl("device", "install", "app")), 1)
+        (launch,) = outcome.tool("launch")
+        environment = launch["environment"]
+        self.assertNotIn("KERNARIUM_ANDROID_ADB_AUTH", environment)
+        self.assertEqual(
+            environment["KERNARIUM_HOST_FORWARD"], f"tcp:127.0.0.1:{outcome.host_port}-5555"
+        )
+        self.assertEqual(environment["ANDARIUM_GUEST_INSTANCE"], "runner-test")
+        self.assertEqual(outcome.summary["runtime_result"], 0)
+
+    def test_the_authorization_setting_stays_off_without_the_option(self) -> None:
+        outcome = self.run_android("--app", str(self.scratch.app(automation=True)))
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertIs(outcome.summary["authorized_adb"], False)
+        (launch,) = outcome.tool("launch")
+        self.assertEqual(launch["environment"]["KERNARIUM_ANDROID_ADB_AUTH"], "0")
+
+    def test_an_app_of_another_identifier_is_refused_before_anything_is_touched(self) -> None:
+        # It would install beside the application the runner launches, and the
+        # run would measure that one.
+        for arguments, automation in (([], True), (["--authorized-adb"], False)):
+            with self.subTest(arguments=arguments):
+                app = self.scratch.app(automation=automation, identifier="com.imxieyi.andarium.pal")
+                outcome = self.run_android(*arguments, "--app", str(app))
+                self.assertEqual(outcome.status, 1)
+                self.assertIn("'com.imxieyi.andarium.pal'", outcome.err)
+                self.assertIn("launches 'com.imxieyi.andarium'", outcome.err)
+                self.assertEqual(outcome.commands, [])
+                self.assertFalse(outcome.artifacts.exists())
+
+    def test_an_authorized_adb_run_waits_for_its_own_start_before_adb(self) -> None:
+        # A guest of an earlier launch may still hold the forwarded port and
+        # answers adb until the new launch has ended it.
+        outcome = self.run_android(
+            "--authorized-adb",
+            "--script",
+            str(self.scratch.script),
+            environment={"FAKE_AUTH": "missing", "FAKE_START_DELAY": "1.5"},
+        )
+        self.assertEqual(outcome.status, 0, outcome.err)
+        order = [c["tool"] for c in outcome.commands]
+        self.assertLess(order.index("start-line"), order.index("adb"))
+
+    def test_an_authorized_adb_run_that_never_starts_addresses_no_guest(self) -> None:
+        outcome = self.run_android(
+            "--authorized-adb",
+            "--launch-timeout",
+            "1",
+            environment={"FAKE_AUTH": "missing", "FAKE_START_LINE": "missing"},
+        )
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("did not report the start of its run within 1 seconds", outcome.err)
+        self.assertEqual(
+            [c["args"] for c in outcome.tool("adb")],
+            [["disconnect", f"127.0.0.1:{outcome.host_port}"]],
+        )
+
+    def test_an_authorized_adb_run_refuses_an_erased_guest(self) -> None:
+        # The erase would remove the trust the run relies on.
+        for erase in (["--erase"], ["--setting", "ANDARIUM_ERASE=1"]):
+            with self.subTest(erase=erase):
+                outcome = self.run_android("--authorized-adb", *erase)
+                self.assertEqual(outcome.status, 1)
+                self.assertIn("erase", outcome.err)
+                self.assertEqual(outcome.commands, [])
+                self.assertFalse(outcome.artifacts.exists())
+
+    def test_a_signature_check_that_does_not_end_is_bounded(self) -> None:
+        outcome = self.run_android(
+            "--app",
+            str(self.scratch.app(automation=True)),
+            "--install-timeout",
+            "1",
+            environment={"FAKE_CODESIGN_SECONDS": "4"},
+        )
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("timed out after 1 seconds", outcome.err)
+        self.assertEqual(outcome.devicectl("device", "install", "app"), [])
+        self.assertEqual(outcome.tool("launch"), [])
 
     def test_a_locked_device_is_not_touched(self) -> None:
         outcome = self.run_android(

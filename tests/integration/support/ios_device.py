@@ -321,6 +321,7 @@ def install_app(device: str, app: pathlib.Path, timeout: int) -> None:
         ["codesign", "--verify", "--deep", "--strict", str(app)],
         check=True,
         stdin=subprocess.DEVNULL,
+        timeout=timeout,
     )
     subprocess.run(
         device_command(
