@@ -40,6 +40,20 @@ legacy handovers, require the baseline counter layout and zero handovers.
   Do not add raw profiles, temporary paths, or a separate investigation
   document to the repository.
 
+## Release qualification
+
+[`qualify_judge.py`](qualify_judge.py) turns a release's performance runs into
+verdicts by the workloads, margins and floors in
+[`qualification.json`](qualification.json), a local baseline and the runs' result
+files, in the formats [`qualify_inputs.py`](qualify_inputs.py) documents;
+margins and floors are provisional until an A against A calibration, and
+measured numbers stay outside the repository. Its `receipt` command binds the
+verdicts to a clean commit, its accepted artifacts, the measured build and the
+published baseline, and `verify-receipt` clears an archive only against that
+baseline and the archive step's record of the same build. Nothing calls it
+yet: it belongs before an application archive, beside
+[`check-embedded-artifacts.py`](../../scripts/check-embedded-artifacts.py).
+
 ## Runners
 
 ```sh
