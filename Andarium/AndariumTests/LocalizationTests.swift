@@ -65,9 +65,9 @@ struct LocalizationTests {
     /// in the language, not in English, and keeps the name JIT.
     @Test(arguments: LocalizationTests.languages)
     func theJitNoteIsTranslatedAndKeepsTheName(language: String) {
-        let key: String.LocalizationValue = "JIT is experimental: faster at heavy work, but apps may start more slowly. 32-bit apps run much slower with JIT."
+        let key: String.LocalizationValue = "JIT is experimental: faster at heavy work, but apps may start more slowly."
         let english = text(key, table: "JIT", in: "en")
-        #expect(english == "JIT is experimental: faster at heavy work, but apps may start more slowly. 32-bit apps run much slower with JIT.")
+        #expect(english == "JIT is experimental: faster at heavy work, but apps may start more slowly.")
         let translated = text(key, table: "JIT", in: language)
         #expect(translated != english, "\(language) says it in English")
         #expect(translated.contains("JIT"), "\(language) lost the name JIT: \(translated)")
@@ -234,7 +234,10 @@ struct LocalizationTests {
 
     @Test(arguments: LocalizationTests.languages)
     func everyNoteOfTheReleasesIsTranslated(language: String) throws {
-        let releases = WhatsNewCatalog.load()
+        // The notes of this build, which bundles the JIT's, and those of a build without them, whose entries
+        // the JIT's can take the place of.
+        let url = try #require(Bundle.main.url(forResource: "WhatsNew", withExtension: "json"))
+        let releases = try WhatsNewCatalog.load() + WhatsNewCatalog.decode(Data(contentsOf: url))
         let notes = releases.flatMap(\.entries).flatMap { entry in
             [entry.title] + [entry.text].compactMap { $0 } + entry.points
         }

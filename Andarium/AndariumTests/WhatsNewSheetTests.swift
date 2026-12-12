@@ -25,7 +25,8 @@ struct WhatsNewSheetTests {
         let model = AppModel(
             guest: Guest.fresh(on: Self.host), host: Self.host,
             system: SystemInfo(
-                version: "17", release: "test", kernel: "Linux", architecture: "arm64", appVersion: "1.2 (19)"),
+                version: "17", release: "test", kernel: "Linux", architecture: "arm64", speech: 1,
+                appVersion: "1.2 (19)"),
             capabilities: .device, createRequirementBytes: 1)
         model.whatsNew.launch(
             releases: WhatsNewCatalog.load(), record: WhatsNewRecord(seenBuild: 16), currentBuild: 19,

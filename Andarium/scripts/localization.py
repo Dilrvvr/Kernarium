@@ -1002,6 +1002,29 @@ def check_whats_new(root: pathlib.Path, table: str, keys: set[str], problems: Pr
         problems.add(f"{table}.xcstrings", f"{key!r} is no note of {relative}")
 
 
+def check_whats_new_places(root: pathlib.Path, problems: Problems) -> None:
+    """The entry an addition follows or replaces is one of its release, as the notes stand when it is added."""
+    notes, additions = root / NOTE_FILES["WhatsNew"], root / NOTE_FILES["WhatsNewJIT"]
+    if not notes.is_file() or not additions.is_file():
+        return
+    ids = {
+        release.get("build"): {entry.get("id") for entry in release.get("entries", [])}
+        for release in read_json(notes)
+    }
+    for addition in read_json(additions):
+        build = addition.get("build")
+        held = ids.setdefault(build, set())
+        for field in ("after", "replaces"):
+            named = addition.get(field)
+            if named is not None and named not in held:
+                problems.add(
+                    NOTE_FILES["WhatsNewJIT"],
+                    f"`{field}` names {named!r}, no entry of build {build}",
+                )
+        held.discard(addition.get("replaces"))
+        held.update(entry.get("id") for entry in addition.get("entries", []))
+
+
 def check(root: pathlib.Path) -> list[str]:
     problems = Problems()
     english_only = check_english_only(root, problems)
@@ -1017,6 +1040,7 @@ def check(root: pathlib.Path) -> list[str]:
     check_info_plist(root, all_keys.get("InfoPlist", set()), problems)
     for table in NOTE_FILES:
         check_whats_new(root, table, all_keys.get(table, set()), problems)
+    check_whats_new_places(root, problems)
     check_english_texts(root, english_only, all_keys, problems)
     return problems.items
 

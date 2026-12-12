@@ -16,9 +16,15 @@
         "symbol": "display"
       },
       {
+        "id": "performance",
+        "title": "Performance",
+        "text": "Apps open up to 24% faster than in 1.2.",
+        "symbol": "speedometer"
+      },
+      {
         "id": "clipboard",
         "title": "Clipboard",
-        "text": "Copy and paste text between Android and this device. It is off until you turn it on in Capabilities on Home.",
+        "text": "Send text you copy on this device to Android’s clipboard with one tap.",
         "symbol": "doc.on.clipboard.fill"
       },
       {
@@ -29,6 +35,15 @@
         "place": "sessionSettings"
       },
       {
+        "id": "host-speech",
+        "title": "Text to speech",
+        "text": "Android can now speak with this device’s voices. Choose iOS voices in Android’s text-to-speech settings.",
+        "symbol": "speaker.wave.2.fill",
+        "requirement": {
+          "feature": "hostSpeech"
+        }
+      },
+      {
         "id": "apple-pencil",
         "title": "Apple Pencil",
         "text": "On iPad, Apple Pencil now works in Android as a stylus, with pressure and tilt.",
@@ -36,6 +51,12 @@
         "requirement": {
           "device": "pad"
         }
+      },
+      {
+        "id": "security-patch",
+        "title": "Security patch",
+        "text": "Android’s security patch level is now November 1, 2026.",
+        "symbol": "checkmark.shield.fill"
       },
       {
         "id": "build-20-fixes",

@@ -114,8 +114,8 @@ extension JitStatusLook {
 
     /// The note beneath the status, in every state of it.
     static let experimentalNote = String(
-        localized: "JIT is experimental: faster at heavy work, but apps may start more slowly. 32-bit apps run much slower with JIT.", table: "JIT",
-        comment: "The note beneath the JIT status on Home, in the footer style, shown in every state of the status: JIT is experimental; it is faster at heavy work, but apps may start more slowly with it, and 32-bit apps run much slower with it. JIT is a name and stays as it is.")
+        localized: "JIT is experimental: faster at heavy work, but apps may start more slowly.", table: "JIT",
+        comment: "The note beneath the JIT status on Home, in the footer style, shown in every state of the status: JIT is experimental; it is faster at heavy work, but apps may start more slowly with it. JIT is a name and stays as it is.")
 
     /// The control under the status where Home offers the call.
     static let turnOn = String(

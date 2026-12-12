@@ -273,11 +273,11 @@ struct WhatsNewRequirementTests {
     }
 
     /// Info's history lists every entry as written but the ones about a feature
-    /// the build lacks: the JIT's and the update notice's. The ones about a
+    /// the build lacks: the JIT's, the update notice's and the speech engine's. The ones about a
     /// feature the device or the settings decide stay, as written.
     @Test func theHistoryLeavesOutTheEntriesAboutAFeatureTheBuildLacks() {
         let built = Set(WhatsNewFeature.allCases.filter(\.decidedByBuild))
-        #expect(built == [.jit, .updateNotice])
+        #expect(built == [.jit, .updateNotice, .hostSpeech])
         for feature in WhatsNewFeature.allCases {
             let requirement = WhatsNewRequirement(feature: feature)
             #expect(requirement.isListed(by: { _ in true }), "\(feature)")
@@ -518,19 +518,39 @@ struct WhatsNewCatalogTests {
         }
     }
 
-    /// Build 20 (version 1.3) names its five features and its fixes, and the JIT's status follows Apple Pencil
+    /// Build 20 (version 1.3) names its eight features and its fixes, and the JIT's status follows Apple Pencil
     /// where the JIT's file is bundled and is not in the file of every build. The 1.1 note about 120 Hz sends
     /// people to Display, where the switch is.
     @Test func versionOnePointThreeNamesItsFeaturesAndPointsHighRefreshAtDisplay() throws {
         let current = try #require(bundledNotes().first { $0.build == 20 })
         #expect(current.version == "1.3 (20)")
         #expect(current.entries.map(\.id) == [
-            "profiles", "display", "clipboard", "port-forwarding", "apple-pencil", "jit-status", "build-20-fixes",
+            "profiles", "display", "performance", "clipboard", "port-forwarding", "host-speech", "apple-pencil",
+            "jit-status", "security-patch", "build-20-fixes",
         ])
         let everyBuild = try WhatsNewCatalog.decode(Data(contentsOf: notesFile()))
         #expect(try #require(everyBuild.first { $0.build == 20 }).entries.map(\.id) == [
-            "profiles", "display", "clipboard", "port-forwarding", "apple-pencil", "build-20-fixes",
+            "profiles", "display", "performance", "clipboard", "port-forwarding", "host-speech", "apple-pencil",
+            "security-patch", "build-20-fixes",
         ])
+        // One performance entry in each build, in the same place: the JIT's file words it for the builds that
+        // bundle it, in place of the one the file of every build holds.
+        for (release, text) in [
+            (try #require(everyBuild.first { $0.build == 20 }), "Apps open up to 24% faster than in 1.2."),
+            (
+                current,
+                "Apps open up to 24% faster than in 1.2. With JIT, they open up to 40% faster, and 32-bit apps run up to 99% faster."
+            ),
+        ] {
+            let performance = release.entries.filter { $0.id == "performance" }
+            #expect(performance.map(\.text) == [text])
+            #expect(performance.allSatisfy { $0.title == "Performance" && $0.requirement == nil })
+        }
+        // The speech engine's entry is asked of the Android release, so a release without the engine shows none.
+        let speech = try #require(current.entries.first { $0.id == "host-speech" })
+        #expect(speech.requirement == WhatsNewRequirement(feature: .hostSpeech))
+        #expect(speech.requirement?.isShown(by: { $0 == .hostSpeech }) == true)
+        #expect(speech.requirement?.isShown(by: { _ in false }) == false)
         let highRefresh = try #require(
             bundledNotes().first { $0.build == 16 }?.entries.first { $0.id == "high-refresh" })
         #expect(highRefresh.text?.hasSuffix("turn it on in Display on Home.") == true)
@@ -734,9 +754,17 @@ struct WhatsNewCatalogTests {
         return Data(#"[{"build": \#(build), \#(place)"entries": [\#(entries.joined(separator: ", "))]}]"#.utf8)
     }
 
+    private func replacement(_ build: Int, of replaced: String, _ ids: [String]) -> Data {
+        let entries = ids.map { #"{"id": "\#($0)", "title": "N\#($0)", "text": "T", "symbol": "bolt"}"# }
+        return Data(
+            #"[{"build": \#(build), "replaces": "\#(replaced)", "entries": [\#(entries.joined(separator: ", "))]}]"#
+                .utf8)
+    }
+
     /// A file of entries for a feature that only some builds carry sets them
-    /// after the entry it names, or first, in the release of its build; a build
-    /// without the file has the release as the notes write it.
+    /// after the entry it names, first, or in the place of an entry, in the
+    /// release of its build; a build without the file has the release as the
+    /// notes write it.
     @Test func anAdditionSetsItsEntriesWhereItSays() throws {
         let base = Data("[\(release(6, ["a", "b"])), \(release(7, ["c"]))]".utf8)
         func ids(_ file: Data?, build: Int = 6) throws -> [String] {
@@ -748,6 +776,10 @@ struct WhatsNewCatalogTests {
         #expect(try ids(addition(6, after: "b", ["x", "y"])) == ["a", "b", "x", "y"])
         #expect(try ids(addition(6, after: nil, ["x"])) == ["x", "a", "b"])
         #expect(try ids(addition(6, after: "a", ["x"]), build: 7) == ["c"])
+        // In the place of an entry: the release holds the new ones where it was, and not it.
+        #expect(try ids(replacement(6, of: "a", ["x"])) == ["x", "b"])
+        #expect(try ids(replacement(6, of: "b", ["x", "y"])) == ["a", "x", "y"])
+        #expect(try ids(replacement(6, of: "a", ["a"])) == ["a", "b"])
     }
 
     @Test func anAdditionThatCannotJoinTheNotesRefusesThem() {
@@ -760,6 +792,21 @@ struct WhatsNewCatalogTests {
         }
         #expect(throws: WhatsNewCatalog.Problem.duplicateEntry("a")) {
             try WhatsNewCatalog.decode(base, additions: [addition(6, after: "a", ["a"])])
+        }
+        #expect(throws: WhatsNewCatalog.Problem.additionReplacesNoEntry("z")) {
+            try WhatsNewCatalog.decode(base, additions: [replacement(6, of: "z", ["x"])])
+        }
+        // An entry that takes a place may not repeat an id the release keeps.
+        let two = Data("[\(release(6, ["a", "b"]))]".utf8)
+        #expect(throws: WhatsNewCatalog.Problem.duplicateEntry("b")) {
+            try WhatsNewCatalog.decode(two, additions: [replacement(6, of: "a", ["b"])])
+        }
+        let entry = #"{"id": "x", "title": "T", "text": "T", "symbol": "bolt"}"#
+        for place in [#""after": "a", "replaces": "a""#, #""replaces": null"#] {
+            #expect(throws: (any Error).self, Comment(rawValue: place)) {
+                try WhatsNewCatalog.decode(
+                    base, additions: [Data(#"[{"build": 6, \#(place), "entries": [\#(entry)]}]"#.utf8)])
+            }
         }
         #expect(throws: (any Error).self) {
             try WhatsNewCatalog.decode(

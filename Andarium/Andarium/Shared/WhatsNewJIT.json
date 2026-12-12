@@ -15,6 +15,18 @@
     ]
   },
   {
+    "build": 20,
+    "replaces": "performance",
+    "entries": [
+      {
+        "id": "performance",
+        "title": "Performance",
+        "text": "Apps open up to 24% faster than in 1.2. With JIT, they open up to 40% faster, and 32-bit apps run up to 99% faster.",
+        "symbol": "speedometer"
+      }
+    ]
+  },
+  {
     "build": 19,
     "after": "screen-area",
     "entries": [

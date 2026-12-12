@@ -1631,9 +1631,14 @@ final class AppModel {
             case .screenArea: offersScreenArea
             case .jit: offersJit
             case .updateNotice: offersUpdateNotice
+            case .hostSpeech: offersHostSpeech
             }
         }
     }
+
+    /// The Android release offers the speech engine that speaks with this
+    /// device's voices, which the notes about it say (`WhatsNewFeature.hostSpeech`).
+    var offersHostSpeech: Bool { system.supportsHostSpeech }
 
     /// The JIT is in this build, which Home's status and the notes about it
     /// say (`WhatsNewFeature.jit`): not the AltStore configuration's (`NO_JIT`).

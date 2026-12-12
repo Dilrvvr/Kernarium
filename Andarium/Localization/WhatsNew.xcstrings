@@ -291,6 +291,36 @@
         }
       }
     },
+    "Android can now speak with this device’s voices. Choose iOS voices in Android’s text-to-speech settings." : {
+      "comment" : "The body of the Text to speech entry in the release notes of version 1.3. \"iOS voices\" is the name of the speech engine as Android shows it in its text-to-speech settings. It is English in every language, so keep it exactly as written, in quotation marks where the language uses them. The person chooses the engine; it is never chosen automatically.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android ahora puede hablar con las voces de este dispositivo. Elige «iOS voices» en los ajustes de conversión de texto a voz de Android."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidの読み上げに、このデバイスの音声を使えるようになりました。Androidのテキスト読み上げの設定で“iOS voices”を選んでください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android现在可以使用此设备的语音朗读。请在Android的文字转语音设置中选择“iOS voices”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android現在可以使用此裝置的語音朗讀。請在Android的文字轉語音設定中選擇「iOS voices」。"
+          }
+        }
+      }
+    },
     "Android now fills the whole screen by default. Choose how much under Display on Home." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -378,6 +408,36 @@
         }
       }
     },
+    "Android’s security patch level is now November 1, 2026." : {
+      "comment" : "The body of the Security patch entry in the release notes of version 1.3. The date is the security patch level of Android, written as a date in the language.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El nivel de parche de seguridad de Android es ahora del 1 de noviembre de 2026."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのセキュリティパッチレベルが2026年11月1日になりました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android的安全补丁级别现在是2026年11月1日。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android的安全性修補程式等級現在是2026年11月1日。"
+          }
+        }
+      }
+    },
     "Android’s system libraries now run from code translated ahead of time, so Android runs faster." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -432,6 +492,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Apple Pencil"
+          }
+        }
+      }
+    },
+    "Apps open up to 24% faster than in 1.2." : {
+      "comment" : "The body of the Performance entry in the release notes of version 1.3, as a build without JIT shows it: how much faster apps open than in version 1.2, at most. Keep 1.2 and the number as written.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las apps se abren hasta un 24 % más rápido que en la versión 1.2."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バージョン1.2と比べて、アプリが最大24%速く開くようになりました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用打开速度比1.2最多快24%。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "應用程式開啟速度比1.2最多快24%。"
           }
         }
       }
@@ -548,35 +638,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "剪貼板"
-          }
-        }
-      }
-    },
-    "Copy and paste text between Android and this device. It is off until you turn it on in Capabilities on Home." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copia y pega texto entre Android y este dispositivo. Esta función está desactivada hasta que la actives en Inicio › Funciones."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidとこのデバイスの間でテキストをコピー＆ペーストできます。初期状態ではオフで、“ホーム”の“デバイス機能”でオンにできます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在Android与此设备之间拷贝和粘贴文本。默认关闭，可在“主页”的“设备功能”中打开。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在Android與此裝置之間拷貝和貼上文字。預設為關閉，可在「首頁」的「裝置功能」中開啟。"
           }
         }
       }
@@ -2002,6 +2063,36 @@
         }
       }
     },
+    "Performance" : {
+      "comment" : "The title of the entry that gives measured 1.3 speed numbers. A short noun, as the title of a settings group.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rendimiento"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "パフォーマンス"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "性能"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "效能"
+          }
+        }
+      }
+    },
     "Picture in Picture" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2321,6 +2412,36 @@
         }
       }
     },
+    "Security patch" : {
+      "comment" : "The title of the entry about Android's security patch level. Use the same term as the Security patch row in System info.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parche de seguridad"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セキュリティパッチ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全补丁"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全性修補程式"
+          }
+        }
+      }
+    },
     "Send feedback" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2349,6 +2470,36 @@
           }
         }
       }
+    },
+    "Send text you copy on this device to Android’s clipboard with one tap." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envía el texto que copies en este dispositivo al portapapeles de Android con un toque."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスでコピーしたテキストを、ワンタップでAndroidのクリップボードに送信できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此设备上拷贝的文本，轻点一下即可发送到Android的剪贴板。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此裝置上拷貝的文字，點一下即可傳送到Android的剪貼板。"
+          }
+        }
+      },
+      "comment" : "The body of the Clipboard entry in the release notes of version 1.3. After the person copies text on this device, a card with the system’s Paste button comes up over Android, and one tap on that button sends the text to Android’s clipboard. The person then pastes it inside Android."
     },
     "Share this device’s location with the virtual machine. It is off until you turn it on in Capabilities on Home." : {
       "extractionState" : "manual",
@@ -2491,6 +2642,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你撰寫的簡訊現在可以使用更多寄件者名稱"
+          }
+        }
+      }
+    },
+    "Text to speech" : {
+      "comment" : "The title of the entry about Android speaking with the voices of this device. The name of the feature, as Android names text to speech in its settings.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conversión de texto a voz"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "テキスト読み上げ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文字转语音"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文字轉語音"
           }
         }
       }

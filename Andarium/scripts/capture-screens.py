@@ -310,7 +310,7 @@ SHOTS: list[Shot] = [
         "home-jit-off",
         "Home",
         "home-jit-off",
-        "Home scrolled to Performance on a screen that shows 60 frames a second: JIT alone, off because no debugger prepared it, with the note under it that JIT is experimental: faster at heavy work, but apps may start more slowly, and 32-bit apps run much slower with it.",
+        "Home scrolled to Performance on a screen that shows 60 frames a second: JIT alone, off because no debugger prepared it, with the note under it that JIT is experimental: faster at heavy work, but apps may start more slowly.",
         dark=True,
     ),
     s(
@@ -1062,13 +1062,13 @@ SHOTS: list[Shot] = [
         "whatsnew-unsupported-open",
         "The notes of the update from build 12 on a 60 Hz screen with iOS 26, with the entries of builds 20 and 19 left out of the picture so that build 16's show: the Add to Home Screen entry, which that device does not show, is left out; the 120 Hz entry stays.",
         "-whatsNewFrom",
-        "13",
+        "16",
     ),
     s(
         "whatsnew-history",
         "What's New",
         "whatsnew-history",
-        "Info's What's New page, newest release first: the seven entries of 1.3 (20) are on top, above 1.2 (19)'s and build 16's notes.",
+        "Info's What's New page, newest release first: the entries of 1.3 (20) are on top, above 1.2 (19)'s and build 16's notes.",
     ),
     # The update notice of a sideloaded build (Preview/UpdatePreview.swift: a made-up version file read by the real rules)
     s(

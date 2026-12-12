@@ -343,9 +343,11 @@ controls are gated on runtime `Capabilities`.
   current build, suppressed in harness/test launches. An entry names the
   feature it is about in its `requirement`; Info's history and the ribbon leave
   out an entry about a feature the build lacks (`WhatsNewFeature.decidedByBuild`:
-  the JIT, the update notice). The notes about the JIT are an addition file,
-  `Shared/WhatsNewJIT.json` (`WhatsNewAddition`), with its own table, which
-  the AltStore configuration leaves out.
+  the JIT, the update notice, and text to speech, which the Android release
+  carries as `SystemInfo.supportsHostSpeech`). The notes about the JIT are an
+  addition file, `Shared/WhatsNewJIT.json` (`WhatsNewAddition`), with its own
+  table, which the AltStore configuration leaves out; its entries join a
+  release or take the place of one of its entries.
 
 ## Runtime
 

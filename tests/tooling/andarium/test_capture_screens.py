@@ -228,6 +228,24 @@ class CaptureLanguageTests(unittest.TestCase):
             self.assertIn(f"{shot}\t", listing.getvalue())
 
 
+class WhatsNewShotTests(unittest.TestCase):
+    """The shot that leaves out the newest releases counts their entries as the notes have them now."""
+
+    def test_the_unsupported_shot_starts_at_build_16(self):
+        script = load_script()
+        shot = next(shot for shot in script.SHOTS if shot.id == "whatsnew-open-unsupported")
+        notes = REPOSITORY / "Andarium/Andarium/Shared"
+        releases = script.json.loads((notes / "WhatsNew.json").read_text(encoding="utf-8"))
+        # The Preview bundles the JIT's file too. An addition that replaces an entry adds none.
+        additions = script.json.loads((notes / "WhatsNewJIT.json").read_text(encoding="utf-8"))
+        newer = sum(
+            len(release["entries"])
+            for release in releases + [a for a in additions if "replaces" not in a]
+            if release["build"] > 16
+        )
+        self.assertEqual(shot.args, ("-whatsNewFrom", str(newer)))
+
+
 class FeedbackShotTests(unittest.TestCase):
     """The shots of Send feedback need a Preview built with it; any other Preview skips them."""
 

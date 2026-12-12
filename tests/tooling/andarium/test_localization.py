@@ -1940,6 +1940,19 @@ class CheckTests(unittest.TestCase):
         }
         self.assertFinds("is no note of")
 
+    def test_a_jit_addition_follows_or_replaces_an_entry_of_its_release(self) -> None:
+        self.tree.whats_new = [{"build": 1, "entries": [{"id": "speed", "text": NOTE}]}]
+        addition = self.tree.whats_new_jit[0]
+        for field in ("after", "replaces"):
+            addition[field] = "speed"
+            self.assertEqual(self.problems(), [])
+            addition[field] = "sped"
+            self.assertFinds(f"`{field}` names 'sped'", "build 1")
+            del addition[field]
+        # An entry of another release is none of this one's.
+        addition.update(build=2, replaces="speed")
+        self.assertFinds("`replaces` names 'speed'", "build 2")
+
     def test_the_jit_notes_table_is_shown_as_written(self) -> None:
         note = "JIT does 100%% of the work."
         self.tree.files["WhatsNewJIT"]["strings"][note] = {

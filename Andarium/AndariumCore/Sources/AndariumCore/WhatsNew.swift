@@ -301,13 +301,17 @@ public enum WhatsNewFeature: String, Hashable, Decodable, Sendable, CaseIterable
     /// The update notice, on Home and in Info: only a build that names an
     /// update source has it.
     case updateNotice
+    /// Text to speech with the device's voices, an engine of the Android
+    /// release (`SystemInfo.supportsHostSpeech`): a release without it has no
+    /// engine to choose, so an entry about it is not shown.
+    case hostSpeech
 
     /// Whether the build decides the feature for good, not the device or the
     /// person's settings: a build without it has no reader for an entry about
     /// it, in Info as well as in the ribbon.
     public var decidedByBuild: Bool {
         switch self {
-        case .jit, .updateNotice: true
+        case .jit, .updateNotice, .hostSpeech: true
         case .addToHomeScreen, .sendFeedback, .screenArea: false
         }
     }
@@ -337,22 +341,34 @@ extension Decoder {
 /// Entries that a file of their own adds to a release of the notes, for a
 /// feature that only some builds carry: a build that has the feature bundles
 /// the file, and one that does not leaves it out, so the notes it carries hold
-/// no word of the feature.
+/// no word of the feature. An addition joins the release after one of its
+/// entries, or takes the place of one that a build with the feature words
+/// differently.
 public struct WhatsNewAddition: Decodable, Sendable {
     /// The build of the release the entries join.
     public let build: Int
     /// The id of the entry of that release that they follow, in the order
     /// the notes give; nil for entries that come first.
     public let after: String?
+    /// The id of an entry of that release whose place they take, so that a
+    /// build that bundles the file shows them and not it; nil for entries that
+    /// join the release. An addition that names it names no `after`.
+    public let replaces: String?
     public let entries: [WhatsNewEntry]
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case build, after, entries }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case build, after, replaces, entries }
 
     public init(from decoder: any Decoder) throws {
         try decoder.requireOnly(CodingKeys.self)
         let values = try decoder.container(keyedBy: CodingKeys.self)
         build = try values.decode(Int.self, forKey: .build)
         after = try values.decodeIfPresent(String.self, forKey: .after)
+        // A `null` would turn the replacement into an entry that comes first.
+        replaces = try values.contains(.replaces) ? values.decode(String.self, forKey: .replaces) : nil
+        guard after == nil || replaces == nil else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .replaces, in: values, debugDescription: "an addition follows an entry or takes its place")
+        }
         entries = try values.decode([WhatsNewEntry].self, forKey: .entries)
         guard !entries.isEmpty else {
             throw DecodingError.dataCorruptedError(
@@ -371,10 +387,11 @@ public enum WhatsNewCatalog {
         case duplicateEntry(String)
         case additionToNoRelease(build: Int)
         case additionAfterNoEntry(String)
+        case additionReplacesNoEntry(String)
     }
 
     /// The releases in `data`, with the entries of each file of `additions`
-    /// set where it says. A release at or before the last build without
+    /// set where it says, after an entry or in its place. A release at or before the last build without
     /// a record (`WhatsNewRules.buildBeforeRecords`) has no notes, a release
     /// with no entry is not written, and a build or an entry's id appears
     /// once, so a mistake fails the test that reads the bundled file.
@@ -387,7 +404,13 @@ public enum WhatsNewCatalog {
                 }
                 var entries = releases[index].entries
                 var position = 0
-                if let after = addition.after {
+                if let replaced = addition.replaces {
+                    guard let found = entries.firstIndex(where: { $0.id == replaced }) else {
+                        throw Problem.additionReplacesNoEntry(replaced)
+                    }
+                    entries.remove(at: found)
+                    position = found
+                } else if let after = addition.after {
                     guard let found = entries.firstIndex(where: { $0.id == after }) else {
                         throw Problem.additionAfterNoEntry(after)
                     }
