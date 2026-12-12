@@ -73,8 +73,16 @@ struct NoGoogleNoticeScreenTests {
         return nil
     }
 
+    /// The first node whose label starts with `prefix`, passing over image views that are no accessibility element.
+    ///
+    /// Such a view answers with its image's label, and nothing reads it out. UIKit remembers the words drawn in a
+    /// graphics context under the context's address, so an image made from a later context at that address is
+    /// labelled with them, and the words of a layer's text stay remembered: a spinner made on the recovery screen
+    /// has answered "No Google apps".
     private func labelled(_ prefix: String, in root: NSObject) -> NSObject? {
-        node(in: root) { $0.accessibilityLabel?.hasPrefix(prefix) == true }
+        node(in: root) {
+            !($0 is UIImageView && !$0.isAccessibilityElement) && $0.accessibilityLabel?.hasPrefix(prefix) == true
+        }
     }
 
     private func button(_ prefix: String, in root: NSObject) -> NSObject? {
