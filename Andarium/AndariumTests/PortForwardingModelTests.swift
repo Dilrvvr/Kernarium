@@ -3,7 +3,9 @@
 import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
 @testable import Andarium
 
 /// Port forwarding as the model plays it, with the scripted stand-in for the
@@ -484,5 +486,138 @@ struct PortForwardingModelTests {
         #expect(source.handed.first?.forwards == [web, game] && source.handed.first?.on == false)
         #expect(source.beganWhenHanded == [0], "the runtime holds the list before the first run begins")
         #expect(driver.begun.count == 1)
+    }
+}
+
+/// The Settings row as it is drawn: the value is the row's, centred like the
+/// chevron beside both lines, and goes under the title where they leave it no
+/// room.
+@Suite(.serialized)
+@MainActor
+struct PortForwardingRowTests {
+    /// The row drawn on white: the boxes of its ink from left to right, parted
+    /// by more than a word's space, with its size and spoken label.
+    private struct Drawn {
+        let parts: [CGRect]
+        let size: CGSize
+        let label: String
+    }
+
+    /// The row with one forward on, to this device only.
+    private func drawn(width: CGFloat, textSize: DynamicTypeSize) async throws -> Drawn {
+        let host = HostDevice(
+            name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
+            freeStorageBytes: 40_000_000_000)
+        let forward = PortForward(name: "SSH", transport: .tcp, androidPort: 22, devicePort: 2222)
+        var guest = Guest.fresh(on: host)
+        guest.portForwards = [forward]
+        let system = SystemInfo(
+            version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1")
+        let model = AppModel(guest: guest, host: host, system: system, capabilities: .device, createRequirementBytes: 1)
+        model.driver = StubDriver(plan: .normal)
+        model.phase = .running(.normal)
+        model.scriptedPortForwarding = ScriptedPortForwarding(forwards: [forward])
+
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let container = UIViewController()
+        lease.window.rootViewController = container
+        let row = UIHostingController(
+            rootView: PortForwardingRow {}
+                .environment(model)
+                .dynamicTypeSize(textSize)
+                .frame(width: width)
+                .background(Color.white))
+        row.overrideUserInterfaceStyle = .light
+        row.safeAreaRegions = []
+        let size = row.sizeThatFits(in: CGSize(width: width, height: 1000))
+        container.addChild(row)
+        row.view.frame = CGRect(origin: CGPoint(x: 0, y: 100), size: size)
+        container.view.addSubview(row.view)
+        row.didMove(toParent: container)
+        defer {
+            row.willMove(toParent: nil)
+            row.view.removeFromSuperview()
+            row.removeFromParent()
+        }
+        var label: String?
+        let deadline = ContinuousClock.now + .seconds(10)
+        repeat {
+            try await Task.sleep(for: .milliseconds(250))
+            row.view.layoutIfNeeded()
+            label = Self.spokenRow(in: row.view)
+        } while label == nil && ContinuousClock.now < deadline
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(bounds: row.view.bounds, format: format).image { _ in
+            _ = row.view.drawHierarchy(in: row.view.bounds, afterScreenUpdates: true)
+        }
+        return Drawn(parts: try Self.parts(of: image), size: size, label: try #require(label))
+    }
+
+    private static func spokenRow(in root: UIView) -> String? {
+        var seen = Set<ObjectIdentifier>()
+        func find(_ node: NSObject) -> String? {
+            guard seen.insert(ObjectIdentifier(node)).inserted else { return nil }
+            if node.isAccessibilityElement, let label = node.accessibilityLabel, label.contains("Port forwarding") {
+                return label
+            }
+            var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
+            if let view = node as? UIView { children += view.subviews }
+            // A plain loop: a lazy `compactMap` would call `find` twice for a child.
+            for child in children {
+                if let label = find(child) { return label }
+            }
+            return nil
+        }
+        return find(root)
+    }
+
+    /// `apart` is more than the space in "1 on" at the larger size and less
+    /// than the row's own spacing.
+    private static func parts(of image: UIImage, apart: CGFloat = 10) throws -> [CGRect] {
+        let picture = try #require(image.cgImage)
+        let width = picture.width, height = picture.height
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        pixels.withUnsafeMutableBytes { buffer in
+            let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        var boxes: [CGRect] = []
+        for x in 0..<width {
+            let inked = (0..<height).filter { y in
+                let pixel = (y * width + x) * 4
+                return pixels[pixel..<pixel + 3].contains { $0 < 235 }
+            }
+            guard let top = inked.first, let bottom = inked.last else { continue }
+            let column = CGRect(x: x, y: top, width: 1, height: bottom - top + 1)
+            if let last = boxes.last, column.minX - last.maxX <= apart * image.scale {
+                boxes[boxes.count - 1] = last.union(column)
+            } else {
+                boxes.append(column)
+            }
+        }
+        return boxes.map { $0.applying(CGAffineTransform(scaleX: 1 / image.scale, y: 1 / image.scale)) }
+    }
+
+    @Test(arguments: [DynamicTypeSize.large, .xxxLarge])
+    func theValueIsCentredBesideBothLinesAsTheChevronIs(textSize: DynamicTypeSize) async throws {
+        let row = try await drawn(width: 330, textSize: textSize)
+        try #require(row.parts.count == 4, "the icon, the two lines, the value and the chevron: \(row.parts)")
+        let value = row.parts[2], chevron = row.parts[3]
+        #expect(abs(value.midY - chevron.midY) <= 1, "value \(value), chevron \(chevron), row \(row.size)")
+        #expect(row.label == "Port forwarding, 1 on, This device only")
+    }
+
+    @Test func theValueGoesUnderTheTitleInANarrowRow() async throws {
+        let wide = try await drawn(width: 330, textSize: .large)
+        let narrow = try await drawn(width: 200, textSize: .large)
+        #expect(narrow.parts.count == 3, "the icon, the three lines and the chevron: \(narrow.parts)")
+        #expect(narrow.size.height > wide.size.height + 12, "\(narrow.size) against \(wide.size)")
+        #expect(narrow.label == "Port forwarding, 1 on, This device only")
     }
 }

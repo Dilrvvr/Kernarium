@@ -15,20 +15,26 @@ struct PortForwardingRow: View {
         Button(action: open) {
             HStack(spacing: 12) {
                 IconTile(symbol: "arrow.left.arrow.right")
-                VStack(alignment: .leading, spacing: 2) {
-                    // The value sits beside the title, or, when it does not fit there whole, under it.
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            title
-                            Spacer(minLength: 0)
-                            valueText(summary.value, singleLine: true)
-                        }
+                // The value is the row's, at its end and centred on it like the chevron, or, when
+                // the lines leave it no room there whole, under the title.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
-                            title
-                            valueText(summary.value, singleLine: false)
+                            // The priorities keep the reading order: title, value, second line.
+                            title.accessibilitySortPriority(2)
+                            if let audience = summary.audience { audienceLine(audience) }
                         }
+                        Spacer(minLength: 0)
+                        valueText(summary.value, singleLine: true)
+                            .accessibilitySortPriority(1)
                     }
-                    if let audience = summary.audience { audienceLine(audience) }
+                    VStack(alignment: .leading, spacing: 2) {
+                        title
+                        valueText(summary.value, singleLine: false)
+                            .font(.subheadline)
+                        if let audience = summary.audience { audienceLine(audience) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Image(systemName: "chevron.forward")
                     .font(.footnote.weight(.semibold))
@@ -49,7 +55,6 @@ struct PortForwardingRow: View {
         var isRed = false
         if case .notWorking = value { isRed = true }
         return Text(PortForwardWords.value(value))
-            .font(.subheadline)
             .foregroundStyle(isRed ? Color.red : Color(.secondaryLabel))
             .lineLimit(singleLine ? 1 : nil)
     }
