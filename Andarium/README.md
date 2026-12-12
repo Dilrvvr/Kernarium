@@ -382,22 +382,33 @@ show the end screen and require reopening the app.
   vsock 5557 (`HapticsProtocol`) while foregrounded; controlled by the
   per-guest Haptics switch or `ANDARIUM_HAPTICS=0` (neither governs game
   controller rumble).
-- **Clipboard.** Copies text between Android and the device's pasteboard over
-  vsock 5562 (`ClipboardProtocol`, state machine `ClipboardHost`, run glue
-  `ClipboardSync`). The per-guest Clipboard switch on Home and a release that
-  offers it fix the run's capability at start. Android's copies are written
-  while the app is in front. A sensitive one is written with iOS's local-only
-  and two-minute expiry options: the app requests that handling, and what
-  another device of the same account receives is iOS's to decide. The device's
-  pasteboard is read only where the person pastes: Cmd-V on a hardware
-  keyboard or Settings' system Paste control. A paste that cannot be made and a
-  tap of the control that went through each show a short notice. The link's
-  deadlines and its retry run only while the guest can be asked, in front or
-  kept running behind the screen for media (`PauseController.guestCanBeAsked`,
-  followed by `ClipboardSync`). Each resume gives a deadline its whole time
-  again and retries a waiting connection at once, so a pause does not end a
-  stream that survives it. Android's own autosuspend raises no signal and is
-  not covered.
+- **Clipboard.** Sends text copied on the device to Android over vsock 5562
+  (`ClipboardProtocol`, state machine `ClipboardHost`, run glue
+  `ClipboardSync`), in every run of a release that offers the clipboard.
+  Automatic sync is not offered (`ClipboardFeature`): Home has no Clipboard
+  switch, and the text Android reports is dropped on arrival, never written to
+  the device. Where sync is offered, the per-guest switch decides at start
+  whether Android's copies are written while the app is in front, a sensitive
+  one with iOS's local-only and two-minute expiry options (the app requests
+  that handling, and what another device of the same account receives is iOS's
+  to decide). The device's pasteboard is read only where the person pastes:
+  the system Paste control on a card over the session, which offers each new
+  copy made on the device (found from the pasteboard's change count and
+  whether it holds text, never by reading it; a copy made before the run is
+  not offered). The card goes after 8 seconds (not while VoiceOver or Switch
+  Control runs), on a tap or a close, when the next copy brings its own, or
+  when the app leaves the front. iOS pastes without a prompt only from an
+  opaque, uncovered control, so nothing over or around the card fades, covers
+  or scales it, and an offer closes open side keys. A card for whose control
+  iOS reports no size goes, as iOS draws that control blank. A paste that cannot be made and a tap of the control that went
+  through each show a short notice. Command-V is not claimed: keys go to
+  Android as typed.
+  The link's deadlines and its retry run only while the guest can be asked, in
+  front or kept running behind the screen for media
+  (`PauseController.guestCanBeAsked`, followed by `ClipboardSync`). Each
+  resume gives a deadline its whole time again and retries a waiting
+  connection at once, so a pause does not end a stream that survives it.
+  Android's own autosuspend raises no signal and is not covered.
 - **Speech.** An Android release that offers speech protocol version 1 can
   render speech with installed host voices over vsock 5564. The app sends the
   synthesized samples back to Android for playback. Speech has no app

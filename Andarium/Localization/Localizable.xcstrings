@@ -5797,7 +5797,7 @@
       }
     },
     "Clipboard" : {
-      "comment" : "The row under Capabilities that copies text between the virtual machine's clipboard and this device's, and the header of the Settings section with the Paste button.",
+      "comment" : "The row under Capabilities that copies text between the virtual machine's clipboard and this device's.",
       "localizations" : {
         "es" : {
           "stringUnit" : {
@@ -5993,8 +5993,37 @@
         }
       }
     },
+    "Copied on this device" : {
+      "comment" : "Caption on the card over Android that offers to send the text just copied on this device to Android. The system’s own Paste button is beside it. A short phrase, no full stop.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Texto copiado"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスでコピー"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备已拷贝"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此裝置已拷貝"
+          }
+        }
+      }
+    },
     "Copied to Android." : {
-      "comment" : "Short notice over Android after the Paste button in Settings sent this device’s text to Android’s clipboard. A one-line sentence.",
+      "comment" : "Short notice over Android after the Paste button on the card sent this device’s text to Android’s clipboard. A one-line sentence.",
       "localizations" : {
         "es" : {
           "stringUnit" : {
@@ -15068,6 +15097,35 @@
         }
       }
     },
+    "Sends the text to Android’s clipboard." : {
+      "comment" : "VoiceOver hint of the system Paste button on the card that offers a copy made on this device.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envía el texto al portapapeles de Android."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "テキストをAndroidのクリップボードに送信します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将文本发送到Android的剪贴板。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "將文字傳送到Android的剪貼板。"
+          }
+        }
+      }
+    },
     "Sent to Android" : {
       "localizations" : {
         "es" : {
@@ -17582,6 +17640,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "點一下勾選符號"
+          }
+        }
+      }
+    },
+    "Text copied on this device. Paste is at the top of the screen." : {
+      "comment" : "What VoiceOver says when the card with the system Paste button comes up over Android after a copy on this device. Paste is the name of the system’s button.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Texto copiado en este dispositivo. Pegar está en la parte superior de la pantalla."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスでテキストをコピーしました。“ペースト”は画面の上部にあります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已在此设备上拷贝文本。“粘贴”按钮在屏幕顶部。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已在此裝置上拷貝文字。「貼上」按鈕在螢幕頂端。"
           }
         }
       }

@@ -2,8 +2,8 @@
 
 import Foundation
 
-/// The keyboard rows K1 to K5x and the Paste control's C1a to C1b of 3.5. The
-/// outcomes K6 to K9 and C3 are in the procedures.
+/// The keyboard rows K1 to K5x and the Paste control's C1a to C1b of 3.5, and
+/// its offer, O1. The outcomes K6 to K9 and C3 are in the procedures.
 extension ClipboardHost {
     /// The C1a guard: whether the Paste control can start a tap.
     public var controlAvailable: Bool {
@@ -168,6 +168,27 @@ extension ClipboardHost {
             return tapCounter
         }
     }
+
+    /// Whether a copy on this device is to be offered to the person now (O1): the Paste control is available, the
+    /// pasteboard's count is not the run's baseline (H0a), not the count last offered and not the one the host
+    /// itself wrote, and the pasteboard holds text. Only the count and `hasStrings` are read, never the content.
+    /// A true answer marks the count as offered; the application asks on activation, when the link opens and while
+    /// it is in front.
+    public func pasteOfferDue() -> Bool {
+        turn {
+            guard controlAvailable else { return false }
+            let c = count()
+            guard c != offerBaseline, c != lastOffered, c != ownWriteCount, env.pasteboardHasStrings else {
+                return false
+            }
+            lastOffered = c
+            trace("O1", Int64(c))
+            return true
+        }
+    }
+
+    /// Whether a copy made before the run began is offered too. The owner's choice for 1.3: it is not.
+    public static let offersACopyFromBeforeTheRun = false
 
     /// C1b: the providers finished loading for `tapNo`. `body` is nil when
     /// they hold no text.

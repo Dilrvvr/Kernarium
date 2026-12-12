@@ -510,7 +510,7 @@ struct CapabilitiesSection: View {
     /// to switch (an iPad, a Mac and the Simulator have none, and a switch
     /// that could do nothing is not shown), and Bluetooth only where it is
     /// offered (`AppModel.bluetoothOffered`), and Clipboard only where the
-    /// release offers it (`AppModel.clipboardOffered`).
+    /// version and the release offer it (`AppModel.clipboardRowShown`).
     static func rows(hapticsAvailable: Bool, bluetoothOffered: Bool, clipboardOffered: Bool = false) -> [Row] {
         Row.allCases.filter { row in
             switch row {
@@ -527,7 +527,7 @@ struct CapabilitiesSection: View {
             HomeSection(title: "Capabilities") {
                 let rows = Self.rows(
                     hapticsAvailable: model.hapticsAvailable, bluetoothOffered: model.bluetoothOffered,
-                    clipboardOffered: model.clipboardOffered)
+                    clipboardOffered: model.clipboardRowShown)
                 ForEach(Array(rows.enumerated()), id: \.element) { index, row in
                     if index > 0 { RowDivider() }
                     switch row {
@@ -631,7 +631,8 @@ struct BluetoothRow: View {
 
 /// Text copied in Android and on this device, from the next start. The switch
 /// is read when the guest starts and never during a run, so it is on Home,
-/// which shows only while no guest runs.
+/// which shows only while no guest runs. Drawn only where automatic sync is
+/// offered (`ClipboardFeature`).
 struct ClipboardRow: View {
     @Environment(AppModel.self) private var model
 

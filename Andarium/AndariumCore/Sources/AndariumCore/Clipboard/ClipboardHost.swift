@@ -166,6 +166,11 @@ public final class ClipboardHost {
     /// S: the run's capability, fixed when the run starts.
     public let capability: Bool
 
+    /// Whether Android's copies reach this device, fixed when the run starts. While false a report keeps only its
+    /// place in the order: its text is dropped on arrival and nothing is staged, written or cleared. The device's own
+    /// text still goes to Android.
+    public let receivesAndroidCopies: Bool
+
     // Link.
     var link = Link.off
     var backoffDelay = Limits.firstBackoff
@@ -205,6 +210,10 @@ public final class ClipboardHost {
     var ownWriteCount: Int?
     var lastWriteSensitive = false
     var lastWriteTime: Int64?
+    /// The count when the run's clipboard started (H0a): the copy of a run that began with it is not offered.
+    var offerBaseline: Int?
+    /// The count of the copy last offered to the Paste control: a copy is offered once.
+    var lastOffered: Int?
 
     // Reports.
     var held: Report?
@@ -241,8 +250,9 @@ public final class ClipboardHost {
     /// focusGen than their tags (I6(a)); stays 0.
     var staleDeliveries = 0
 
-    public init(capability: Bool, environment: any ClipboardHostEnvironment) {
+    public init(capability: Bool, receivesAndroidCopies: Bool, environment: any ClipboardHostEnvironment) {
         self.capability = capability
+        self.receivesAndroidCopies = receivesAndroidCopies
         env = environment
     }
 
@@ -443,8 +453,11 @@ public final class ClipboardHost {
     /// a restart inside the run.
     public func guestWillStart() {
         turn {
+            guard capability else { return }
+            // The first start of the run: the offer's baseline, once for the run.
+            if offerBaseline == nil, !Self.offersACopyFromBeforeTheRun { offerBaseline = count() }
             // S = On and baseCount is not a count.
-            guard capability, baseCount.count == nil else { return }
+            guard baseCount.count == nil else { return }
             baseCount = .count(count())
             trace("H0a", Int64(count()))
         }
@@ -705,6 +718,8 @@ public final class ClipboardHost {
 
     /// H9a, H9r, H9b and H9c: CLIP and NOTICE.
     func receive(_ report: Report) {
+        var report = report
+        if !receivesAndroidCopies { report.body = nil }
         // H9r: the one release of a deferred NOTICE.
         if report.kind == .clip, report.release, report.seq == androidSeq, deferred == report.seq {
             trace("H9r", id: report.seq)

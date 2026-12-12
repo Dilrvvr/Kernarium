@@ -4,6 +4,7 @@ import AndariumCore
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import os
 
 /// What the Paste control needs of the run's clipboard (`ClipboardSync`).
 @MainActor
@@ -18,8 +19,8 @@ protocol ClipboardPasting: AnyObject {
 }
 
 /// The load of one tap of the Paste control: the plain text of the first
-/// provider (item zero), and its HTML where it has that too; a copy whose first
-/// item has no text has nothing to paste, whatever its other items hold. This is the one
+/// provider that has text, and its HTML where it has that too; a copy with no
+/// text in any item has nothing to paste. This is the one
 /// place the device's pasteboard content is read for the control, and iOS
 /// shows no prompt for it because the person tapped the system's control.
 /// `done` is called once, on the main actor, unless the load was cancelled,
@@ -34,7 +35,7 @@ final class ClipboardPasteLoad {
     private var finished = false
 
     func start(providers: [NSItemProvider], done: @escaping @MainActor (ClipboardFrame.Body?) -> Void) {
-        guard let provider = providers.first, provider.canLoadObject(ofClass: NSString.self) else {
+        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
             finish(nil, done)
             return
         }
@@ -90,11 +91,17 @@ final class ClipboardPasteLoad {
 }
 
 /// The system's Paste control, which reads the pasteboard on the person's tap
-/// without a prompt, wired to the run's clipboard. Its label is the system's.
+/// without a prompt, wired to the run's clipboard. Its label is the system's;
+/// `hint` is the one thing said beside it to VoiceOver.
 struct ClipboardPasteControl: UIViewRepresentable {
     let paste: any ClipboardPasting
+    var hint: String?
+    /// iOS reported no size for the control, so it would draw no button: what holds it takes it away.
+    var unavailable: () -> Void = {}
 
-    func makeUIView(context: Context) -> ClipboardPasteTarget { ClipboardPasteTarget(paste: paste) }
+    func makeUIView(context: Context) -> ClipboardPasteTarget {
+        ClipboardPasteTarget(paste: paste, hint: hint, unavailable: unavailable)
+    }
 
     func updateUIView(_ view: ClipboardPasteTarget, context: Context) { view.paste = paste }
 
@@ -106,27 +113,47 @@ struct ClipboardPasteControl: UIViewRepresentable {
 /// The control and the object it pastes to: a view that takes plain text and
 /// starts one load for each tap.
 final class ClipboardPasteTarget: UIView {
-    /// What the row gets when the system reports no size for the control, as the Simulator does: enough to touch.
-    static let fallbackSize = CGSize(width: 160, height: 44)
+    /// What the row gets while the system reports no size for the control: room for its words, and no less than the
+    /// control's own height, below which iOS draws it blank and ignores taps.
+    static let fallbackSize = CGSize(width: 100, height: 35)
+    /// How often, and how many times, the control is asked for its size after it is in a window: the system reports
+    /// it a moment later and lays nothing out when it does. The control stays hidden until it is laid out at that
+    /// size, so it is never tappable anywhere else; after the last check it shows where it is. A control the system
+    /// still reports no size for stays hidden and is `unavailable`: iOS has then drawn it blank and dead.
+    static let sizeCheckInterval = DispatchTimeInterval.milliseconds(50)
+    static let sizeChecks = 40
+
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Andarium", category: "clipboard")
 
     var paste: any ClipboardPasting
+    let unavailable: () -> Void
     private let control: UIPasteControl
     private let controlSize: () -> CGSize
-    private var measured = CGSize.zero
+    /// The size the layout was last asked for.
+    private(set) var measured = CGSize.zero
     private var load: ClipboardPasteLoad?
 
     /// `controlSize` is how the control's own size is read: the control's, unless a test gives another.
-    init(paste: any ClipboardPasting, controlSize: (() -> CGSize)? = nil) {
+    init(
+        paste: any ClipboardPasting, hint: String? = nil, controlSize: (() -> CGSize)? = nil,
+        unavailable: @escaping () -> Void = {}
+    ) {
         self.paste = paste
+        self.unavailable = unavailable
         let configuration = UIPasteControl.Configuration()
-        configuration.displayMode = .iconAndLabel
+        // As near the notices' bordered Dismiss as the system draws this control: their words on their fill, in
+        // the same capsule. It is taller than theirs: below 34 points iOS draws it blank and ignores taps.
+        configuration.displayMode = .labelOnly
         configuration.cornerStyle = .capsule
+        configuration.baseBackgroundColor = NoticeBacking.borderedFill
+        configuration.baseForegroundColor = NoticeBacking.buttonWords
         let system = UIPasteControl(configuration: configuration)
         control = system
         self.controlSize = controlSize ?? { system.intrinsicContentSize }
         super.init(frame: .zero)
         pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.plainText.identifier])
         control.target = self
+        control.accessibilityHint = hint
         control.translatesAutoresizingMaskIntoConstraints = false
         addSubview(control)
         NSLayoutConstraint.activate([
@@ -143,7 +170,40 @@ final class ClipboardPasteTarget: UIView {
     /// The control's own size, or the fallback while the system reports none.
     override var intrinsicContentSize: CGSize {
         let size = controlSize()
-        return size.width > 0 && size.height > 0 ? size : Self.fallbackSize
+        return Self.isReported(size) ? size : Self.fallbackSize
+    }
+
+    private static func isReported(_ size: CGSize) -> Bool { size.width > 0 && size.height > 0 }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else { return }
+        control.isHidden = true
+        awaitSize(checksLeft: Self.sizeChecks)
+    }
+
+    private func awaitSize(checksLeft: Int) {
+        guard window != nil else { return }
+        remeasure()
+        let size = controlSize()
+        let placed = Self.isReported(size) && abs(bounds.width - size.width) < 1 && abs(bounds.height - size.height) < 1
+        guard !placed, checksLeft > 0 else {
+            if Self.isReported(size) {
+                control.isHidden = false
+            } else {
+                Self.logger.error("iOS reported no size for the Paste control; the offer ends")
+                unavailable()
+            }
+            return
+        }
+        // After minutes suspended, iOS can leave a new control blank until its target is set again.
+        if !Self.isReported(size), checksLeft.isMultiple(of: 10) {
+            control.target = nil
+            control.target = self
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.sizeCheckInterval) { [weak self] in
+            self?.awaitSize(checksLeft: checksLeft - 1)
+        }
     }
 
     override func layoutSubviews() {
@@ -164,12 +224,15 @@ final class ClipboardPasteTarget: UIView {
     override func paste(itemProviders: [NSItemProvider]) { tapped(itemProviders) }
 
     func tapped(_ providers: [NSItemProvider]) {
+        let paste = paste
         guard let tapNo = paste.pasteControlActivated() else { return }
         let load = ClipboardPasteLoad()
         self.load = load
-        paste.pasteControlLoading(cancel: { [weak load] in load?.cancel() })
-        load.start(providers: providers) { [weak self] body in
-            guard let self else { return }
+        // The tap ends the Paste card, which takes this view with it, so the load belongs to the tap and not to the
+        // view: the run's clipboard holds it (and can cancel it) until it ends, and the answer goes to the
+        // clipboard this tap was made on.
+        paste.pasteControlLoading(cancel: { load.cancel() })
+        load.start(providers: providers) { body in
             paste.pasteControlLoaded(tapNo: tapNo, body: body)
         }
     }

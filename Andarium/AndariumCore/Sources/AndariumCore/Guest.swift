@@ -38,8 +38,8 @@ public struct Guest: Equatable, Codable, Sendable {
     /// switch existed.
     public var bluetooth: Bool
     /// The person's choice to copy text between the guest's clipboard and this
-    /// device's, read when the guest starts and never during a run
-    /// (`ClipboardStart`). Off for a new guest and for one stored before the
+    /// device's, read when the guest starts and never during a run, and only
+    /// where automatic sync is offered (`ClipboardFeature`). Off for a new guest and for one stored before the
     /// switch existed.
     public var clipboard: Bool
     /// The person's choice to let the guest play its haptics (Android's

@@ -31,7 +31,8 @@ final class SystemPasteboard: ClipboardPasteboard {
     var numberOfItems: Int { pasteboard.numberOfItems }
     var hasStrings: Bool { pasteboard.hasStrings }
 
-    /// Item zero only: the first item is the copy, and another item's text was never meant for Android.
+    /// Item zero only, for the key gate's paste; the Paste control takes the first item that has text
+    /// (`ClipboardPasteLoad`).
     func readText() -> ClipboardFrame.Body? {
         let zero = IndexSet(integer: 0)
         return Self.body(
@@ -119,9 +120,12 @@ nonisolated struct ClipboardConnector: GuestStreamOpener {
 /// one at a time on the main thread, and the machine's deadlines run from one
 /// timer that exists only while one is due.
 ///
-/// The key outcomes (a paste that could not be made, a tap that was
-/// confirmed) are slots: `pasteFailed` and `pasteConfirmed` do nothing until
-/// something is attached to them.
+/// The outcomes (a paste that could not be made, a tap that was confirmed) and
+/// the offer of the Paste control (a copy on this device is there to send, and
+/// the offer is over) are slots: they do nothing until something is attached to
+/// them. While the application is in front the pasteboard's change count is
+/// looked at once a second, for the offer: the count and whether it holds text,
+/// never the text.
 @MainActor
 final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Andarium", category: "clipboard")
@@ -129,18 +133,32 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     /// Called for a paste that could not be made (K8) and for a tap that was confirmed (C3).
     var pasteFailed: (@MainActor () -> Void)?
     var pasteConfirmed: (@MainActor () -> Void)?
+    /// Called when a copy on this device is to be offered to the Paste control (O1), and when what was offered is
+    /// over: the control was tapped, the application left the front, the guest cannot be asked or the link is gone.
+    var pasteOffered: (@MainActor () -> Void)?
+    var pasteOfferEnded: (@MainActor () -> Void)?
+    /// Whether the person can be shown an offer now. It is asked before a copy is marked as offered, so a copy that
+    /// came while it said no is offered when it says yes.
+    var canOffer: (@MainActor () -> Bool)?
+
+    /// How often the pasteboard's change count is looked at while the application is in front. Another application's
+    /// copy raises no notification.
+    static let offerPollMilliseconds = 1_000
 
     private(set) var host: ClipboardHost!
     private let bridge: Bridge
     private var timer: DispatchSourceTimer?
     private var timerDue: Int64?
+    private var offerPoll: DispatchSourceTimer?
     private var cancelLoad: (() -> Void)?
+    private var guestPaused = false
+    private var offerUp = false
     private var stopped = false
 
     /// `deliver` hands a key to Android (it must not come back through the gate).
     /// `makeLink` builds the connection, which reports its events to the handler it is given.
     init(
-        capability: Bool, pasteboard: (any ClipboardPasteboard)? = nil,
+        capability: Bool, receivesAndroidCopies: Bool, pasteboard: (any ClipboardPasteboard)? = nil,
         deliver: @escaping (UInt32, Bool) -> Void,
         clock: @escaping () -> Int64 = { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) },
         continuousClock: @escaping () -> Int64 = {
@@ -151,8 +169,9 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         }
     ) {
         bridge = Bridge(
-            pasteboard: pasteboard ?? SystemPasteboard(), deliver: deliver, clock: clock, continuousClock: continuousClock)
-        host = ClipboardHost(capability: capability, environment: bridge)
+            pasteboard: pasteboard ?? SystemPasteboard(), deliver: deliver, clock: clock,
+            continuousClock: continuousClock)
+        host = ClipboardHost(capability: capability, receivesAndroidCopies: receivesAndroidCopies, environment: bridge)
         bridge.sync = self
         bridge.link = makeLink { [weak self] event in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.linkEvent(event) } }
@@ -166,10 +185,15 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     /// H1.
     func guestDidBoot() { run { host.guestDidBoot() } }
     /// H5: the run ends, or the guest restarts. Nothing arrives after it.
-    func guestDidStop() { run { host.guestDidStop() } }
+    func guestDidStop() {
+        run { host.guestDidStop() }
+        endOffer()
+    }
     func setGuestPaused(_ paused: Bool) {
+        guestPaused = paused
         bridge.link?.setPaused(paused)
         run { host.setGuestPaused(paused) }
+        if paused { endOffer() }
     }
 
     /// The bridge's deadlines and retry run only while the guest can be asked, and `pause` says when that changes,
@@ -179,14 +203,24 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         pause.onGuestCanBeAskedChanged = { [weak self] canBeAsked in self?.setGuestPaused(!canBeAsked) }
         setGuestPaused(!pause.guestCanBeAsked)
     }
-    func willResignActive() { run { host.willResignActive() } }
-    func didBecomeActive() { run { host.didBecomeActive() } }
+    func willResignActive() {
+        stopOfferPoll()
+        endOffer()
+        run { host.willResignActive() }
+    }
 
-    /// The run is over for good: the connection and the timer go.
+    func didBecomeActive() {
+        run { host.didBecomeActive() }
+        startOfferPoll()
+        checkOffer()
+    }
+
+    /// The run is over for good: the connection and the timers go.
     func stop() {
         stopped = true
         timer?.cancel()
         timer = nil
+        stopOfferPoll()
         bridge.link?.close()
     }
 
@@ -196,10 +230,63 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         switch event {
         case .opened: run { host.linkOpened() }
         case .attemptFailed: run { host.linkAttemptFailed() }
-        case .lost: run { host.linkLost() }
-        case .malformed: run { host.protocolError() }
-        case .frame(let frame): run { host.received(frame) }
+        case .lost:
+            run { host.linkLost() }
+            endOffer()
+        case .malformed:
+            run { host.protocolError() }
+            endOffer()
+        case .frame(let frame):
+            run { host.received(frame) }
+            // The frame that makes Android eligible is the moment the link is usable: a copy that waited for it.
+            checkOffer()
         }
+    }
+
+    // MARK: The offer
+
+    private func startOfferPoll() {
+        guard offerPoll == nil, !stopped else { return }
+        let poll = DispatchSource.makeTimerSource(queue: .main)
+        let interval = DispatchTimeInterval.milliseconds(Self.offerPollMilliseconds)
+        poll.schedule(deadline: .now() + interval, repeating: interval)
+        poll.setEventHandler { [weak self, weak poll] in
+            MainActor.assumeIsolated {
+                guard let self else {
+                    poll?.cancel()
+                    return
+                }
+                self.checkOffer()
+            }
+        }
+        offerPoll = poll
+        poll.resume()
+    }
+
+    private func stopOfferPoll() {
+        offerPoll?.cancel()
+        offerPoll = nil
+    }
+
+    /// Asks the machine whether a copy on this device is to be offered now, and says so when it is; ends the offer
+    /// when the control can no longer start a tap. The poll, the application's activation and the link's frames
+    /// call it.
+    func checkOffer() {
+        guard !stopped else { return }
+        guard host.controlAvailable else {
+            endOffer()
+            return
+        }
+        guard !guestPaused, canOffer?() != false, run({ host.pasteOfferDue() }) else { return }
+        offerUp = true
+        pasteOffered?()
+    }
+
+    /// What was offered is over: said once, until the next offer.
+    private func endOffer() {
+        guard offerUp else { return }
+        offerUp = false
+        pasteOfferEnded?()
     }
 
     // MARK: GuestKeyGate
@@ -215,9 +302,15 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
 
     // MARK: ClipboardPasting
 
-    func pasteControlActivated() -> Int? { run { host.pasteControlActivated() } }
+    /// A tap ends the offer, whether it can start a load or not: the card has done what it was for.
+    func pasteControlActivated() -> Int? {
+        endOffer()
+        return run { host.pasteControlActivated() }
+    }
     func pasteControlLoading(cancel: @escaping () -> Void) { cancelLoad = cancel }
-    func pasteControlLoaded(tapNo: Int, body: ClipboardFrame.Body?) { run { host.pasteControlLoaded(tapNo: tapNo, body: body) } }
+    func pasteControlLoaded(tapNo: Int, body: ClipboardFrame.Body?) {
+        run { host.pasteControlLoaded(tapNo: tapNo, body: body) }
+    }
 
     // MARK: Time
 
@@ -267,7 +360,8 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         private let continuousClock: () -> Int64
 
         init(
-            pasteboard: any ClipboardPasteboard, deliver: @escaping (UInt32, Bool) -> Void, clock: @escaping () -> Int64,
+            pasteboard: any ClipboardPasteboard, deliver: @escaping (UInt32, Bool) -> Void,
+            clock: @escaping () -> Int64,
             continuousClock: @escaping () -> Int64
         ) {
             self.pasteboard = pasteboard
@@ -298,5 +392,22 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         }
         /// Row ids, kinds and counts only: never the text.
         func trace(_ line: String) { ClipboardSync.logger.debug("\(line, privacy: .public)") }
+    }
+}
+
+extension ClipboardSync {
+    /// The run's clipboard offers the Paste control on the model's card: a copy on this device raises it (not while
+    /// Settings covers it), and the end of the offer takes it down.
+    func offer(on model: AppModel) {
+        pasteOffered = { [weak model] in model?.offerClipboardPaste() }
+        pasteOfferEnded = { [weak model] in model?.endClipboardOffer() }
+        canOffer = { [weak model] in model?.session.reader.settingsOpen == 0 }
+    }
+
+    /// The offer's slots are cleared: the run is over.
+    func stopOffering() {
+        pasteOffered = nil
+        pasteOfferEnded = nil
+        canOffer = nil
     }
 }

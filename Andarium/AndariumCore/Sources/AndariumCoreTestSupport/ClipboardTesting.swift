@@ -503,11 +503,13 @@ public final class ClipboardRig {
     /// Frames that failed the codec, either way.
     public private(set) var codecFailures: [ClipboardProtocol.Failure] = []
 
-    public init(capability: Bool = true, guest: FakeClipboardGuest = FakeClipboardGuest()) {
+    public init(
+        capability: Bool = true, receivesAndroidCopies: Bool = true, guest: FakeClipboardGuest = FakeClipboardGuest()
+    ) {
         let env = FakeClipboardEnvironment()
         self.env = env
         self.guest = guest
-        host = ClipboardHost(capability: capability, environment: env)
+        host = ClipboardHost(capability: capability, receivesAndroidCopies: receivesAndroidCopies, environment: env)
     }
 
     /// H0a and H1.

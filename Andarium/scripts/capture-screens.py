@@ -1477,6 +1477,13 @@ SHOTS: list[Shot] = [
         dark=True,
     ),
     s(
+        "session-clipboard-offer",
+        "Guest",
+        "session-clipboard-offer",
+        "The card over the running guest that offers the text just copied on this device: a caption, the system's Paste button and a close button.",
+        dark=True,
+    ),
+    s(
         "session-notices-white",
         "Guest",
         "session-notices",

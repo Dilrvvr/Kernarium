@@ -63,7 +63,8 @@ struct ClipboardDeviceTests {
         defer { UIPasteboard.remove(withName: pasteboard.name) }
         let device = SystemPasteboard(pasteboard)
         device.write(
-            ClipboardFrame.Body(plain: "secret"), options: ClipboardWriteOptions(localOnly: true, expiresAfterMilliseconds: 400))
+            ClipboardFrame.Body(plain: "secret"),
+            options: ClipboardWriteOptions(localOnly: true, expiresAfterMilliseconds: 400))
         #expect(device.readText()?.plain == "secret")
         var gone = false
         for _ in 0..<100 where !gone {
@@ -193,10 +194,18 @@ struct ClipboardDeviceTests {
         #expect(body == .some(ClipboardFrame.Body(plain: "plain text", html: "<p>plain text</p>")))
     }
 
-    @Test func onlyTheFirstProviderIsRead() async {
-        #expect(await load([provider(text: "first"), provider(text: "second")]) == .some(ClipboardFrame.Body(plain: "first")))
-        // Another item's text was never meant for Android.
-        #expect(await load([provider(), provider(text: "second"), provider(text: "third")]) == .some(nil))
+    /// One item is pasted, the first with text: the card is offered when any item has text, so an item before it
+    /// that has none must not end the tap in a failure.
+    @Test func theFirstProviderWithTextIsReadAndNoOther() async {
+        #expect(
+            await load([provider(text: "first"), provider(text: "second")])
+                == .some(ClipboardFrame.Body(plain: "first")))
+        #expect(
+            await load([provider(), provider(text: "second"), provider(text: "third")])
+                == .some(ClipboardFrame.Body(plain: "second")))
+        #expect(
+            await load([provider(html: "<p>only markup</p>"), provider(text: "second")])
+                == .some(ClipboardFrame.Body(plain: "second")), "the markup of another item is not the text's")
     }
 
     @Test func markupOfAnItemWithNoTextIsDropped() async {
@@ -252,6 +261,67 @@ struct ClipboardDeviceTests {
         #expect(!target.remeasure())
     }
 
+    /// The system reports the control's size a moment after it is in a window, and lays nothing out when it does:
+    /// the target asks again until it has it, so the row gets the control's own size and not the fallback, and the
+    /// control is hidden (so never tappable at another place) until it is laid out at that size.
+    @Test(.timeLimit(.minutes(1))) func theRowTakesTheSizeReportedAfterTheControlIsInAWindow() async throws {
+        var size = CGSize.zero
+        var ended = 0
+        let target = ClipboardPasteTarget(
+            paste: SizeProbePaste(), controlSize: { size }, unavailable: { ended += 1 })
+        let control = try #require(target.subviews.compactMap { $0 as? UIPasteControl }.first)
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let root = UIViewController()
+        lease.window.rootViewController = root
+        root.view.addSubview(target)
+        #expect(target.measured == ClipboardPasteTarget.fallbackSize)
+        #expect(control.isHidden)
+        try await Task.sleep(for: .milliseconds(120))
+        size = CGSize(width: 87, height: 34)
+        for _ in 0..<200 where target.measured != size { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(target.measured == size)
+        #expect(control.isHidden, "not yet laid out at the size")
+        target.frame = CGRect(origin: .zero, size: size)
+        for _ in 0..<200 where control.isHidden { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!control.isHidden)
+        #expect(ended == 0)
+    }
+
+    /// iOS draws a control it reports no size for blank and dead: it is not shown, and the offer is told once.
+    @Test(.timeLimit(.minutes(1))) func aControlWithNoSizeStaysHiddenAndIsToldAsUnavailable() async throws {
+        var ended = 0
+        let target = ClipboardPasteTarget(
+            paste: SizeProbePaste(), controlSize: { .zero }, unavailable: { ended += 1 })
+        let control = try #require(target.subviews.compactMap { $0 as? UIPasteControl }.first)
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let root = UIViewController()
+        lease.window.rootViewController = root
+        root.view.addSubview(target)
+        for _ in 0..<600 where ended == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(ended == 1)
+        #expect(control.isHidden)
+    }
+
+    /// A size the system reports but the layout never takes still leaves the control shown where it is.
+    @Test(.timeLimit(.minutes(1))) func aControlNeverLaidOutAtItsSizeIsShownAfterTheLastCheck() async throws {
+        var ended = 0
+        let target = ClipboardPasteTarget(
+            paste: SizeProbePaste(), controlSize: { CGSize(width: 87, height: 34) }, unavailable: { ended += 1 })
+        let control = try #require(target.subviews.compactMap { $0 as? UIPasteControl }.first)
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let root = UIViewController()
+        lease.window.rootViewController = root
+        root.view.addSubview(target)
+        #expect(control.isHidden)
+        for _ in 0..<600 where control.isHidden { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!control.isHidden)
+        #expect(ended == 0)
+    }
+
     @Test func providersWithNoTextGiveNothingToPaste() async {
         #expect(await load([]) == .some(nil))
         #expect(await load([provider()]) == .some(nil))
@@ -279,6 +349,22 @@ struct ClipboardDeviceTests {
         #expect(rig.guest.appliedSets == [ClipboardFrame.Body(plain: "from the control")])
         #expect(rig.confirmations == 1)
         #expect(rig.pasteboard.contentReads == 0)
+    }
+
+    /// The tap takes the card down, and the card's view goes with it before the text has been loaded: the paste
+    /// belongs to the tap, not to the view.
+    @Test func aTapStillSendsItsTextWhenTheViewIsGoneAtOnce() async throws {
+        let rig = SyncRig()
+        rig.bringUp()
+        var target: ClipboardPasteTarget? = ClipboardPasteTarget(paste: rig.sync)
+        target?.tapped([provider(text: "sent as the card went")])
+        target = nil
+        for _ in 0..<200 where rig.guest.appliedSets.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+            rig.pump()
+        }
+        #expect(rig.guest.appliedSets == [ClipboardFrame.Body(plain: "sent as the card went")])
+        #expect(rig.confirmations == 1)
     }
 
     @Test func aTapThatTheBridgeRefusesLoadsNothing() async throws {

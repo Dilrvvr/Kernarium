@@ -234,7 +234,6 @@ struct AppEntry {
         "settings-text-message": "developer", "settings-port-forwarding": "developer",
         "settings-adb": "developer", "settings-adb-no-address": "developer", "settings-adb-off": "developer",
         "settings-accessibility": "accessibility",
-        "settings-clipboard": "clipboard",
         "settings-performance": "stats", "settings-performance-menu": "stats", "settings-performance-off": "stats",
         "settings-performance-hot": "stats", "settings-performance-hot-off": "stats",
         "settings-performance-120": "stats",
@@ -339,9 +338,11 @@ struct AppEntry {
         model.bluetoothLE = bluetoothLE
         model.bluetoothReleaseOffers = BluetoothFeature.offered(byRelease: screen != "home-bluetooth-not-offered")
         model.bluetoothAccess = .notDetermined
-        // The mock release names the clipboard only on the screens of its row and of its Paste control.
-        model.clipboardOffered = ["home-clipboard", "home-clipboard-on", "settings-clipboard"].contains(screen)
-        if screen == "settings-clipboard" { model.clipboardPaste = PreviewClipboardPasting() }
+        // The mock release names the clipboard only on the screens of its row, which show it as a release that
+        // offers sync would.
+        model.clipboardOffered = ["home-clipboard", "home-clipboard-on"].contains(screen)
+        if model.clipboardOffered { model.clipboardSyncOffered = true }
+        if screen == "session-clipboard-offer" { model.clipboardPaste = PreviewClipboardPasting(model: model) }
         if voiceOver {
             model.voiceOverRunning = { true }
             // The Simulator's VoiceOver is off and reports no end of a sentence.
@@ -569,7 +570,7 @@ struct AppEntry {
              "session-graphics-notice", "session-edges-notice", "session-thermal-notice", "session-network-cellular",
              "session-network-wifi", "session-camera-notice", "session-camera-off-notice", "session-thermal-alert",
              "session-thermal-off", "session-location-off", "session-location-not-allowed",
-             "session-location-services-off", "session-location-on", "session-notices":
+             "session-location-services-off", "session-location-on", "session-notices", "session-clipboard-offer":
             model.session.showStats = screen == "session-stats"
             model.session.sideKeysOpen = ["session-open", "session-off", "session-left", "session-volume"].contains(screen)
             model.sessionPreset = SessionPreset(
@@ -601,6 +602,7 @@ struct AppEntry {
             if screen == "session-location-not-allowed" { model.previewLocationNotice(.notAllowed) }
             if screen == "session-location-services-off" { model.previewLocationNotice(.servicesOff) }
             if screen == "session-location-on" { model.previewLocationConfirmation() }
+            if screen == "session-clipboard-offer" { model.previewClipboardOffer() }
             // A measuring run reads the screen reader card's words from the frames this writes.
             if voiceOver { Task { await NoticeReport.write(after: .seconds(1.5)) } }
         case "sms-bar", "sms-bar-typing", "sms-bar-near-limit", "sms-bar-sending", "sms-bar-sent",
@@ -615,7 +617,7 @@ struct AppEntry {
             model.previewTextMessage(screen)
         case "settings", "settings-medium", "settings-adb-off", "settings-adb-no-address", "settings-adb", "settings-stats",
              "settings-side-keys", "settings-feedback",
-             "settings-text-message", "settings-accessibility", "settings-clipboard",
+             "settings-text-message", "settings-accessibility",
              "settings-performance", "settings-performance-menu", "settings-performance-off",
              "settings-performance-hot", "settings-performance-hot-off", "settings-performance-120",
              "settings-background-pause", "settings-background-media", "settings-background-picture",

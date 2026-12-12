@@ -355,7 +355,7 @@ final class SpeechBridgeTests {
         runtime.prepareFilesOverride = { _ in }
         runtime.clipboardOffered = true
         let clipboard = SyncRig()
-        runtime.makeClipboard = { deliver in clipboard.adopt(forward: deliver) }
+        runtime.makeClipboard = { clipboard.adopt(receivesAndroidCopies: $0, forward: $1) }
         var shellCommands: [String] = []
         runtime.runtimeShellOverride = { command, _ in
             if command == SpeechDefaultWrite.read || command == SpeechDefaultWrite.write {

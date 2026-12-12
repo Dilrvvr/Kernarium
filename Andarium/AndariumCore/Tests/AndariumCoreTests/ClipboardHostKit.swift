@@ -31,8 +31,8 @@ struct ClipboardKit {
     var guest: FakeClipboardGuest { rig.guest }
 
     /// Booted, in front with Android's display focused, connected, echoed: phase Live.
-    init(capability: Bool = true, up: Bool = true) {
-        rig = ClipboardRig(capability: capability)
+    init(capability: Bool = true, receivesAndroidCopies: Bool = true, up: Bool = true) {
+        rig = ClipboardRig(capability: capability, receivesAndroidCopies: receivesAndroidCopies)
         if up { rig.bringUp() }
     }
 

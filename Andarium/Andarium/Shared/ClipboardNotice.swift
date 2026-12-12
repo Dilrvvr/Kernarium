@@ -5,8 +5,8 @@ import SwiftUI
 
 /// What the person is told about a paste. Each outcome of the clipboard bridge
 /// that the person asked for shows one notice: a paste that could not be made
-/// (K8, from Command-V or the Paste control), or a tap of the control whose text
-/// went through (C3). A later outcome replaces the one showing.
+/// (K8, from the Paste control), or a tap of the control whose text went
+/// through (C3). A later outcome replaces the one showing.
 enum ClipboardNotice: Equatable {
     case failed
     case sent
@@ -57,8 +57,9 @@ extension AppModel {
         }
     }
 
-    /// The run is over, or its clipboard is gone: nothing shows.
+    /// The run is over, or its clipboard is gone: nothing shows, and no offer is up.
     func endClipboardNotice() {
+        endClipboardOffer()
         heldClipboardNotice = nil
         clipboardNoticeExpiry?.cancel()
         clipboardNoticeExpiry = nil

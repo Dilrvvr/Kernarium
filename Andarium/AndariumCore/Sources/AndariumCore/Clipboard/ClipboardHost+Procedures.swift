@@ -13,6 +13,7 @@ extension ClipboardHost {
         androidSeq = report.seq
         androidState = Self.androidState(of: report.clip)
         deferred = (report.kind == .notice && report.deferredFlag) ? report.seq : nil
+        guard receivesAndroidCopies else { return }
         switch report.kind {
         case .clip:
             // 2.

@@ -60,7 +60,6 @@ struct SessionSettingsSheet: View {
                     }
                     if normalSession, model.capabilities.bugReport { diagnostics }
                     if normalSession, model.capabilities.screenReader { accessibility(session) }
-                    clipboard
                     background
                 }
                 .task {
@@ -203,26 +202,6 @@ struct SessionSettingsSheet: View {
     private var offersInstall: Bool {
         guard case .running(let mode) = model.phase else { return false }
         return model.capabilities.offersApkInstall(in: mode)
-    }
-
-    // MARK: Clipboard
-
-    /// The system's Paste control, which sends the text of the device's
-    /// pasteboard to Android's: the one way to paste without a keyboard, and
-    /// the one that reads the pasteboard with no prompt. It is here only while
-    /// the run has the clipboard.
-    @ViewBuilder
-    private var clipboard: some View {
-        if normalSession, let paste = model.clipboardPaste {
-            Section {
-                ClipboardPasteControl(paste: paste)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("settings-clipboard-paste")
-            } header: {
-                Text(ClipboardWords.title)
-            }
-            .id("clipboard")
-        }
     }
 
     // MARK: Background

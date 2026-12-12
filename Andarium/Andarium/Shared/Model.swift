@@ -1150,12 +1150,16 @@ final class AppModel {
     /// feedback says where it stands, only then.
     var bluetoothOffered: Bool { bluetoothLE.isOn && bluetoothReleaseOffers }
     /// The release this copy carries names the clipboard
-    /// (`ReleaseBootOptions.clipboard`): Home offers the Clipboard row only
-    /// then. The device application reads it from the staged release; a
-    /// preview screen sets it.
+    /// (`ReleaseBootOptions.clipboard`): only then has a run the bridge, and
+    /// Home a Clipboard row. The device application reads it from the staged
+    /// release; a preview screen sets it.
     var clipboardOffered = false
-    /// The run's clipboard, for the Paste control in Settings: set while a run
-    /// has the capability (`ClipboardStart`), and nil otherwise.
+    /// `ClipboardFeature`'s two values, which tests state otherwise.
+    var clipboardSyncOffered = ClipboardFeature.automaticSyncOffered
+    var clipboardCopiesWithoutSync = ClipboardFeature.androidCopiesWithoutSync
+    /// The run's clipboard, for the Paste control on the offer's card: set while
+    /// a run has the capability (a release that offers the clipboard), and nil
+    /// otherwise.
     var clipboardPaste: (any ClipboardPasting)?
     /// The alert that asks before a safe start is up (`Model+Root.swift`).
     var rootSafeStartAlertShowing = false
@@ -1338,7 +1342,11 @@ final class AppModel {
     @ObservationIgnored var locationNoticeWake: Task<Void, Never>?
     /// The notice over the session about a paste (`ClipboardNotice.swift`), or nil.
     var clipboardNotice: ClipboardNotice?
-    /// Waits out the time the clipboard notice stays; a test paces it by hand.
+    /// The card over the session that offers a copy made on this device to Android (`ClipboardOffer.swift`), or nil.
+    var clipboardOffer: ClipboardOffer?
+    @ObservationIgnored var clipboardOfferNumber = 0
+    @ObservationIgnored var clipboardOfferExpiry: Task<Void, Never>?
+    /// Waits out the time the clipboard notice and the offer stay; a test paces it by hand.
     @ObservationIgnored var clipboardNoticeSleep: @MainActor (Duration) async -> Void = { duration in
         try? await Task.sleep(for: duration)
     }
@@ -1390,6 +1398,8 @@ final class AppModel {
     var adbWatchInterval = Duration.seconds(2)
     /// Whether VoiceOver is running; a test answers for it.
     @ObservationIgnored var voiceOverRunning: @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning }
+    /// Whether Switch Control is running; a test answers for it.
+    @ObservationIgnored var switchControlRunning: @MainActor () -> Bool = { UIAccessibility.isSwitchControlRunning }
     /// What VoiceOver is told of its own accord; a test collects it.
     @ObservationIgnored var announcer: @MainActor (_ text: String, _ queued: Bool, _ highPriority: Bool) -> Void = {
         VoiceOver.announce($0, queued: $1, priority: $2 ? .high : nil)
@@ -3108,18 +3118,28 @@ final class AppModel {
         return true
     }
 
+    /// Whether Home has the Clipboard row: a release that offers the clipboard,
+    /// in a version that offers automatic sync.
+    var clipboardRowShown: Bool { clipboardOffered && clipboardSyncOffered }
+
     /// The Clipboard switch as the screens show it: the guest's choice, which
-    /// is off until the person turns it on, and only where the release offers
-    /// it.
-    var clipboardShownOn: Bool { clipboardOffered && guest?.clipboard == true }
+    /// is off until the person turns it on, and only where the row is shown.
+    var clipboardShownOn: Bool { clipboardRowShown && guest?.clipboard == true }
+
+    /// Whether a run with the switch `switchOn` writes Android's copies to this
+    /// device (`ClipboardFeature`).
+    func clipboardReceivesAndroidCopies(switchOn: Bool) -> Bool {
+        ClipboardFeature.receivesAndroidCopies(
+            switchOn: switchOn, syncOffered: clipboardSyncOffered, withoutSync: clipboardCopiesWithoutSync)
+    }
 
     /// The Clipboard switch. It exists on Home, so it can only change between
-    /// runs, and the start reads it (`ClipboardStart`). It asks iOS for nothing:
+    /// runs, and the start reads it (`LiveRuntime`). It asks iOS for nothing:
     /// the pasteboard is read only where the person pastes.
     func setClipboard(_ on: Bool) {
-        // With no release that offers it nothing draws the row, and what the
-        // guest stored stays as it is for the release that offers it.
-        guard clipboardOffered, guest != nil else { return }
+        // Where nothing draws the row, what the guest stored stays as it is for
+        // the version and release that draw it.
+        guard clipboardRowShown, guest != nil else { return }
         guest?.clipboard = on
         persistNow()
     }

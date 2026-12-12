@@ -7,9 +7,9 @@ import Testing
 import UIKit
 @testable import Andarium
 
-/// The Clipboard switch of Home: off for a new guest, offered only where the
-/// release names the clipboard, kept in the guest's stored choices, and read by
-/// the start as the run's capability.
+/// The Clipboard switch of Home: off for a new guest, drawn only where the
+/// version offers automatic sync and the release names the clipboard, kept in
+/// the guest's stored choices, and read by the start only where it is drawn.
 @MainActor
 @Suite(.serialized)
 struct ClipboardSwitchTests {
@@ -17,7 +17,7 @@ struct ClipboardSwitchTests {
         name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000
     )
 
-    private func model(offered: Bool) -> (model: AppModel, driver: StubDriver) {
+    private func model(offered: Bool, syncOffered: Bool = true) -> (model: AppModel, driver: StubDriver) {
         let model = AppModel(
             guest: Guest.fresh(on: host), host: host,
             system: SystemInfo(version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
@@ -27,6 +27,7 @@ struct ClipboardSwitchTests {
         model.driver = driver
         model.hapticsAvailable = false
         model.clipboardOffered = offered
+        model.clipboardSyncOffered = syncOffered
         return (model, driver)
     }
 
@@ -113,10 +114,45 @@ struct ClipboardSwitchTests {
         #expect(switches(in: other.view).count == 4)
     }
 
-    @Test func theStartAsksForTheClipboardOnlyWhenBothTheChoiceAndTheReleaseSayYes() {
+    @Test func aVersionWithoutAutomaticSyncHasNoRowAndLeavesTheStoredChoiceAlone() async throws {
+        var guest = Guest.fresh(on: host)
+        guest.clipboard = true
+        let (model, driver) = model(offered: true, syncOffered: false)
+        model.guest = guest
+        model.hapticsAvailable = true
+        #expect(!model.clipboardRowShown && !model.clipboardShownOn)
+        #expect(
+            CapabilitiesSection.rows(
+                hapticsAvailable: false, bluetoothOffered: false, clipboardOffered: model.clipboardRowShown)
+                == [.location, .microphone, .camera])
+        model.setClipboard(false)
+        #expect(model.guest?.clipboard == true && driver.savedGuest == nil)
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        _ = try await show(model, count: 4, in: lease)
+    }
+
+    @Test func thisVersionDrawsNoRowAndTakesNothingFromAndroid() {
+        let model = AppModel(
+            guest: Guest.fresh(on: host), host: host,
+            system: SystemInfo(
+                version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
+            capabilities: .device, createRequirementBytes: 1
+        )
+        model.clipboardOffered = true
+        #expect(!model.clipboardRowShown)
+        #expect(!model.clipboardReceivesAndroidCopies(switchOn: true))
+    }
+
+    @Test func theStartReadsTheChoiceOnlyWhereSyncIsOffered() {
         for choice in [false, true] {
-            for release in [false, true] {
-                #expect(ClipboardStart.capability(switchOn: choice, releaseOffers: release) == (choice && release))
+            for withoutSync in [false, true] {
+                #expect(
+                    ClipboardFeature.receivesAndroidCopies(switchOn: choice, syncOffered: true, withoutSync: withoutSync)
+                        == choice)
+                #expect(
+                    ClipboardFeature.receivesAndroidCopies(switchOn: choice, syncOffered: false, withoutSync: withoutSync)
+                        == withoutSync)
             }
         }
     }
