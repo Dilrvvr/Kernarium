@@ -5,6 +5,7 @@
     qualify_judge.py judge --baseline FILE [--calibration] RESULTS...
     qualify_judge.py receipt --repository TREE --baseline FILE --output FILE RESULTS...
     qualify_judge.py verify-receipt --repository TREE --receipt FILE --product NAME
+                                    --baseline FILE --archive-build FILE
     qualify_judge.py check-manifest
 
 qualify_inputs.py owns the file formats. Verdicts are per workload, metric and
@@ -15,14 +16,21 @@ BETTER, LEVEL, WORSE, UNDECIDED
     where higher is better, so below 1 is better; an audio metric compares
     1 + events per 30 active seconds. The verdict comes from the interval of
     the mean log ratio at 4, 8 or 20 blocks, the first look that decides (WORSE
-    at any look holds). UNDECIDED never fails.
+    at any look holds). A look recorded as having no valid model is UNDECIDED.
+    UNDECIDED never fails.
 ALERT
-    A floor missed, a failed health gate or no progress; the only findings a
-    screen gives. NO-ALERT is a screen row with none.
+    A floor missed (by a run's value or, for a metric with window checkpoints,
+    by any stretch of them), a failed health gate or no progress; the only
+    findings a screen gives. NO-ALERT is a screen row with none.
 INCOMPLETE
     Required evidence is missing: a pending payload, a margin that is still
-    provisional (unless --calibration), too few or unfinished blocks, a run
-    without its gates or values, or builds or conditions that do not match.
+    provisional (unless --calibration), too few or unfinished blocks or screen
+    values, a run without its gates, values or windows, arm A not being the
+    published package, or conditions that do not match.
+
+The receipt binds the verdicts to a clean commit, its accepted artifacts, the
+measured build and the baseline; verify-receipt clears it only against the
+current published baseline and the archive step's record of the same build.
 
 The exit status is 0 only when no row is WORSE, ALERT or INCOMPLETE (and, in a
 calibration, every scatter is below its margin); 1 when a row or a receipt is
@@ -32,6 +40,7 @@ held; 2 for an input the judge refuses.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import math
 import os
@@ -47,9 +56,9 @@ import qualify_inputs as inputs  # noqa: E402
 
 # Blocks at a look, and the Student t of the joint 95 % interval there (the
 # 95 % is split over the three looks); PAIRED_T is the single look's 95 %.
-LOOKS = ((4, 4.857), (8, 3.128), (20, 2.625))
+LOOKS = tuple(zip(inputs.LOOK_SIZES, (4.857, 3.128, 2.625), strict=True))
 PAIRED_T = {4: 3.182, 8: 2.365, 20: 2.093}
-OUTCOMES = ("WORSE", "ALERT", "INCOMPLETE", "UNDECIDED", "LEVEL", "BETTER", "NO-ALERT")
+OUTCOMES = inputs.OUTCOMES
 HOLDING = ("WORSE", "ALERT", "INCOMPLETE")
 CLEAR = ("BETTER", "LEVEL", "UNDECIDED")
 AUDIO_PERIOD_SECONDS = 30.0
@@ -57,24 +66,10 @@ AUDIO_PERIOD_SECONDS = 30.0
 # case: alpha is 0.05, split over three looks and two arms.
 SILENT_LOG = math.log(120)
 MAD_TO_SIGMA = 1.4826
-RECEIPT_KEYS = (
-    "schema",
-    "product",
-    "commit",
-    "tree",
-    "artifacts",
-    "candidateArtifacts",
-    "manifestSha256",
-    "baselineSha256",
-    "baselineKey",
-    "resultsSha256",
-    "status",
-    "verdicts",
-)
-VERDICT_KEYS = ("workload", "metric", "engine", "outcome", "blocks", "interval")
 # The accepted artifacts each product embeds: the descriptor that selects one and
 # the key that identifies it.
 _KERNEL = "kernel/mainline-6.18"
+AOT_ARCHIVES_KEY = "LINEAGE24_ACCEPTED_AOT_ARCHIVES"
 DESCRIPTORS = {
     "andarium": {
         "android-release": (
@@ -121,6 +116,7 @@ class Look:
     wins: int
     spread: str
     verdict: str
+    invalid: str | None = None
 
 
 @dataclass
@@ -245,6 +241,31 @@ def floor_miss(floor: tuple, value: float, p95: float | None) -> str | None:
     return None
 
 
+def window_gap(stretches: tuple | None, sizes: tuple) -> str | None:
+    """Why the window evidence of a run is incomplete, or None."""
+    if not stretches:
+        return "no window evidence for this metric"
+    if any(len(stretch) < sizes[0] for stretch in stretches):
+        return f"a window stretch of fewer than {sizes[0]} checkpoints"
+    return None
+
+
+def window_miss(stretches: tuple, limit: float, sizes: tuple) -> str | None:
+    """The slowest run of consecutive checkpoints below the floor, or None."""
+    worst = None
+    for stretch in stretches:
+        for size in range(sizes[0], min(sizes[1], len(stretch)) + 1):
+            for start in range(len(stretch) - size + 1):
+                part = stretch[start : start + size]
+                rate = sum(count for _, count in part) / sum(seconds for seconds, _ in part)
+                if rate < limit and (worst is None or rate < worst[0]):
+                    worst = (rate, size)
+    if worst is None:
+        return None
+    rate, size = worst
+    return f"{size} steady checkpoints run at {rate:.3g}/s, below the floor of {limit:g}"
+
+
 def arm_builds(results: inputs.Results) -> dict:
     return {
         arm: {run.build for run in results.runs if run.arm == arm and run.void is None}
@@ -260,8 +281,11 @@ def run_reasons(baseline, results: inputs.Results, calibration: bool) -> list:
         for arm, found in builds.items()
         if len(found) > 1
     ]
-    if baseline is not None and baseline.conditions != results.conditions:
-        reasons.append("the baseline was measured under other conditions than these runs")
+    if baseline is not None:
+        if baseline.product != results.product:
+            reasons.append(f"the baseline is of {baseline.product}")
+        if baseline.conditions != results.conditions:
+            reasons.append("the baseline was measured under other conditions than these runs")
     if results.tier != "full" or any(len(found) != 1 for found in builds.values()):
         return reasons
     first, second = (next(iter(builds[arm])) for arm in ("A", "B"))
@@ -271,9 +295,19 @@ def run_reasons(baseline, results: inputs.Results, calibration: bool) -> list:
         return reasons
     if first == second:
         reasons.append("arms A and B are the same build")
-    if baseline is not None and first.commit != baseline.key["build"]:
-        reasons.append("arm A is not the build the baseline was measured on")
+    if baseline is not None and first != baseline.build:
+        differs = ", ".join(first.differences(baseline.build))
+        reasons.append(f"arm A is not the published package: it differs in {differs}")
     return reasons
+
+
+def required_values(manifest, results, metric) -> int:
+    """How many counting runs of each engine a screen must hold for this metric;
+    0 for a row the screen only takes along."""
+    profile = manifest.screen_profiles[results.screen_profile]
+    if metric.screen == "none":
+        return 0
+    return profile.get(metric.workload, 1 if metric.screen == "required" else 0)
 
 
 def judge_cell(manifest, baseline, results, metric, engine, calibration, shared) -> Cell | None:
@@ -281,7 +315,9 @@ def judge_cell(manifest, baseline, results, metric, engine, calibration, shared)
     is not required and was not measured."""
     cell = Cell(metric, engine)
     runs = [r for r in results.runs if r.workload == metric.workload and r.engine == engine]
-    if results.tier == "screen" and metric.screen != "required" and not runs:
+    screen = results.tier == "screen"
+    needed = required_values(manifest, results, metric) if screen else 0
+    if screen and not needed and not runs:
         return None
     if metric.pending is not None:
         cell.reasons.append(f"payload pending: {metric.pending}")
@@ -328,19 +364,32 @@ def judge_cell(manifest, baseline, results, metric, engine, calibration, shared)
             miss = floor_miss(metric.floor, value, p95)
             if miss is not None:
                 cell.alerts.append(f"{miss} ({run.place()})")
+        if metric.floor_windows is not None:
+            stretches = run.windows.get(metric.id)
+            miss = window_miss(stretches or (), metric.floor[1], metric.floor_windows)
+            if miss is not None:
+                cell.alerts.append(f"{miss} ({run.place()})")
+            gap = window_gap(stretches, metric.floor_windows)
+            if gap is not None:
+                excluded.append(f"{run.place()}: {gap}")
+                continue
         counted.setdefault((run.block, run.arm), []).append((score, events, seconds))
         cell.values.append((run.arm, value, events, seconds))
     cell.notes.extend(f"not counted, {text}" for text in excluded)
 
-    if results.tier == "screen":
-        if not cell.values:
-            cell.reasons.append("no run counts")
+    if screen:
+        if len(cell.values) < max(needed, 1):
+            cell.reasons.append(
+                "no run counts"
+                if not cell.values
+                else f"{len(cell.values)} of {needed} required values count"
+            )
         cell.outcome = "ALERT" if cell.alerts else "INCOMPLETE" if cell.reasons else "NO-ALERT"
         return cell
 
     if metric.state != "frozen" and not calibration:
         cell.reasons.append("the margin is provisional: calibrate A against A, then freeze it")
-    verdict = paired_verdict(manifest, runs, counted, cell)
+    verdict = paired_verdict(manifest, results, runs, counted, cell)
     if cell.reasons:
         cell.decided = None
         verdict = None
@@ -356,7 +405,7 @@ def judge_cell(manifest, baseline, results, metric, engine, calibration, shared)
     return cell
 
 
-def paired_verdict(manifest, runs, counted: dict, cell: Cell) -> str | None:
+def paired_verdict(manifest, results, runs, counted: dict, cell: Cell) -> str | None:
     """The looks over the leading complete blocks, and the verdict they give;
     None, with the reason recorded, when the evidence is short."""
     metric = cell.metric
@@ -383,7 +432,15 @@ def paired_verdict(manifest, runs, counted: dict, cell: Cell) -> str | None:
         silent = None
         if metric.rule == "audio" and not any(arm_events[a][n] for a in "AB" for n in range(size)):
             silent = min(sum(arm_seconds[a][:size]) for a in "AB") / AUDIO_PERIOD_SECONDS
-        cell.looks.append(look_at(cell.ratios[:size], t, metric.margin, silent))
+        look = look_at(cell.ratios[:size], t, metric.margin, silent)
+        invalid = results.model_decisions.get((metric.workload, metric.id, cell.engine, size))
+        if invalid is not None:
+            look = dataclasses.replace(look, verdict="UNDECIDED", invalid=invalid)
+        cell.looks.append(look)
+    for size in inputs.LOOK_SIZES:
+        decided_on = (metric.workload, metric.id, cell.engine, size)
+        if size > blocks and decided_on in results.model_decisions:
+            cell.notes.append(f"a model decision for look {size}, which the runs do not reach")
     if not cell.looks:
         cell.reasons.append(f"{blocks} complete blocks; the first look needs {LOOKS[0][0]}")
         return None
@@ -403,9 +460,11 @@ def paired_verdict(manifest, runs, counted: dict, cell: Cell) -> str | None:
     cell.decided = last
     if not cell.reasons:
         following = next((size for size, _ in LOOKS if size > last.blocks), None)
-        if following is None:
+        if following is None and last.invalid is None:
             bound = (last.joint[1] - 1) * 100
             cell.notes.append(f"budget reached: not worse than {bound:.1f} %")
+        elif following is None:
+            cell.notes.append("budget reached, without a valid model to bound a slowdown")
         else:
             cell.notes.append(f"extend to {following} blocks")
     return "UNDECIDED"
@@ -444,6 +503,8 @@ def cell_lines(cell: Cell, report: Report, baseline) -> list:
         lines.append("    block ratios: " + " ".join(f"{ratio:.3f}" for ratio in cell.ratios))
     for look in cell.looks:
         verdict = "" if cell.reasons else f" {look.verdict}"
+        if look.invalid:
+            verdict += f" (no valid model: {look.invalid})"
         lines.append(
             f"    look {look.blocks}: joint 95 % {pair(look.joint)} paired 95 % "
             f"{pair(look.paired)} median {look.median:.3f} quartiles {pair(look.quartiles)} "
@@ -521,13 +582,36 @@ def clean_checkout(repository: Path) -> tuple[str, str]:
 
 
 def accepted_artifacts(repository: Path, product: str) -> dict:
+    """The accepted artifacts an application of this commit carries."""
     accepted = {}
     for name, (relative, key) in DESCRIPTORS[product].items():
         values = inputs.contract_checks.parse_assignments(repository / relative, inputs.InputError)
+        if name == "android-aot":
+            archives = values.get(AOT_ARCHIVES_KEY)
+            if archives not in ("yes", "no"):
+                raise inputs.InputError(f"{relative} does not say whether archives carry it")
+            if archives == "no":
+                continue
         if key not in values:
             raise inputs.InputError(f"{relative} does not define {key}")
         accepted[name] = values[key]
     return accepted
+
+
+def candidate_problems(build: inputs.Build, commit: str, tree: str, accepted: dict) -> list:
+    """Why a measured build is not what this commit archives."""
+    problems = []
+    if (build.commit, build.tree) != (commit, tree):
+        problems.append(f"stale build: arm B was built from {build.commit[:10]}, not this commit")
+    if build.configuration != "Release":
+        problems.append(f"arm B is a {build.configuration} build, not Release")
+    if build.unreleasable():
+        problems.append(f"arm B was built with {', '.join(build.unreleasable())}")
+    carried = dict(build.artifacts)
+    stale = sorted(n for n in {*carried, *accepted} if carried.get(n) != accepted.get(n))
+    if stale:
+        problems.append(f"stale build: arm B does not carry the accepted {', '.join(stale)}")
+    return problems
 
 
 def verdict_row(cell: Cell) -> dict:
@@ -538,7 +622,8 @@ def verdict_row(cell: Cell) -> dict:
         "engine": cell.engine,
         "outcome": cell.outcome,
         "blocks": look.blocks if look else 0,
-        "interval": [round(bound, 4) for bound in look.joint] if look else None,
+        "interval": list(look.joint) if look else None,
+        "modelInvalid": look.invalid if look else None,
     }
 
 
@@ -546,7 +631,7 @@ def make_receipt(repository: Path, baseline_path: Path, results_paths: list) -> 
     """The judged report and the receipt binding it to the checkout."""
     commit, tree = clean_checkout(repository)
     manifest = inputs.load_manifest(repository / inputs.MANIFEST_PATH)
-    baseline = inputs.load_baseline(baseline_path)
+    baseline = inputs.load_baseline(baseline_path, manifest)
     results = inputs.load_results(results_paths, manifest)
     if results.tier != "full":
         raise Refused("a screen gives no verdicts; a receipt binds a paired run")
@@ -555,22 +640,17 @@ def make_receipt(repository: Path, baseline_path: Path, results_paths: list) -> 
     if len(candidates) != 1:
         raise Refused(f"arm B holds {len(candidates)} builds")
     candidate = next(iter(candidates))
-    if (candidate.commit, candidate.tree) != (commit, tree):
-        raise Refused(f"stale build: arm B was built from {candidate.commit[:10]}, not this commit")
-    if candidate.configuration != "Release":
-        raise Refused(f"arm B is a {candidate.configuration} build, not Release")
     accepted = accepted_artifacts(repository, results.product)
-    embedded = dict(candidate.artifacts)
-    stale = [name for name, value in accepted.items() if embedded.get(name) != value]
-    if stale:
-        raise Refused(f"stale build: arm B does not carry the accepted {', '.join(stale)}")
+    problems = candidate_problems(candidate, commit, tree, accepted)
+    if problems:
+        raise Refused("; ".join(problems))
     receipt = {
         "schema": 1,
         "product": results.product,
         "commit": commit,
         "tree": tree,
         "artifacts": accepted,
-        "candidateArtifacts": embedded,
+        "measuredBuild": candidate.record(),
         "manifestSha256": manifest.digest,
         "baselineSha256": baseline.digest,
         "baselineKey": baseline.key,
@@ -596,39 +676,75 @@ def write_receipt(path: Path, receipt: dict) -> None:
             Path(temporary).unlink(missing_ok=True)
 
 
-def verify_receipt(repository: Path, receipt_path: Path, product: str, baseline_path=None) -> list:
-    """Why the receipt does not clear this checkout; empty when it does."""
+def verdict_problems(manifest, product: str, verdicts: list) -> list:
+    """Why the receipt's verdicts do not clear the product's manifest."""
+    metrics = {
+        (m.workload, m.id, engine): m
+        for m in manifest.metrics
+        if m.product == product
+        for engine in m.engines
+    }
+    problems = []
+    if any(m.state != "frozen" or m.pending is not None for m in metrics.values()):
+        problems.append("the manifest still holds provisional margins or pending payloads")
+    rows = {}
+    for row in verdicts:
+        key = (row["workload"], row["metric"], row["engine"])
+        name = f"{row['workload']}/{row['metric']} [{row['engine']}]"
+        if key not in metrics:
+            problems.append(f"{name} is not a cell of {product}")
+        elif key in rows:
+            problems.append(f"{name} appears twice")
+        rows[key] = row
+    for key, metric in metrics.items():
+        name = f"{key[0]}/{key[1]} [{key[2]}]"
+        row = rows.get(key)
+        outcome = row["outcome"] if row else "absent"
+        if outcome not in CLEAR:
+            problems.append(f"{name} is {outcome}")
+        elif row["blocks"] not in inputs.LOOK_SIZES or row["interval"] is None:
+            problems.append(f"{name} is {outcome} without a completed look")
+        elif row["modelInvalid"] is not None:
+            if outcome != "UNDECIDED":
+                problems.append(f"{name} is {outcome} from a look with no valid model")
+        elif classify(*row["interval"], metric.margin) != outcome:
+            problems.append(f"{name}: the interval does not give {outcome}")
+    return problems
+
+
+def verify_receipt(
+    repository: Path, receipt_path: Path, product: str, baseline_path: Path, archive_path: Path
+) -> list:
+    """Why the receipt does not clear this checkout's archive against the
+    published baseline; empty when it does."""
     commit, tree = clean_checkout(repository)
     manifest = inputs.load_manifest(repository / inputs.MANIFEST_PATH)
-    receipt, _ = inputs._load(receipt_path)
-    inputs._object(receipt, receipt_path.name, RECEIPT_KEYS)
-    inputs._schema(receipt, receipt_path.name)
-    for row in inputs._list(receipt["verdicts"], f"{receipt_path.name}.verdicts", empty=True):
-        inputs._object(row, f"{receipt_path.name}.verdicts", VERDICT_KEYS)
+    receipt, measured = inputs.load_receipt(receipt_path, manifest)
+    baseline = inputs.load_baseline(baseline_path, manifest)
+    archive_product, archive = inputs.load_archive_build(archive_path)
     if receipt["product"] != product:
         return [f"the receipt is for {receipt['product']}, not {product}"]
     problems = []
     if (receipt["commit"], receipt["tree"]) != (commit, tree):
         problems.append("the receipt is for another commit")
-    if receipt["artifacts"] != accepted_artifacts(repository, product):
+    accepted = accepted_artifacts(repository, product)
+    if receipt["artifacts"] != accepted:
         problems.append("the accepted artifacts differ from the receipt's")
+    problems.extend(candidate_problems(measured, commit, tree, accepted))
     if receipt["manifestSha256"] != manifest.digest:
         problems.append("the qualification manifest differs from the receipt's")
-    if baseline_path is not None:
-        baseline = inputs.load_baseline(baseline_path)
-        if (receipt["baselineKey"], receipt["baselineSha256"]) != (baseline.key, baseline.digest):
-            problems.append("the baseline differs from the receipt's")
-    outcomes = {
-        (row["workload"], row["metric"], row["engine"]): row["outcome"]
-        for row in receipt["verdicts"]
-    }
-    for metric in manifest.metrics:
-        if metric.product != product:
-            continue
-        for engine in metric.engines:
-            outcome = outcomes.get((metric.workload, metric.id, engine), "absent")
-            if outcome not in CLEAR:
-                problems.append(f"{metric.workload}/{metric.id} [{engine}] is {outcome}")
+    if (baseline.product, baseline.key, baseline.digest) != (
+        product,
+        receipt["baselineKey"],
+        receipt["baselineSha256"],
+    ):
+        problems.append("the published baseline differs from the receipt's")
+    if archive_product != product:
+        problems.append(f"the archive's record is of {archive_product}")
+    elif archive != measured:
+        differs = ", ".join(archive.differences(measured))
+        problems.append(f"the archive differs from the measured build in {differs}")
+    problems.extend(verdict_problems(manifest, product, receipt["verdicts"]))
     if receipt["status"] != "clear":
         problems.append(f"the receipt's status is {receipt['status']}")
     return problems
@@ -654,11 +770,14 @@ def parser_of() -> argparse.ArgumentParser:
     receipt.add_argument("--baseline", type=Path, required=True)
     receipt.add_argument("--output", type=Path, required=True)
     receipt.add_argument("results", type=Path, nargs="+")
-    verify = commands.add_parser("verify-receipt", help="check a receipt against a checkout")
+    verify = commands.add_parser("verify-receipt", help="clear an archive with a receipt")
     verify.add_argument("--repository", type=Path, default=inputs.ROOT)
     verify.add_argument("--receipt", type=Path, required=True)
     verify.add_argument("--product", choices=inputs.PRODUCTS, required=True)
-    verify.add_argument("--baseline", type=Path)
+    verify.add_argument("--baseline", type=Path, required=True, help="the published baseline")
+    verify.add_argument(
+        "--archive-build", type=Path, required=True, help="the archive step's build record"
+    )
     check = commands.add_parser("check-manifest", help="check the manifest's schema")
     check.add_argument("--manifest", type=Path, default=inputs.ROOT / inputs.MANIFEST_PATH)
     return parser
@@ -673,7 +792,9 @@ def main(argv=None) -> int:
             return 0
         if options.command == "judge":
             manifest = inputs.load_manifest(options.manifest)
-            baseline = inputs.load_baseline(options.baseline) if options.baseline else None
+            baseline = (
+                inputs.load_baseline(options.baseline, manifest) if options.baseline else None
+            )
             results = inputs.load_results(options.results, manifest)
             report = judge(manifest, baseline, results, options.calibration)
             sys.stdout.write(render(report, baseline))
@@ -687,12 +808,16 @@ def main(argv=None) -> int:
             print(f"receipt: {receipt['status']}")
             return 1 if report.held else 0
         problems = verify_receipt(
-            options.repository, options.receipt, options.product, options.baseline
+            options.repository,
+            options.receipt,
+            options.product,
+            options.baseline,
+            options.archive_build,
         )
         for problem in problems:
             print(f"refused: {problem}")
         if not problems:
-            print("receipt: clears this commit")
+            print("receipt: clears this commit's archive")
         return 1 if problems else 0
     except Refused as refusal:
         print(f"refused: {refusal}")

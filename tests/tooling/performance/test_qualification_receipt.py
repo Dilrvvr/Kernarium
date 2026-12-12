@@ -18,11 +18,13 @@ TOOL = fx.PERF / "qualify_judge.py"
 FAST = [((10.0, 10.0), (8.0, 8.0))] * 4
 AOT = "f" * 64
 DESCRIPTORS = {
-    "android-release": "LINEAGE24_ACCEPTED_RELEASE_ID='new'\n",
-    "android-aot": f"LINEAGE24_ACCEPTED_AOT_ARTIFACT_SHA256='{AOT}'\n",
-    "kernel-android": "UML_KERNEL_ARTIFACT_RELEASE_ID='kernel-1'\n",
+    "android-release": "LINEAGE24_ACCEPTED_RELEASE_ID='20260102-new'\n",
+    "android-aot": (
+        f"LINEAGE24_ACCEPTED_AOT_ARTIFACT_SHA256='{AOT}'\nLINEAGE24_ACCEPTED_AOT_ARCHIVES='yes'\n"
+    ),
+    "kernel-android": "UML_KERNEL_ARTIFACT_RELEASE_ID='20260101-kernel'\n",
 }
-ARTIFACTS = {"android-release": "new", "android-aot": AOT, "kernel-android": "kernel-1"}
+ARTIFACTS = {**fx.NEW_ARTIFACTS, "android-aot": AOT}
 
 
 def git(repository: Path, *arguments: str) -> str:
@@ -56,12 +58,18 @@ class Fixture(unittest.TestCase):
         self.receipt = self.scratch / "receipt.json"
         self.baseline = fx.write(self.scratch, "baseline.json", fx.baseline())
 
-    def candidate(self, artifacts=None, configuration="Release", commit_id=None, tree=None):
+    def head(self, revision="HEAD"):
+        return git(self.repository, "rev-parse", revision)
+
+    def candidate(
+        self, artifacts=None, configuration="Release", commit_id=None, tree=None, **other
+    ):
         return fx.build(
-            commit_id or git(self.repository, "rev-parse", "HEAD"),
-            tree or git(self.repository, "rev-parse", "HEAD^{tree}"),
+            commit_id or self.head(),
+            tree or self.head("HEAD^{tree}"),
             ARTIFACTS if artifacts is None else artifacts,
             configuration,
+            **other,
         )
 
     def results(self, blocks=None, built=None, **header):
@@ -89,12 +97,33 @@ class Fixture(unittest.TestCase):
             results or self.results(),
         )
 
-    def verify(self, product="andarium", *extra):
-        return self.tool("verify-receipt", "--receipt", self.receipt, "--product", product, *extra)
+    def verify(self, product="andarium", baseline=None, archive=None, built=None):
+        """verify-receipt against the archive step's record of the build."""
+        record = fx.archive(built or self.candidate(), product)
+        return self.tool(
+            "verify-receipt",
+            "--receipt",
+            self.receipt,
+            "--product",
+            product,
+            "--baseline",
+            baseline or self.baseline,
+            "--archive-build",
+            archive or fx.write(self.scratch, "archive.json", record),
+        )
 
     def assert_refused(self, run, reason):
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
         self.assertIn(reason, run.stdout)
+
+    def assert_clears(self, run):
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("clears this commit's archive", run.stdout)
+
+    def edit_receipt(self, edit):
+        value = json.loads(self.receipt.read_text())
+        edit(value)
+        self.receipt.write_text(json.dumps(value))
 
 
 class ReceiptTests(Fixture):
@@ -103,26 +132,28 @@ class ReceiptTests(Fixture):
         self.assertEqual(written.returncode, 0, written.stdout + written.stderr)
         receipt = json.loads(self.receipt.read_text())
         self.assertEqual(receipt["status"], "clear")
-        self.assertEqual(receipt["commit"], git(self.repository, "rev-parse", "HEAD"))
-        self.assertEqual(receipt["tree"], git(self.repository, "rev-parse", "HEAD^{tree}"))
+        self.assertEqual(receipt["commit"], self.head())
+        self.assertEqual(receipt["tree"], self.head("HEAD^{tree}"))
         self.assertEqual(receipt["artifacts"], ARTIFACTS)
+        self.assertEqual(receipt["measuredBuild"], self.candidate())
         self.assertEqual(receipt["baselineKey"], fx.baseline()["key"])
+        (row,) = receipt["verdicts"]
+        low, high = row.pop("interval")
+        self.assertAlmostEqual(low, 0.8)
+        self.assertAlmostEqual(high, 0.8)
         self.assertEqual(
-            receipt["verdicts"],
-            [
-                {
-                    "workload": "dex2oat",
-                    "metric": "dex64",
-                    "engine": "gadgets",
-                    "outcome": "BETTER",
-                    "blocks": 4,
-                    "interval": [0.8, 0.8],
-                }
-            ],
+            row,
+            {
+                "workload": "dex2oat",
+                "metric": "dex64",
+                "engine": "gadgets",
+                "outcome": "BETTER",
+                "blocks": 4,
+                "modelInvalid": None,
+            },
         )
         self.assertNotIn(str(self.scratch), self.receipt.read_text())
-        cleared = self.verify("andarium", "--baseline", self.baseline)
-        self.assertEqual(cleared.returncode, 0, cleared.stdout + cleared.stderr)
+        self.assert_clears(self.verify())
 
     def test_a_dirty_tree_is_refused(self):
         fx.write(self.repository, "untracked.txt", "x")
@@ -131,14 +162,34 @@ class ReceiptTests(Fixture):
 
     def test_a_stale_build_is_refused(self):
         for built, reason in (
-            (self.candidate(artifacts={**ARTIFACTS, "android-release": "old"}), "android-release"),
+            (
+                self.candidate(artifacts={**ARTIFACTS, "android-release": "20260101-old"}),
+                "android-release",
+            ),
+            (self.candidate(artifacts=fx.NEW_ARTIFACTS), "android-aot"),
             (self.candidate(commit_id="b" * 40), "stale build"),
             (self.candidate(tree="d" * 40), "stale build"),
             (self.candidate(configuration="Debug"), "not Release"),
+            (self.candidate(automationHarness=True), "built with automationHarness"),
+            (self.candidate(unsignedProof=True), "built with unsignedProof"),
         ):
             with self.subTest(reason=reason):
                 self.assert_refused(self.write_receipt(self.results(built=built)), reason)
                 self.assertFalse(self.receipt.exists())
+
+    def test_the_aot_artifact_counts_where_archives_carry_it(self):
+        relative = judge.DESCRIPTORS["andarium"]["android-aot"][0]
+        fx.write(
+            self.repository,
+            relative,
+            DESCRIPTORS["android-aot"].replace("'yes'", "'no'"),
+        )
+        commit(self.repository, "archives leave the AOT component out")
+        self.assert_refused(self.write_receipt(), "android-aot")
+        built = self.candidate(artifacts=fx.NEW_ARTIFACTS)
+        written = self.write_receipt(self.results(built=built))
+        self.assertEqual(written.returncode, 0, written.stdout + written.stderr)
+        self.assert_clears(self.verify(built=built))
 
     def test_a_screen_gives_no_receipt(self):
         results = fx.write(
@@ -163,33 +214,151 @@ class ReceiptTests(Fixture):
 
     def test_another_commit_is_not_cleared(self):
         self.assertEqual(self.write_receipt().returncode, 0)
+        built = self.candidate()
         fx.write(
             self.repository,
             judge.DESCRIPTORS["andarium"]["android-release"][0],
-            "LINEAGE24_ACCEPTED_RELEASE_ID='newer'\n",
+            "LINEAGE24_ACCEPTED_RELEASE_ID='20260103-newer'\n",
         )
-        self.assert_refused(self.verify(), "not clean")
+        self.assert_refused(self.verify(built=built), "not clean")
         commit(self.repository, "a newer image")
-        refused = self.verify()
+        refused = self.verify(built=built)
         self.assert_refused(refused, "another commit")
         self.assertIn("accepted artifacts differ", refused.stdout)
 
-    def test_the_manifest_product_and_baseline_are_bound(self):
+    def test_the_archive_must_be_the_measured_build(self):
         self.assertEqual(self.write_receipt().returncode, 0)
-        other = fx.write(self.scratch, "other.json", fx.baseline(commit="e" * 40))
-        self.assert_refused(self.verify("andarium", "--baseline", other), "baseline differs")
-        self.assert_refused(self.verify("deckarium"), "not deckarium")
+        for built, field in (
+            (self.candidate(prefix="2" * 64), "gpuPrefixes"),
+            (self.candidate(noJit=True), "flags"),
+            (self.candidate(configuration="AltStore"), "configuration"),
+            (self.candidate(artifacts=fx.NEW_ARTIFACTS), "artifacts"),
+        ):
+            with self.subTest(field=field):
+                refused = self.verify(built=built)
+                self.assert_refused(
+                    refused, f"the archive differs from the measured build in {field}"
+                )
+        self.assert_clears(self.verify())
 
-    def test_every_row_of_the_product_must_be_there(self):
+    def test_an_archive_without_provenance_is_refused(self):
         self.assertEqual(self.write_receipt().returncode, 0)
-        receipt = json.loads(self.receipt.read_text())
-        receipt["verdicts"] = []
-        self.receipt.write_text(json.dumps(receipt))
+        for field in inputs.BUILD_KEYS:
+            with self.subTest(field=field):
+                record = fx.archive(self.candidate())
+                del record["build"][field]
+                path = fx.write(self.scratch, "bad.json", record)
+                refused = self.verify(archive=path)
+                self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+                self.assertIn(f"missing {field}", refused.stderr)
+
+    def test_a_replaced_baseline_does_not_clear(self):
+        self.assertEqual(self.write_receipt().returncode, 0)
+        self.assert_clears(self.verify())
+        for label, value in (
+            ("another package", fx.baseline(commit="e" * 40)),
+            (
+                "the same package, measured again",
+                fx.baseline({"dex2oat/dex64/gadgets": {"median": 9}}),
+            ),
+            ("other conditions", fx.baseline(vcpus=2)),
+        ):
+            with self.subTest(label=label):
+                other = fx.write(self.scratch, "other.json", value)
+                self.assert_refused(
+                    self.verify(baseline=other), "published baseline differs from the receipt's"
+                )
+        unbound = self.tool("verify-receipt", "--receipt", self.receipt, "--product", "andarium")
+        self.assertEqual(unbound.returncode, 2, unbound.stdout)
+        self.assertIn("--baseline", unbound.stderr)
+
+    def test_the_product_is_bound(self):
+        self.assertEqual(self.write_receipt().returncode, 0)
+        artifacts = {"deckarium-image": "20260101-image", "kernel-x86_64": "20260101-kernel"}
+        built = self.candidate(artifacts=artifacts)
+        self.assert_refused(self.verify("deckarium", built=built), "not deckarium")
+
+    def test_only_controlled_names_reach_a_receipt(self):
+        refused = self.write_receipt(self.results(deviceClass="somebody-mac"))
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertFalse(self.receipt.exists())
+
+
+class ReceiptContentTests(Fixture):
+    """verify-receipt judges what the receipt says, not only what it names."""
+
+    def test_the_rows_are_the_manifests_cells_once_each(self):
+        self.assertEqual(self.write_receipt().returncode, 0)
+
+        def worse_first(receipt):
+            receipt["verdicts"].insert(0, {**receipt["verdicts"][0], "outcome": "WORSE"})
+
+        self.edit_receipt(worse_first)
+        self.assert_refused(self.verify(), "appears twice")
+        self.edit_receipt(lambda receipt: receipt.update(verdicts=[]))
         self.assert_refused(self.verify(), "is absent")
-        receipt["extra"] = 1
-        self.receipt.write_text(json.dumps(receipt))
-        malformed = self.verify()
-        self.assertEqual(malformed.returncode, 2, malformed.stdout + malformed.stderr)
+        self.assertEqual(self.write_receipt().returncode, 0)
+
+        def another(receipt):
+            receipt["verdicts"].append({**receipt["verdicts"][0], "metric": "other"})
+
+        self.edit_receipt(another)
+        self.assert_refused(self.verify(), "is not a cell of andarium")
+
+    def test_a_clear_row_has_a_look_and_an_interval_that_give_it(self):
+        for label, change, reason in (
+            ("no look", {"blocks": 0, "interval": None}, "without a completed look"),
+            ("a short interval", {"interval": None}, "without a completed look"),
+            ("worse bounds", {"interval": [1.5, 1.6]}, "the interval does not give BETTER"),
+            ("level bounds", {"interval": [0.99, 1.01]}, "the interval does not give BETTER"),
+            ("another outcome", {"outcome": "LEVEL"}, "the interval does not give LEVEL"),
+            ("no model", {"modelInvalid": "skew"}, "from a look with no valid model"),
+            ("a screen row", {"outcome": "NO-ALERT"}, "is NO-ALERT"),
+        ):
+            with self.subTest(label=label):
+                self.assertEqual(self.write_receipt().returncode, 0)
+                self.edit_receipt(lambda r, c=change: r["verdicts"][0].update(c))
+                self.assert_refused(self.verify(), reason)
+
+    def test_the_candidate_carries_the_accepted_artifacts(self):
+        self.assertEqual(self.write_receipt().returncode, 0)
+
+        def older(receipt):
+            receipt["measuredBuild"]["artifacts"]["android-release"] = "20260101-old"
+
+        self.edit_receipt(older)
+        stale = self.candidate(artifacts={**ARTIFACTS, "android-release": "20260101-old"})
+        self.assert_refused(self.verify(built=stale), "does not carry the accepted android-release")
+
+    def test_a_malformed_receipt_is_refused_input(self):
+        for label, edit in (
+            ("an extra field", lambda r: r.update(extra=1)),
+            ("a status", lambda r: r.update(status="clearer")),
+            ("a digest", lambda r: r.update(manifestSha256="abc")),
+            ("a result digest", lambda r: r.update(resultsSha256=["x"])),
+            ("no results", lambda r: r.update(resultsSha256=[])),
+            ("an interval", lambda r: r["verdicts"][0].update(interval=[2, 1])),
+            ("a block count", lambda r: r["verdicts"][0].update(blocks=7)),
+            ("a name", lambda r: r["baselineKey"].update(deviceClass="somebody-mac")),
+            ("a number as text", lambda r: r["verdicts"][0].update(interval=["1", "2"])),
+        ):
+            with self.subTest(label=label):
+                self.assertEqual(self.write_receipt().returncode, 0)
+                self.edit_receipt(edit)
+                refused = self.verify()
+                self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+
+    def test_a_provisional_manifest_never_clears(self):
+        fx.write(self.repository, inputs.MANIFEST_PATH, fx.dex_manifest(state="provisional"))
+        commit(self.repository, "provisional margins")
+        self.assertEqual(self.write_receipt().returncode, 1)
+
+        def pretend(receipt):
+            receipt["status"] = "clear"
+            receipt["verdicts"][0].update(outcome="BETTER", blocks=4, interval=[0.8, 0.8])
+
+        self.edit_receipt(pretend)
+        self.assert_refused(self.verify(), "provisional margins or pending payloads")
 
 
 if __name__ == "__main__":

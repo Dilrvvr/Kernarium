@@ -85,6 +85,19 @@ class DecisionTests(Fixture):
         self.assertEqual(judge.classify(0.89, 1.12, margin), "UNDECIDED")
         self.assertEqual(judge.classify(1.0, 1.13, margin), "UNDECIDED")
 
+    def test_where_equality_with_the_margin_falls(self):
+        # The exact bound is not worse. These timings are exactly 15 % apart, but
+        # their quotient lands one step above 1.15 in binary and is WORSE.
+        self.assertEqual(judge.classify(1.15, 1.15, 0.15), "LEVEL")
+        cell = fx.cell_of(
+            self.judged(
+                fx.paired(fx.steady([1.61 / 1.40] * 4, level=1.0)),
+                manifest_value=fx.dex_manifest(margin=0.15),
+            )
+        )
+        self.assertEqual(cell.ratios[0], math.nextafter(1.15, 2))
+        self.assertEqual(cell.outcome, "WORSE")
+
     def test_an_outlier_block_is_kept_and_does_not_decide(self):
         cell = fx.cell_of(
             self.judged(
@@ -121,6 +134,23 @@ class LookTests(Fixture):
     # Undecided at four blocks and decided at eight: ratios around 1.0 whose
     # spread is too wide for the first look's t.
     SPREAD = (0.93, 1.07, 0.94, 1.06)
+
+    def assert_bounds(self, got, logs, t):
+        middle = statistics.fmean(logs)
+        half = t * statistics.stdev(logs) / math.sqrt(len(logs))
+        self.assertAlmostEqual(got[0], math.exp(middle - half), places=12)
+        self.assertAlmostEqual(got[1], math.exp(middle + half), places=12)
+
+    def test_the_bounds_at_each_look(self):
+        ratios = (0.80, 1.25, 0.82, 1.22) * 5
+        cell = fx.cell_of(self.judged(fx.paired(fx.steady(ratios))))
+        logs = [math.log(ratio) for ratio in ratios]
+        for look, joint, paired in zip(
+            cell.looks, (4.857, 3.128, 2.625), (3.182, 2.365, 2.093), strict=True
+        ):
+            with self.subTest(blocks=look.blocks):
+                self.assert_bounds(look.joint, logs[: look.blocks], joint)
+                self.assert_bounds(look.paired, logs[: look.blocks], paired)
 
     def test_extension_to_eight_decides(self):
         first = fx.cell_of(self.judged(fx.paired(fx.steady(self.SPREAD))))
@@ -252,7 +282,7 @@ class MissingEvidenceTests(Fixture):
             (
                 fx.paired(FAST, built=(fx.build("e" * 40), None)),
                 None,
-                "arm A is not the build the baseline was measured on",
+                "arm A is not the published package: it differs in commit",
             ),
             (fx.paired(FAST, built=(None, fx.A_BUILD)), None, "arms A and B are the same build"),
             (
@@ -268,6 +298,157 @@ class MissingEvidenceTests(Fixture):
         runs = fx.paired(FAST)
         runs[-1]["build"] = fx.build("e" * 40, "f" * 40)
         self.assertIn("arm B holds 2 different builds", fx.cell_of(self.judged(runs)).reasons)
+
+
+class PublishedPackageTests(Fixture):
+    # B at 9 s against A at 10 s reads BETTER if A is taken for the published
+    # package; against the published 7.5 s it is WORSE.
+    SLOWER = [((10.0, 10.0), (9.0, 9.0))] * 4
+
+    def test_arm_a_is_the_published_package(self):
+        for label, built, field in (
+            ("a Debug build", fx.build(configuration="Debug"), "configuration"),
+            ("an automation build", fx.build(automationHarness=True), "flags"),
+            ("another prefix", fx.build(prefix="2" * 64), "gpuPrefixes"),
+            ("other artifacts", fx.build(artifacts=fx.NEW_ARTIFACTS), "artifacts"),
+            ("another tree", fx.build(tree="e" * 40), "tree"),
+        ):
+            with self.subTest(label=label):
+                runs = fx.paired(self.SLOWER, built=(built, None))
+                cell = fx.cell_of(self.judged(runs))
+                self.assertEqual(cell.outcome, "INCOMPLETE")
+                self.assertIsNone(cell.decided)
+                self.assertIn(
+                    f"arm A is not the published package: it differs in {field}", cell.reasons
+                )
+        self.assertEqual(self.outcome(fx.paired(self.SLOWER)), "BETTER")
+
+    def test_the_published_package_is_a_release(self):
+        for published in (
+            fx.build(configuration="Debug"),
+            fx.build(automationHarness=True),
+            fx.build(jitMeasurement=True),
+            fx.build(unsignedProof=True),
+        ):
+            with self.assertRaisesRegex(inputs.InputError, "released package"):
+                self.judged(fx.paired(FAST), baseline_value=fx.baseline(published=published))
+        baseline = fx.baseline(published=fx.build(configuration="AltStore", noJit=True))
+        self.assertEqual(self.outcome(fx.paired(FAST), baseline_value=baseline), "INCOMPLETE")
+
+    def test_another_products_baseline(self):
+        published = fx.build(
+            artifacts={"deckarium-image": "20260101-image", "kernel-x86_64": "20260101-kernel"}
+        )
+        cell = fx.cell_of(
+            self.judged(
+                fx.paired(FAST),
+                baseline_value=fx.baseline(published=published, product="deckarium"),
+            )
+        )
+        self.assertIn("the baseline is of deckarium", cell.reasons)
+
+    def test_a_build_record_holds_everything(self):
+        def changed(edit):
+            built = fx.build("b" * 40, "d" * 40, fx.NEW_ARTIFACTS)
+            edit(built)
+            return built
+
+        for label, edit, message in (
+            ("no prefixes", lambda b: b.pop("gpuPrefixes"), "missing gpuPrefixes"),
+            ("no flags", lambda b: b.pop("flags"), "missing flags"),
+            ("one flag less", lambda b: b["flags"].pop("noJit"), "missing noJit"),
+            ("another flag", lambda b: b["flags"].update(x=True), "unknown x"),
+            (
+                "no kernel",
+                lambda b: b["artifacts"].pop("kernel-android"),
+                "missing kernel-android",
+            ),
+            ("no GPU", lambda b: b["gpuPrefixes"].clear(), "missing apple-gpu-ios-device"),
+            (
+                "a named artifact",
+                lambda b: b["artifacts"].update({"android-release": "somebody-mac"}),
+                "release ID",
+            ),
+            (
+                "a named prefix",
+                lambda b: b["gpuPrefixes"].update({"apple-gpu-ios-device": "mine"}),
+                "SHA-256",
+            ),
+        ):
+            with self.subTest(label=label):
+                runs = fx.paired(FAST, built=(None, changed(edit)))
+                with self.assertRaisesRegex(inputs.InputError, message):
+                    self.judged(runs)
+
+
+class ModelDecisionTests(Fixture):
+    WORSE = (1.3, 1.31, 1.3, 1.31)
+
+    def decision(self, blocks, reason="skew", metric="dex64"):
+        return {
+            "workload": "dex2oat",
+            "metric": metric,
+            "engine": "gadgets",
+            "blocks": blocks,
+            "reason": reason,
+        }
+
+    def test_an_invalid_model_is_undecided_at_that_look(self):
+        runs = fx.paired(fx.steady(self.WORSE))
+        self.assertEqual(self.outcome(runs), "WORSE")
+        report = self.judged(runs, decisions=[self.decision(4)])
+        cell = fx.cell_of(report)
+        self.assertEqual(cell.outcome, "UNDECIDED")
+        self.assertEqual(cell.looks[0].verdict, "UNDECIDED")
+        self.assertIn("extend to 8 blocks", cell.notes)
+        self.assertIn("no valid model: skew", judge.render(report))
+
+    def test_the_next_look_decides(self):
+        cell = fx.cell_of(
+            self.judged(
+                fx.paired(fx.steady(self.WORSE * 2)),
+                decisions=[self.decision(4, "clustering")],
+            )
+        )
+        self.assertEqual([look.verdict for look in cell.looks], ["UNDECIDED", "WORSE"])
+        self.assertEqual(cell.outcome, "WORSE")
+
+    def test_alerts_and_missing_evidence_stay(self):
+        runs = fx.paired(fx.steady(self.WORSE))
+        runs[0]["gates"]["no-sigill"] = False
+        self.assertEqual(self.outcome(runs, decisions=[self.decision(4)]), "ALERT")
+        runs = fx.paired(fx.steady(self.WORSE))
+        self.assertEqual(self.outcome(runs[:-1], decisions=[self.decision(4)]), "INCOMPLETE")
+
+    def test_no_bound_without_a_model_at_the_budget(self):
+        wide = (0.80, 1.25, 0.82, 1.22)
+        cell = fx.cell_of(
+            self.judged(
+                fx.paired(fx.steady(wide * 5)),
+                decisions=[self.decision(20, "dependent-events")],
+            )
+        )
+        self.assertIn("budget reached, without a valid model to bound a slowdown", cell.notes)
+
+    def test_decisions_are_checked(self):
+        runs = fx.paired(FAST)
+        cell = fx.cell_of(self.judged(runs, decisions=[self.decision(8)]))
+        self.assertIn("a model decision for look 8, which the runs do not reach", cell.notes)
+        for decisions, message in (
+            ([self.decision(6)], "not a look"),
+            ([self.decision(4, "bad luck")], "is not one of"),
+            ([self.decision(4, metric="other")], "not a metric and engine"),
+            ([self.decision(4), self.decision(4, "clustering")], "decided twice"),
+        ):
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(inputs.InputError, message):
+                    self.judged(runs, decisions=decisions)
+        with self.assertRaisesRegex(inputs.InputError, "no looks"):
+            self.judged(
+                [fx.record("dex2oat", "B", 1, 1, {"dex64": 8.0})],
+                tier="screen",
+                decisions=[self.decision(4)],
+            )
 
 
 class CalibrationTests(Fixture):
@@ -313,8 +494,8 @@ class AudioTests(Fixture):
     def runs(self, a_events, b_events, seconds=30):
         blocks = [
             (
-                ({"events": a_events, "activeSeconds": seconds},) * 2,
-                ({"events": b_events, "activeSeconds": seconds},) * 2,
+                tuple({"events": a_events, "activeSeconds": seconds} for _ in range(2)),
+                tuple({"events": b_events, "activeSeconds": seconds} for _ in range(2)),
             )
         ] * 4
         return fx.paired(blocks, name="video", metric_id="underruns")
@@ -347,6 +528,7 @@ class AudioTests(Fixture):
     def test_one_event_in_either_arm_uses_the_blocks(self):
         runs = self.runs(0, 0)
         runs[-1]["values"]["underruns"]["events"] = 1
+        self.assertEqual(sum(run["values"]["underruns"]["events"] for run in runs), 1)
         cell = fx.cell_of(self.judged(runs, manifest_value=AUDIO), "video/underruns")
         self.assertNotAlmostEqual(cell.looks[0].joint[1], 1 + math.log(120) / 8)
 
@@ -378,6 +560,80 @@ class FloorTests(Fixture):
         self.assertIn("the baseline has no p95 for this row's floor", cell.reasons)
 
 
+WINDOWED = fx.manifest(
+    fx.workload(
+        "scene",
+        1,
+        [fx.metric("flushes", "higher", floor={"alertBelow": 4}, floorWindows=[3, 7])],
+    )
+)
+
+
+def stretch(*counts, seconds=2.0):
+    """A stretch of checkpoints with these flush counts."""
+    return [{"seconds": seconds, "count": count} for count in counts]
+
+
+# Twelve steady 2 s checkpoints: 3 flushes a second for 6 s, 7.5 overall.
+DIP = (6, 6, 6) + (18,) * 9
+
+
+class WindowTests(Fixture):
+    def screened(self, *stretches, value=7.5):
+        extra = {} if stretches == (None,) else {"windows": {"flushes": list(stretches)}}
+        runs = [fx.record("scene", "B", 1, 1, {"flushes": value}, **extra)]
+        report = self.judged(runs, manifest_value=WINDOWED, tier="screen")
+        return fx.cell_of(report, "scene/flushes")
+
+    def test_a_dip_alerts_although_the_value_does_not(self):
+        cell = self.screened(stretch(*DIP))
+        self.assertEqual(cell.outcome, "ALERT")
+        self.assertIn("3 steady checkpoints run at 3/s", cell.alerts[0])
+        self.assertEqual(self.screened(stretch(*(18,) * 12)).outcome, "NO-ALERT")
+
+    def test_a_dip_in_a_pair_alerts_too(self):
+        blocks = [((30.0, 30.0), (30.0, 30.0))] * 4
+        runs = fx.paired(blocks, name="scene", metric_id="flushes")
+        for run in runs:
+            run["windows"] = {"flushes": [stretch(*(60,) * 7)]}
+        report = self.judged(runs, manifest_value=WINDOWED)
+        self.assertEqual(fx.cell_of(report, "scene/flushes").outcome, "LEVEL")
+        runs[-1]["windows"] = {"flushes": [stretch(60, 60, 4, 4, 4, 60, 60)]}
+        report = self.judged(runs, manifest_value=WINDOWED)
+        self.assertEqual(fx.cell_of(report, "scene/flushes").outcome, "ALERT")
+
+    def test_checkpoints_are_consecutive_within_a_stretch(self):
+        # The two low ones end one stretch and the third begins the next.
+        cell = self.screened(stretch(18, 6, 6), stretch(6, 18, 18))
+        self.assertEqual(cell.outcome, "NO-ALERT")
+
+    def test_missing_window_evidence_is_incomplete(self):
+        for stretches, reason in (
+            ((None,), "no window evidence for this metric"),
+            ((), "no window evidence for this metric"),
+            ((stretch(18, 18),), "a window stretch of fewer than 3 checkpoints"),
+            ((stretch(18, 18, 18), stretch(18)), "a window stretch of fewer than 3 checkpoints"),
+        ):
+            with self.subTest(stretches=stretches):
+                cell = self.screened(*stretches)
+                self.assertEqual(cell.outcome, "INCOMPLETE")
+                self.assertTrue(any(reason in note for note in cell.notes), cell.notes)
+
+    def test_windows_belong_to_metrics_that_have_them(self):
+        with self.assertRaisesRegex(inputs.InputError, "takes no windows"):
+            self.judged(
+                [fx.record("dex2oat", "B", 1, 1, {"dex64": 1.0}, windows={"dex64": []})],
+                tier="screen",
+            )
+        for changed, message in (
+            ({"floorWindows": [3, 7]}, "need an alertBelow floor"),
+            ({"floorWindows": [7, 3], "floor": {"alertBelow": 4}}, "not an integer"),
+        ):
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(inputs.InputError, message):
+                    self.judged([], manifest_value=fx.dex_manifest(**changed))
+
+
 SCREEN = fx.manifest(
     fx.workload(
         "dex2oat",
@@ -389,15 +645,70 @@ SCREEN = fx.manifest(
     ),
     fx.workload("video", 2, [fx.metric("presents", "higher", floor={"alertBelow": 15})]),
     fx.workload("idle", 3, [fx.metric("wakeups", screen="optional")]),
+    screens={"standard": {}, "scheduler": {"idle": 2}},
 )
 SCREEN_BASELINE = fx.baseline({"dex2oat/dex64/gadgets": {"median": 10, "p95": 11}})
 
 
 class ScreenTests(Fixture):
-    def screened(self, runs):
+    def screened(self, runs, profile="standard"):
         return self.judged(
-            runs, manifest_value=SCREEN, baseline_value=SCREEN_BASELINE, tier="screen"
+            runs,
+            manifest_value=SCREEN,
+            baseline_value=SCREEN_BASELINE,
+            tier="screen",
+            profile=profile,
         )
+
+    def idle(self, run, **extra):
+        return fx.record("idle", "B", 1, run, {"wakeups": 5.0}, **extra)
+
+    def test_a_profile_names_its_repetitions(self):
+        def cell(*idle, profile="scheduler"):
+            report = self.screened(self.runs() + list(idle), profile)
+            found = [c for c in report.cells if c.name == "idle/wakeups [gadgets]"]
+            return found[0] if found else None
+
+        self.assertEqual(cell(self.idle(1), self.idle(2)).outcome, "NO-ALERT")
+        lost = self.idle(2, gates={"no-stall": True})
+        for idle in ((self.idle(1),), (self.idle(1), lost)):
+            with self.subTest(records=len(idle)):
+                short = cell(*idle)
+                self.assertEqual(short.outcome, "INCOMPLETE")
+                self.assertIn("1 of 2 required values count", short.reasons)
+        self.assertEqual(cell().outcome, "INCOMPLETE")
+        self.assertIsNone(cell(profile="standard"))
+        self.assertEqual(cell(self.idle(1), profile="standard").outcome, "NO-ALERT")
+
+    def test_repetitions_are_counted_per_engine(self):
+        value = copy.deepcopy(SCREEN)
+        value["workloads"][2]["metrics"][0]["engines"] = ["gadgets", "jit"]
+        runs = self.runs() + [self.idle(1), self.idle(2), self.idle(1, engine="jit")]
+        report = self.judged(
+            runs,
+            manifest_value=value,
+            baseline_value=SCREEN_BASELINE,
+            tier="screen",
+            profile="scheduler",
+        )
+        self.assertEqual(fx.cell_of(report, "idle/wakeups").outcome, "NO-ALERT")
+        self.assertEqual(fx.cell_of(report, "idle/wakeups", "jit").outcome, "INCOMPLETE")
+
+    def test_a_screen_names_a_profile_of_the_manifest(self):
+        with self.assertRaisesRegex(inputs.InputError, "is not one of"):
+            self.screened(self.runs(), "other")
+        full = fx.results(fx.paired(FAST), profile="standard")
+        loaded = inputs.load_manifest(fx.write(self.directory, "manifest.json", fx.dex_manifest()))
+        with self.assertRaisesRegex(inputs.InputError, "only a screen"):
+            inputs.load_results([fx.write(self.directory, "full.json", full)], loaded)
+        for screens, message in (
+            ({"standard": {"other": 1}}, "not a screened workload"),
+            ({"standard": {"idle": 3}}, "not an integer"),
+        ):
+            with self.subTest(message=message):
+                value = {**SCREEN, "screenProfiles": screens}
+                with self.assertRaisesRegex(inputs.InputError, message):
+                    inputs.load_manifest(fx.write(self.directory, "bad.json", value))
 
     def runs(self, dex=10.0, presents=30.0):
         return [
@@ -514,16 +825,27 @@ class InputTests(Fixture):
             path = fx.write(self.directory, "twice.json", '{"schema": 1, "schema": 1}')
             inputs.load_manifest(path)
 
-    def test_no_device_identifier_in_a_label(self):
+    def test_conditions_are_controlled_names(self):
         # Assembled here: the shapes are what the repository keeps out.
         device = "-".join(("0f1e2d3c", "4b5a69780000000a"))
         address = ".".join(("10", "0", "0", "1"))
-        for name in (device, address):
-            with self.subTest(name=name):
-                value = fx.baseline(deviceClass=name)
-                path = fx.write(self.directory, "baseline.json", value)
-                with self.assertRaisesRegex(inputs.InputError, "identifier or an address|label"):
-                    inputs.load_baseline(path)
+        loaded = self.manifest(fx.dex_manifest())
+        for field, name in (
+            ("deviceClass", device),
+            ("deviceClass", "somebody's phone"),
+            ("deviceClass", "a" * 40),
+            ("display", "somebody-mac"),
+            ("protocol", address),
+            ("os", address),
+            ("os", "27.2 on somebody-mac"),
+        ):
+            with self.subTest(field=field, name=name):
+                path = fx.write(self.directory, "baseline.json", fx.baseline(**{field: name}))
+                with self.assertRaisesRegex(inputs.InputError, "is not"):
+                    inputs.load_baseline(path, loaded)
+                record = fx.results(fx.paired(FAST), **{field: name})
+                with self.assertRaisesRegex(inputs.InputError, "is not"):
+                    inputs.load_results([fx.write(self.directory, "r.json", record)], loaded)
 
     def test_results_files_agree(self):
         loaded = self.manifest(fx.dex_manifest())
@@ -539,6 +861,19 @@ class InputTests(Fixture):
         self.assertEqual({metric.product for metric in tracked.metrics}, set(inputs.PRODUCTS))
         # Nothing is frozen before an A against A calibration.
         self.assertEqual({metric.state for metric in tracked.metrics}, {"provisional"})
+        self.assertEqual(
+            {
+                f"{metric.workload}/{metric.id}": metric.floor_windows
+                for metric in tracked.metrics
+                if metric.floor_windows
+            },
+            {
+                "aquarium/scanout-flushes": (3, 7),
+                "scene-vulkan/flushes": (3, 7),
+                "scene-gles/flushes": (3, 7),
+            },
+        )
+        self.assertEqual(tracked.screen_profiles["scheduler-power"], {"idle-wakeups": 2})
 
 
 class HistoricalTests(Fixture):

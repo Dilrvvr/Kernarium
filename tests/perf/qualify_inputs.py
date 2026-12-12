@@ -2,21 +2,40 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Read and check the inputs of the release performance judge.
 
-The manifest (qualification.json, tracked) names the workloads, margins and
-floors. The baseline and the results are local files: measured numbers never
-enter the repository. Every file is a JSON object; a repeated key, an unknown
-field or a number that is not finite is refused.
+The manifest (qualification.json, tracked) names the workloads, margins, floors,
+screen profiles and the controlled names of devices, displays and protocols.
+Every other file is local: measured numbers never enter the repository. Every
+file is a JSON object; a repeated key, an unknown field or a number that is not
+finite is refused.
+
+A build record, BUILD, says what one application is made of. The runner writes
+it for every run, the baseline holds the published package's and the archive
+step writes the archive's. Every field is required::
+
+    {"commit": 40 hex, "tree": 40 hex,
+     "configuration": "Debug", "Release" or "AltStore",
+     "artifacts": {"android-release": release ID, "kernel-android": release ID,
+                   "android-aot": SHA-256, where the application carries it},
+     "gpuPrefixes": {"apple-gpu-ios-device": SHA-256},
+     "flags": {"automationHarness": false, "jitMeasurement": false,
+               "noJit": false, "unsignedProof": false}}
+
+A Deckarium record's artifacts are "deckarium-image" and "kernel-x86_64". The
+digest of a prefix is the SHA-256 of its
+share/uml-dependencies/build-receipt.tsv.
 
 A results file::
 
     {"schema": 1, "tier": "screen" or "full", "product": "andarium",
-     "conditions": {"deviceClass": "...", "os": "...", "vcpus": 6,
-                    "memoryMiB": 3072, "display": "...", "protocol": "..."},
+     "screenProfile": NAME, in a screen only,
+     "conditions": {"deviceClass": ID, "os": "27.2", "vcpus": 6,
+                    "memoryMiB": 3072, "display": ID, "protocol": ID},
      "runs": [{"workload": ID, "engine": "gadgets" or "jit", "arm": "A" or "B",
                "block": 1, "run": 1, "values": {METRIC: number},
-               "gates": {GATE: true},
-               "build": {"commit": ..., "tree": ..., "configuration": "Release",
-                         "artifacts": {NAME: identifier}}}]}
+               "windows": {METRIC: [[{"seconds": S, "count": N}, ...], ...]},
+               "gates": {GATE: true}, "build": BUILD}],
+     "modelDecisions": [{"workload": ID, "metric": METRIC, "engine": ENGINE,
+                         "blocks": 4, 8 or 20, "reason": "skew"}]}
 
 A full tier holds, per workload, engine and block, `runsPerArm` runs of each
 arm; a screen holds runs of arm B. The value of an audio metric is
@@ -24,14 +43,24 @@ arm; a screen holds runs of arm B. The value of an audio metric is
 why in "void": "cause"; its replacement may then repeat its place. A gate is
 true only when it passed: the validity gates of the manifest (and of the
 workload) decide whether a run counts, and a health gate that is false is an
-alert.
+alert. "windows" is the evidence of a metric with "floorWindows": each inner
+list is one stretch of consecutive steady foreground checkpoints.
+"modelDecisions" (full tier, optional) records, by the runner or the operator,
+a look whose statistical model does not hold; its reason is skew, clustering or
+dependent-events.
 
-The baseline file::
+The baseline file, the published package and what it measured::
 
-    {"schema": 1,
-     "key": {"build": COMMIT, "deviceClass": ..., "os": ..., "vcpus": ...,
+    {"schema": 1, "product": "andarium",
+     "key": {"build": BUILD, "deviceClass": ..., "os": ..., "vcpus": ...,
              "memoryMiB": ..., "display": ..., "protocol": ...},
      "entries": {"BASELINE-KEY/METRIC/ENGINE": {"median": N, "p95": N}}}
+
+The archive step's file::
+
+    {"schema": 1, "product": "andarium", "build": BUILD}
+
+The judge writes the receipt; load_receipt reads it back.
 """
 
 from __future__ import annotations
@@ -57,19 +86,45 @@ SCREEN_MARKS = ("required", "optional", "none")
 STATES = ("provisional", "frozen")
 FLOORS = ("alertBelow", "alertAtLeast", "alertAboveBaselineP95Times")
 CONDITION_KEYS = ("deviceClass", "os", "vcpus", "memoryMiB", "display", "protocol")
-MAX_BLOCKS = 20
+PROFILE_KEYS = ("deviceClass", "display", "protocol")
+LOOK_SIZES = (4, 8, 20)
+MAX_BLOCKS = LOOK_SIZES[-1]
+OUTCOMES = ("WORSE", "ALERT", "INCOMPLETE", "UNDECIDED", "LEVEL", "BETTER", "NO-ALERT")
+MODEL_REASONS = ("skew", "clustering", "dependent-events")
+CONFIGURATIONS = ("Debug", "Release", "AltStore")
+FLAGS = ("automationHarness", "jitMeasurement", "noJit", "unsignedProof")
+# What no released application is built with.
+NEVER_RELEASED_FLAGS = ("automationHarness", "jitMeasurement", "unsignedProof")
+# The artifacts a build record names: those it must, and those an application
+# may carry.
+ARTIFACTS = {
+    "andarium": (("android-release", "kernel-android"), ("android-aot",)),
+    "deckarium": (("deckarium-image", "kernel-x86_64"), ()),
+}
+DIGEST_ARTIFACTS = ("android-aot",)
+GPU_PREFIXES = {"andarium": ("apple-gpu-ios-device",), "deckarium": ("apple-gpu-ios-device",)}
+BUILD_KEYS = ("commit", "tree", "configuration", "artifacts", "gpuPrefixes", "flags")
+RECEIPT_KEYS = (
+    "schema",
+    "product",
+    "commit",
+    "tree",
+    "artifacts",
+    "measuredBuild",
+    "manifestSha256",
+    "baselineSha256",
+    "baselineKey",
+    "resultsSha256",
+    "status",
+    "verdicts",
+)
+VERDICT_KEYS = ("workload", "metric", "engine", "outcome", "blocks", "interval", "modelInvalid")
 
 _IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _HEX40 = re.compile(r"[0-9a-f]{40}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-# Strings the receipt copies: short plain text, and none of the shapes that name
-# one device or one host (a device UDID, a UUID, a dotted address).
-_LABEL = re.compile(r"[A-Za-z0-9 ._,:+()-]{1,128}")
-_PERSONAL = re.compile(
-    r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}"
-    r"|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
-    r"|(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])"
-)
+_RELEASE_ID = re.compile(r"[0-9]{8}-[a-z0-9_-]{1,64}")
+_VERSION = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){0,2}")
 _PLACEHOLDERS = ("", "?", "tbd", "todo", "unknown", "placeholder", "pending")
 
 
@@ -103,6 +158,12 @@ def _text(value, where):
     return value
 
 
+def _look_size(value, where, choices):
+    if type(value) is not int or value not in choices:
+        raise InputError(f"{where}: {value!r} is not a look")
+    return value
+
+
 def _choice(value, where, choices):
     if value not in choices:
         raise InputError(f"{where}: {value!r} is not one of {', '.join(choices)}")
@@ -112,13 +173,6 @@ def _choice(value, where, choices):
 def _matching(value, where, pattern, what):
     if not isinstance(value, str) or not pattern.fullmatch(value):
         raise InputError(f"{where}: {value!r} is not {what}")
-    return value
-
-
-def _label(value, where):
-    _matching(value, where, _LABEL, "a short plain label")
-    if _PERSONAL.search(value):
-        raise InputError(f"{where}: looks like a device identifier or an address")
     return value
 
 
@@ -169,6 +223,7 @@ class Metric:
     engines: tuple[str, ...]
     screen: str
     floor: tuple[str, float] | None
+    floor_windows: tuple[int, int] | None
     pending: str | None
     baseline_key: str
 
@@ -182,6 +237,8 @@ class Manifest:
     validity_gates: dict[str, tuple[str, ...]]
     health_gates: tuple[str, ...]
     runs_per_arm: int
+    profiles: dict[str, tuple[str, ...]]
+    screen_profiles: dict[str, dict[str, int]]
     digest: str
 
 
@@ -210,6 +267,16 @@ def _floor(value, where):
     return kind, _number(limit, f"{where}.{kind}", positive=True)
 
 
+def _floor_windows(value, where, floor):
+    if not isinstance(value, list) or len(value) != 2:
+        raise InputError(f"{where}: not the smallest and largest number of checkpoints")
+    low = _integer(value[0], where, 1, 100)
+    high = _integer(value[1], where, low, 100)
+    if floor is None or floor[0] != "alertBelow":
+        raise InputError(f"{where}: windows need an alertBelow floor")
+    return low, high
+
+
 def _budget(value, where):
     _object(value, where, (), ("seconds", "shared"))
     if len(value) != 1:
@@ -225,7 +292,7 @@ def _metric(value, where, workload):
         value,
         where,
         ("id", "name", "direction", "margin", "state", "engines", "screen"),
-        ("rule", "floor", "pending", "payloads"),
+        ("rule", "floor", "floorWindows", "pending", "payloads"),
     )
     _text(value["name"], f"{where}.name")
     rule = _choice(value.get("rule", "ratio"), f"{where}.rule", ("ratio", "audio"))
@@ -244,6 +311,10 @@ def _metric(value, where, workload):
         _text(value["pending"], f"{where}.pending")
     if pending is None and "payloads" not in value and "payloads" not in workload:
         raise InputError(f"{where}: no payload; pin one or mark it pending")
+    floor = _floor(value["floor"], f"{where}.floor") if "floor" in value else None
+    windows = None
+    if "floorWindows" in value:
+        windows = _floor_windows(value["floorWindows"], f"{where}.floorWindows", floor)
     return Metric(
         workload=workload["id"],
         id=_matching(value["id"], f"{where}.id", _IDENTIFIER, "an identifier"),
@@ -254,16 +325,51 @@ def _metric(value, where, workload):
         state=_choice(value["state"], f"{where}.state", STATES),
         engines=tuple(engines),
         screen=_choice(value["screen"], f"{where}.screen", SCREEN_MARKS),
-        floor=_floor(value["floor"], f"{where}.floor") if "floor" in value else None,
+        floor=floor,
+        floor_windows=windows,
         pending=pending,
         baseline_key=workload["baselineKey"],
     )
 
 
+def _profiles(value, where):
+    _object(value, where, PROFILE_KEYS)
+    profiles = {}
+    for kind in PROFILE_KEYS:
+        names = tuple(
+            _matching(name, f"{where}.{kind}", _IDENTIFIER, "a profile name")
+            for name in _list(value[kind], f"{where}.{kind}")
+        )
+        profiles[kind] = names
+    return profiles
+
+
+def _screen_profiles(value, where, metrics, runs_per_arm):
+    """Name to {workload: the values of each engine a screen must hold}."""
+    if not isinstance(value, dict) or not value:
+        raise InputError(f"{where}: not a non-empty object")
+    screened = {m.workload for m in metrics if m.screen != "none"}
+    profiles = {}
+    for name, rows in value.items():
+        at = f"{where}.{_matching(name, where, _IDENTIFIER, 'a profile name')}"
+        if not isinstance(rows, dict):
+            raise InputError(f"{at}: not an object")
+        for workload, count in rows.items():
+            if workload not in screened:
+                raise InputError(f"{at}: {workload!r} is not a screened workload")
+            _integer(count, f"{at}.{workload}", 1, runs_per_arm)
+        profiles[name] = dict(rows)
+    return profiles
+
+
 def load_manifest(path: Path) -> Manifest:
     value, digest = _load(path)
     where = path.name
-    _object(value, where, ("schema", "runsPerArm", "gates", "workloads"))
+    _object(
+        value,
+        where,
+        ("schema", "runsPerArm", "gates", "profiles", "screenProfiles", "workloads"),
+    )
     _schema(value, where)
     gates = _object(value["gates"], f"{where}.gates", ("validity", "health"))
     names = {}
@@ -307,56 +413,21 @@ def load_manifest(path: Path) -> Manifest:
                 raise InputError(f"{at}.metrics: {parsed.id} repeats")
             ids.add(parsed.id)
             metrics.append(parsed)
+    runs_per_arm = _integer(value["runsPerArm"], f"{where}.runsPerArm", 1, 9)
     return Manifest(
         metrics=tuple(metrics),
         validity_gates=validity,
         health_gates=names["health"],
-        runs_per_arm=_integer(value["runsPerArm"], f"{where}.runsPerArm", 1, 9),
+        runs_per_arm=runs_per_arm,
+        profiles=_profiles(value["profiles"], f"{where}.profiles"),
+        screen_profiles=_screen_profiles(
+            value["screenProfiles"], f"{where}.screenProfiles", metrics, runs_per_arm
+        ),
         digest=digest,
     )
 
 
-# ---------------------------------------------------------------- Baseline --
-
-
-@dataclass(frozen=True)
-class Baseline:
-    key: dict
-    entries: dict
-    digest: str
-
-    @property
-    def conditions(self) -> dict:
-        return {name: self.key[name] for name in CONDITION_KEYS}
-
-
-def _conditions(value, where):
-    for name in ("deviceClass", "os", "display", "protocol"):
-        _label(value[name], f"{where}.{name}")
-    _integer(value["vcpus"], f"{where}.vcpus", 1, 256)
-    _integer(value["memoryMiB"], f"{where}.memoryMiB", 1, 1 << 30)
-    return value
-
-
-def load_baseline(path: Path) -> Baseline:
-    value, digest = _load(path)
-    where = path.name
-    _object(value, where, ("schema", "key", "entries"))
-    _schema(value, where)
-    key = _object(value["key"], f"{where}.key", ("build", *CONDITION_KEYS))
-    _matching(key["build"], f"{where}.key.build", _HEX40, "a commit")
-    _conditions(key, f"{where}.key")
-    if not isinstance(value["entries"], dict):
-        raise InputError(f"{where}.entries: not an object")
-    for name, entry in value["entries"].items():
-        at = f"{where}.entries[{name}]"
-        _object(entry, at, ("median",), ("p95",))
-        for field in entry:
-            _number(entry[field], f"{at}.{field}")
-    return Baseline(key=dict(key), entries=value["entries"], digest=digest)
-
-
-# ----------------------------------------------------------------- Results --
+# ------------------------------------------------------------ Build records --
 
 
 @dataclass(frozen=True)
@@ -365,6 +436,128 @@ class Build:
     tree: str
     configuration: str
     artifacts: tuple[tuple[str, str], ...]
+    gpu_prefixes: tuple[tuple[str, str], ...]
+    flags: tuple[tuple[str, bool], ...]
+
+    def record(self) -> dict:
+        return {
+            "commit": self.commit,
+            "tree": self.tree,
+            "configuration": self.configuration,
+            "artifacts": dict(self.artifacts),
+            "gpuPrefixes": dict(self.gpu_prefixes),
+            "flags": dict(self.flags),
+        }
+
+    def differences(self, other: Build) -> list:
+        """The record's fields in which the two builds differ."""
+        mine, theirs = self.record(), other.record()
+        return [name for name in BUILD_KEYS if mine[name] != theirs[name]]
+
+    def unreleasable(self) -> list:
+        """The flags set that no released application is built with."""
+        flags = dict(self.flags)
+        return [name for name in NEVER_RELEASED_FLAGS if flags[name]]
+
+
+def parse_artifacts(value, where, product):
+    required, optional = ARTIFACTS[product]
+    _object(value, where, required, optional)
+    for name, identifier in value.items():
+        if name in DIGEST_ARTIFACTS:
+            _matching(identifier, f"{where}.{name}", _SHA256, "a SHA-256")
+        else:
+            _matching(identifier, f"{where}.{name}", _RELEASE_ID, "a release ID")
+    return tuple(sorted(value.items()))
+
+
+def parse_build(value, where, product) -> Build:
+    _object(value, where, BUILD_KEYS)
+    prefixes = _object(value["gpuPrefixes"], f"{where}.gpuPrefixes", GPU_PREFIXES[product])
+    for name, digest in prefixes.items():
+        _matching(digest, f"{where}.gpuPrefixes.{name}", _SHA256, "a SHA-256")
+    flags = _object(value["flags"], f"{where}.flags", FLAGS)
+    for name, state in flags.items():
+        if type(state) is not bool:
+            raise InputError(f"{where}.flags.{name}: not true or false")
+    return Build(
+        commit=_matching(value["commit"], f"{where}.commit", _HEX40, "a commit"),
+        tree=_matching(value["tree"], f"{where}.tree", _HEX40, "a tree"),
+        configuration=_choice(value["configuration"], f"{where}.configuration", CONFIGURATIONS),
+        artifacts=parse_artifacts(value["artifacts"], f"{where}.artifacts", product),
+        gpu_prefixes=tuple(sorted(prefixes.items())),
+        flags=tuple(sorted(flags.items())),
+    )
+
+
+def load_archive_build(path: Path) -> tuple[str, Build]:
+    value, _ = _load(path)
+    where = path.name
+    _object(value, where, ("schema", "product", "build"))
+    _schema(value, where)
+    product = _choice(value["product"], f"{where}.product", PRODUCTS)
+    return product, parse_build(value["build"], f"{where}.build", product)
+
+
+# ---------------------------------------------------------------- Baseline --
+
+
+@dataclass(frozen=True)
+class Baseline:
+    product: str
+    key: dict
+    build: Build
+    entries: dict
+    digest: str
+
+    @property
+    def conditions(self) -> dict:
+        return {name: self.key[name] for name in CONDITION_KEYS}
+
+
+def _conditions(value, where, manifest):
+    for name in PROFILE_KEYS:
+        _choice(value[name], f"{where}.{name}", manifest.profiles[name])
+    _matching(value["os"], f"{where}.os", _VERSION, "a version number")
+    _integer(value["vcpus"], f"{where}.vcpus", 1, 256)
+    _integer(value["memoryMiB"], f"{where}.memoryMiB", 1, 1 << 30)
+    return value
+
+
+def _baseline_key(value, where, manifest, product) -> Build:
+    """The published package's build, checked with its conditions."""
+    _object(value, where, ("build", *CONDITION_KEYS))
+    _conditions(value, where, manifest)
+    build = parse_build(value["build"], f"{where}.build", product)
+    if build.configuration == "Debug" or build.unreleasable():
+        raise InputError(f"{where}.build: not a released package's record")
+    return build
+
+
+def load_baseline(path: Path, manifest: Manifest) -> Baseline:
+    value, digest = _load(path)
+    where = path.name
+    _object(value, where, ("schema", "product", "key", "entries"))
+    _schema(value, where)
+    product = _choice(value["product"], f"{where}.product", PRODUCTS)
+    build = _baseline_key(value["key"], f"{where}.key", manifest, product)
+    if not isinstance(value["entries"], dict):
+        raise InputError(f"{where}.entries: not an object")
+    for name, entry in value["entries"].items():
+        at = f"{where}.entries[{name}]"
+        _object(entry, at, ("median",), ("p95",))
+        for field in entry:
+            _number(entry[field], f"{at}.{field}")
+    return Baseline(
+        product=product,
+        key=dict(value["key"]),
+        build=build,
+        entries=value["entries"],
+        digest=digest,
+    )
+
+
+# ----------------------------------------------------------------- Results --
 
 
 @dataclass(frozen=True)
@@ -375,6 +568,7 @@ class Run:
     block: int
     run: int
     values: dict
+    windows: dict
     gates: dict
     build: Build
     void: str | None
@@ -387,28 +581,11 @@ class Run:
 class Results:
     tier: str
     product: str
+    screen_profile: str | None
     conditions: dict
     runs: tuple[Run, ...]
+    model_decisions: dict
     digests: tuple[str, ...]
-
-
-def _build(value, where):
-    _object(value, where, ("commit", "tree", "configuration", "artifacts"))
-    if not isinstance(value["artifacts"], dict):
-        raise InputError(f"{where}.artifacts: not an object")
-    artifacts = tuple(
-        (
-            _label(name, f"{where}.artifacts"),
-            _label(identifier, f"{where}.artifacts.{name}"),
-        )
-        for name, identifier in sorted(value["artifacts"].items())
-    )
-    return Build(
-        commit=_matching(value["commit"], f"{where}.commit", _HEX40, "a commit"),
-        tree=_matching(value["tree"], f"{where}.tree", _HEX40, "a tree"),
-        configuration=_label(value["configuration"], f"{where}.configuration"),
-        artifacts=artifacts,
-    )
 
 
 def _value(value, where, rule):
@@ -420,26 +597,51 @@ def _value(value, where, rule):
     return _number(value, where)
 
 
+def _stretches(value, where):
+    """A metric's window evidence: per stretch, (seconds, count) checkpoints."""
+    stretches = []
+    for index, stretch in enumerate(_list(value, where, empty=True)):
+        checkpoints = []
+        for number, checkpoint in enumerate(_list(stretch, f"{where}[{index}]")):
+            at = f"{where}[{index}][{number}]"
+            _object(checkpoint, at, ("seconds", "count"))
+            checkpoints.append(
+                (
+                    _number(checkpoint["seconds"], f"{at}.seconds", positive=True),
+                    _integer(checkpoint["count"], f"{at}.count", 0, 1 << 30),
+                )
+            )
+        stretches.append(tuple(checkpoints))
+    return tuple(stretches)
+
+
 def _run(value, where, manifest, product):
     _object(
         value,
         where,
         ("workload", "engine", "arm", "block", "run", "values", "gates", "build"),
-        ("void",),
+        ("windows", "void"),
     )
     workload = value["workload"]
     rules = {m.id: m for m in manifest.metrics if m.workload == workload and m.product == product}
     if not rules:
         raise InputError(f"{where}: {workload!r} is not a workload of {product}")
     engine = _choice(value["engine"], f"{where}.engine", ENGINES)
-    if not isinstance(value["values"], dict) or not isinstance(value["gates"], dict):
-        raise InputError(f"{where}: values and gates are objects")
+    windowed = value.get("windows", {})
+    if not all(isinstance(field, dict) for field in (value["values"], value["gates"], windowed)):
+        raise InputError(f"{where}: values, windows and gates are objects")
     values = {}
     for name, number in value["values"].items():
         metric = rules.get(name)
         if metric is None or engine not in metric.engines:
             raise InputError(f"{where}: {workload} has no metric {name!r} on {engine}")
         values[name] = _value(number, f"{where}.values.{name}", metric.rule)
+    windows = {}
+    for name, evidence in windowed.items():
+        metric = rules.get(name)
+        if metric is None or engine not in metric.engines or metric.floor_windows is None:
+            raise InputError(f"{where}: {workload} takes no windows for {name!r} on {engine}")
+        windows[name] = _stretches(evidence, f"{where}.windows.{name}")
     for name, passed in value["gates"].items():
         if type(passed) is not bool:
             raise InputError(f"{where}.gates.{name}: not true or false")
@@ -450,26 +652,58 @@ def _run(value, where, manifest, product):
         block=_integer(value["block"], f"{where}.block", 1, MAX_BLOCKS),
         run=_integer(value["run"], f"{where}.run", 1, manifest.runs_per_arm),
         values=values,
+        windows=windows,
         gates=dict(value["gates"]),
-        build=_build(value["build"], f"{where}.build"),
+        build=parse_build(value["build"], f"{where}.build", product),
         void=_text(value["void"], f"{where}.void") if "void" in value else None,
     )
 
 
+def _decision(value, where, manifest, product):
+    _object(value, where, ("workload", "metric", "engine", "blocks", "reason"))
+    cell = (value["workload"], value["metric"], value["engine"])
+    cells = {
+        (m.workload, m.id, engine)
+        for m in manifest.metrics
+        if m.product == product
+        for engine in m.engines
+    }
+    if not all(isinstance(part, str) for part in cell) or cell not in cells:
+        raise InputError(f"{where}: not a metric and engine of {product}")
+    blocks = _look_size(value["blocks"], f"{where}.blocks", LOOK_SIZES)
+    return (*cell, blocks), _choice(value["reason"], f"{where}.reason", MODEL_REASONS)
+
+
 def load_results(paths: list[Path], manifest: Manifest) -> Results:
-    header, runs, digests, places = None, [], [], set()
+    header, runs, decisions, digests, places = None, [], {}, [], set()
     for path in paths:
         value, digest = _load(path)
         where = path.name
-        _object(value, where, ("schema", "tier", "product", "conditions", "runs"))
+        _object(
+            value,
+            where,
+            ("schema", "tier", "product", "conditions", "runs"),
+            ("screenProfile", "modelDecisions"),
+        )
         _schema(value, where)
         tier = _choice(value["tier"], f"{where}.tier", TIERS)
         product = _choice(value["product"], f"{where}.product", PRODUCTS)
         conditions = _object(value["conditions"], f"{where}.conditions", CONDITION_KEYS)
-        _conditions(conditions, f"{where}.conditions")
+        _conditions(conditions, f"{where}.conditions", manifest)
+        profile = None
+        if tier == "screen":
+            if "screenProfile" not in value:
+                raise InputError(f"{where}: a screen names its screenProfile")
+            profile = _choice(
+                value["screenProfile"], f"{where}.screenProfile", tuple(manifest.screen_profiles)
+            )
+            if "modelDecisions" in value:
+                raise InputError(f"{where}: a screen has no looks to decide on")
+        elif "screenProfile" in value:
+            raise InputError(f"{where}: only a screen has a screenProfile")
         if header is None:
-            header = (tier, product, conditions)
-        elif header != (tier, product, conditions):
+            header = (tier, product, profile, conditions)
+        elif header != (tier, product, profile, conditions):
             raise InputError(f"{where}: tier, product or conditions differ from the first file")
         digests.append(digest)
         for index, record in enumerate(_list(value["runs"], f"{where}.runs", empty=True)):
@@ -483,6 +717,59 @@ def load_results(paths: list[Path], manifest: Manifest) -> Results:
                     raise InputError(f"{at}: {run.place()} is recorded twice; void the earlier run")
                 places.add(place)
             runs.append(run)
+        for index, record in enumerate(
+            _list(value.get("modelDecisions", []), f"{where}.modelDecisions", empty=True)
+        ):
+            at = f"{where}.modelDecisions[{index}]"
+            key, reason = _decision(record, at, manifest, product)
+            if key in decisions:
+                raise InputError(f"{at}: the look is decided twice")
+            decisions[key] = reason
     if header is None:
         raise InputError("no results file")
-    return Results(*header, tuple(runs), tuple(digests))
+    return Results(*header, tuple(runs), decisions, tuple(digests))
+
+
+# ----------------------------------------------------------------- Receipt --
+
+
+def _verdict(value, where):
+    _object(value, where, VERDICT_KEYS)
+    for name in ("workload", "metric"):
+        _matching(value[name], f"{where}.{name}", _IDENTIFIER, "an identifier")
+    _choice(value["engine"], f"{where}.engine", ENGINES)
+    _choice(value["outcome"], f"{where}.outcome", OUTCOMES)
+    _look_size(value["blocks"], f"{where}.blocks", (0, *LOOK_SIZES))
+    interval = value["interval"]
+    if interval is not None:
+        if not isinstance(interval, list) or len(interval) != 2:
+            raise InputError(f"{where}.interval: not two bounds")
+        low, high = (_number(bound, f"{where}.interval", positive=True) for bound in interval)
+        if low > high:
+            raise InputError(f"{where}.interval: the bounds are reversed")
+    if value["modelInvalid"] is not None:
+        _choice(value["modelInvalid"], f"{where}.modelInvalid", MODEL_REASONS)
+    return value
+
+
+def load_receipt(path: Path, manifest: Manifest) -> tuple[dict, Build]:
+    """The receipt and its measured build, every field checked for form; what it
+    says is for verify-receipt to judge."""
+    value, _ = _load(path)
+    where = path.name
+    _object(value, where, RECEIPT_KEYS)
+    _schema(value, where)
+    product = _choice(value["product"], f"{where}.product", PRODUCTS)
+    for name in ("commit", "tree"):
+        _matching(value[name], f"{where}.{name}", _HEX40, "a commit or tree")
+    for name in ("manifestSha256", "baselineSha256"):
+        _matching(value[name], f"{where}.{name}", _SHA256, "a SHA-256")
+    for digest in _list(value["resultsSha256"], f"{where}.resultsSha256"):
+        _matching(digest, f"{where}.resultsSha256", _SHA256, "a SHA-256")
+    _choice(value["status"], f"{where}.status", ("clear", "held"))
+    parse_artifacts(value["artifacts"], f"{where}.artifacts", product)
+    build = parse_build(value["measuredBuild"], f"{where}.measuredBuild", product)
+    _baseline_key(value["baselineKey"], f"{where}.baselineKey", manifest, product)
+    for row in _list(value["verdicts"], f"{where}.verdicts", empty=True):
+        _verdict(row, f"{where}.verdicts")
+    return value, build

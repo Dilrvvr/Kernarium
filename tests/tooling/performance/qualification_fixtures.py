@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import sys
 from pathlib import Path
@@ -17,30 +18,45 @@ import qualify_judge as judge  # noqa: E402
 
 A_COMMIT = "a" * 40
 CONDITIONS = {
-    "deviceClass": "fixture phone",
+    "deviceClass": "fixture-phone",
     "os": "1.0",
     "vcpus": 6,
     "memoryMiB": 3072,
-    "display": "native portrait 60 Hz",
-    "protocol": "fixture",
+    "display": "fixture-display",
+    "protocol": "fixture-protocol",
 }
+PROFILES = {kind: [CONDITIONS[kind]] for kind in inputs.PROFILE_KEYS}
 VALIDITY = ("device-gate", "engine-entry", "payload-verified", "scene")
 HEALTH = ("no-stall", "no-memory-kill", "no-sigill", "clean-shutdown")
 GATES = (*VALIDITY, *HEALTH, "hardware-decoder")
 PAYLOADS = [{"name": "fixture image", "artifact": "android-release"}]
+OLD_ARTIFACTS = {"android-release": "20260101-old", "kernel-android": "20260101-kernel"}
+NEW_ARTIFACTS = {"android-release": "20260102-new", "kernel-android": "20260101-kernel"}
+PREFIX = "1" * 64
+RELEASE_FLAGS = {name: False for name in inputs.FLAGS}
 
 
-def build(commit=A_COMMIT, tree="c" * 40, artifacts=None, configuration="Release"):
+def build(
+    commit=A_COMMIT,
+    tree="c" * 40,
+    artifacts=None,
+    configuration="Release",
+    prefix=PREFIX,
+    **flags,
+):
+    """A build record; keyword arguments are flags that are on."""
     return {
         "commit": commit,
         "tree": tree,
         "configuration": configuration,
-        "artifacts": {"android-release": "old"} if artifacts is None else artifacts,
+        "artifacts": dict(OLD_ARTIFACTS if artifacts is None else artifacts),
+        "gpuPrefixes": {"apple-gpu-ios-device": prefix},
+        "flags": {**RELEASE_FLAGS, **flags},
     }
 
 
 A_BUILD = build()
-B_BUILD = build("b" * 40, "d" * 40, {"android-release": "new"})
+B_BUILD = build("b" * 40, "d" * 40, NEW_ARTIFACTS)
 
 
 def metric(identifier, direction="lower", margin=0.12, state="frozen", **extra):
@@ -72,11 +88,13 @@ def workload(identifier, row, metrics, product="andarium", **extra):
     return value
 
 
-def manifest(*workloads):
+def manifest(*workloads, screens=None):
     return {
         "schema": 1,
         "runsPerArm": 2,
         "gates": {"validity": list(VALIDITY), "health": list(HEALTH)},
+        "profiles": PROFILES,
+        "screenProfiles": screens or {"standard": {}},
         "workloads": list(workloads),
     }
 
@@ -96,22 +114,23 @@ def record(name, arm, block, run, values, engine="gadgets", gates=None, built=No
         "run": run,
         "values": values,
         "gates": {gate: True for gate in GATES} if gates is None else gates,
-        "build": built if built is not None else (A_BUILD if arm == "A" else B_BUILD),
+        "build": copy.deepcopy(built if built is not None else A_BUILD if arm == "A" else B_BUILD),
         **extra,
     }
 
 
 def paired(blocks, name="dex2oat", metric_id="dex64", engine="gadgets", built=(None, None)):
-    """Records of paired blocks given as ((a1, a2), (b1, b2)) per block."""
+    """Records of paired blocks given as ((a1, a2), (b1, b2)) per block. Each
+    record owns its values, so that a test can change one run."""
     return [
         record(
             name,
             arm,
             number,
             run,
-            {metric_id: values[run - 1]},
+            {metric_id: copy.deepcopy(values[run - 1])},
             engine=engine,
-            built=built[index],
+            built=copy.deepcopy(built[index]),
         )
         for number, block in enumerate(blocks, 1)
         for index, (arm, values) in enumerate(zip("AB", block, strict=True))
@@ -124,22 +143,32 @@ def steady(ratios, level=10.0):
     return [((level, level), (level * ratio, level * ratio)) for ratio in ratios]
 
 
-def results(runs, tier="full", product="andarium", **conditions):
-    return {
+def results(runs, tier="full", product="andarium", profile=None, decisions=None, **conditions):
+    value = {
         "schema": 1,
         "tier": tier,
         "product": product,
         "conditions": {**CONDITIONS, **conditions},
         "runs": runs,
     }
+    if tier == "screen" or profile is not None:
+        value["screenProfile"] = profile or "standard"
+    if decisions is not None:
+        value["modelDecisions"] = decisions
+    return value
 
 
-def baseline(entries=None, commit=A_COMMIT, **conditions):
+def baseline(entries=None, commit=A_COMMIT, published=None, product="andarium", **conditions):
     return {
         "schema": 1,
-        "key": {"build": commit, **CONDITIONS, **conditions},
+        "product": product,
+        "key": {"build": published or build(commit), **CONDITIONS, **conditions},
         "entries": entries or {},
     }
+
+
+def archive(built, product="andarium"):
+    return {"schema": 1, "product": product, "build": built}
 
 
 def write(directory: Path, name: str, value) -> Path:
@@ -154,7 +183,9 @@ def judged(directory, runs, manifest_value=None, baseline_value=None, calibratio
     loaded = inputs.load_manifest(
         write(directory, "manifest.json", manifest_value or dex_manifest())
     )
-    base = inputs.load_baseline(write(directory, "baseline.json", baseline_value or baseline()))
+    base = inputs.load_baseline(
+        write(directory, "baseline.json", baseline_value or baseline()), loaded
+    )
     found = inputs.load_results([write(directory, "results.json", results(runs, **header))], loaded)
     return judge.judge(loaded, base, found, calibration)
 

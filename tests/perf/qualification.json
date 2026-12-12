@@ -5,6 +5,15 @@
     "validity": ["device-gate", "engine-entry", "payload-verified", "scene"],
     "health": ["no-stall", "no-memory-kill", "no-sigill", "clean-shutdown"]
   },
+  "profiles": {
+    "deviceClass": ["iphone-15-pro-max", "apple-silicon-mac"],
+    "display": ["native-portrait-60hz"],
+    "protocol": ["release-qualification-1"]
+  },
+  "screenProfiles": {
+    "standard": {},
+    "scheduler-power": {"idle-wakeups": 2}
+  },
   "workloads": [
     {
       "id": "aquarium",
@@ -54,7 +63,8 @@
           "state": "provisional",
           "engines": ["gadgets", "jit"],
           "screen": "required",
-          "floor": {"alertBelow": 4}
+          "floor": {"alertBelow": 4},
+          "floorWindows": [3, 7]
         }
       ]
     },
@@ -75,7 +85,8 @@
           "state": "provisional",
           "engines": ["gadgets", "jit"],
           "screen": "required",
-          "floor": {"alertBelow": 4}
+          "floor": {"alertBelow": 4},
+          "floorWindows": [3, 7]
         }
       ]
     },
@@ -96,7 +107,8 @@
           "state": "provisional",
           "engines": ["gadgets", "jit"],
           "screen": "required",
-          "floor": {"alertBelow": 4}
+          "floor": {"alertBelow": 4},
+          "floorWindows": [3, 7]
         }
       ]
     },
