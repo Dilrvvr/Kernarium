@@ -5,10 +5,12 @@
  * - an executor of the second A64 backend (v2), whose tables the geometry
  *   divides because its legacy blocks leave unlinked when they are full,
  *   stores the block with the records that fit and runs it through the
- *   dispatcher where they do not, in the A32 and T32 entries. No record is made later: records go only with the
- *   cache, which a full arena recycles. The table's full state never
- *   recycles the cache, the direct table's and the indirect one's, nor does
- *   the block that asks for the most records a block can;
+ *   dispatcher where they do not, in the A32 and T32 entries. No record is
+ *   made later: records go only with the cache. A full table alone recycles
+ *   nothing, the direct table's and the indirect one's, nor does the block
+ *   that asks for the most records a block can. It takes warm entries into
+ *   the blocks the direct table left without a record to recycle the cache,
+ *   as many as the limit, counted anew after every clear of it;
  * - the native v2 A64 entry recovers using its own table and arena;
  * - an executor of the legacy backend alone recycles the whole cache and
  *   counts the reset as the table's, whichever entry ran into it;
@@ -26,6 +28,7 @@
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
+#include "platform/jit_link_figures.hpp"
 #include "memory/static_guest_memory.hpp"
 
 #include <algorithm>
@@ -387,6 +390,241 @@ void a_full_link_table_stores_blocks_unlinked(Isa isa, unsigned long generation)
 			warm.target_link_refusals == cold.target_link_refusals,
 		"a warm pass made links or recycled the cache");
 	std::printf("a full link table stores %s blocks unlinked\n", name(isa));
+}
+
+[[nodiscard]] JitExecutor make_limited_executor(std::size_t direct_links,
+	std::uint64_t limit)
+{
+	return JitExecutor{JitExecutorOptions{},
+		JitExecutorDiagnosticsOptions{
+			.direct_link_capacity = direct_links,
+			.a32_unlinked_hit_limit = limit,
+		}};
+}
+
+/* Every warm entry into a block without a record is a round trip through the
+ * dispatcher. Below the limit nothing changes; the entry that reaches it
+ * recycles the cache, which stores the block again, and the entries count
+ * anew from there, so that the next recycle is as far away as the first. */
+void warm_unlinked_blocks_recycle_the_cache(Isa isa, unsigned long generation)
+{
+	constexpr std::size_t capacity = 8;
+	/* A warm pass enters the blocks past the table's records one by one,
+	 * all but the first entry into a block without one. */
+	constexpr std::uint64_t per_pass = blocks - capacity;
+	constexpr std::uint64_t limit = 3 * per_pass;
+	Chain chain{generation, isa, Flavor::direct};
+	auto executor = make_limited_executor(capacity, limit);
+	StaticGuestMemory memory;
+	const auto before = uml::platform::jitLinkFigures();
+	const auto recycles = [&] {
+		return executor.cache_validation_diagnostics().link_table_resets;
+	};
+	require_cold(run_pass(executor, memory, chain), chain);
+	for (unsigned round = 0; round < 2; ++round) {
+		const auto pass = run_pass(executor, memory, chain);
+		require(pass.entries == entries_with(chain, capacity),
+			"the chain did not end where the records ran out");
+		require(recycles() == 0 &&
+				executor.cache_validation_diagnostics().translations ==
+					blocks,
+			"the cache was recycled before the limit");
+	}
+	require(run_pass(executor, memory, chain).entries ==
+			entries_with(chain, capacity),
+		"the pass that reaches the limit ran other entries");
+	require(recycles() == 1 &&
+			executor.cache_validation_diagnostics().translations ==
+				blocks + 1,
+		"the entry that reached the limit did not recycle the cache once");
+	auto figures = uml::platform::jitLinkFigures();
+	require(figures.recycles - before.recycles == 1 &&
+			figures.unlinkedHits - before.unlinkedHits == limit,
+		"the process's totals did not count the recycle and its entries");
+	/* The blocks translate again, after the one that was retried: its
+	 * record is the table's first, so the table runs out a block earlier,
+	 * and the last block, which has one, is entered from the block before
+	 * it. */
+	require(run_pass(executor, memory, chain).event ==
+			EngineEvent::system_call,
+		"the recycled cache did not run the chain");
+	const auto warm = run_pass(executor, memory, chain);
+	require(warm.entries.size() == per_pass + 1,
+		"the recycled cache did not hand out its records again");
+	require(recycles() == 1, "the cache was recycled again at once");
+	require(run_pass(executor, memory, chain).event ==
+			EngineEvent::system_call &&
+		recycles() == 1,
+		"the cache was recycled before the limit again");
+	require(run_pass(executor, memory, chain).event ==
+			EngineEvent::system_call &&
+		recycles() == 2,
+		"the second limit did not recycle the cache");
+	figures = uml::platform::jitLinkFigures();
+	require(figures.recycles - before.recycles == 2 &&
+			figures.unlinkedHits - before.unlinkedHits == 2 * limit,
+		"the process's totals did not count the second recycle");
+	require(executor.cache_validation_diagnostics().arena_resets == 0,
+		"the arena was full");
+	std::printf("warm unlinked %s blocks recycle the cache at the limit\n",
+		name(isa));
+}
+
+/* Runs warm passes of `chain`, whose records ran out, until `hits` more
+ * entries have gone into blocks without one: every entry of a warm pass but
+ * the first, which runs the linked blocks. The last pass may end early. */
+void enter_unlinked(JitExecutor &executor, StaticGuestMemory &memory,
+	Chain &chain, std::uint64_t hits)
+{
+	while (hits != 0) {
+		auto cpu = chain.task();
+		const Execution execution{executor, chain, cpu};
+		EngineEvent event{};
+		(void)enter(executor, memory, chain, cpu, event);
+		require(event == EngineEvent::continued,
+			"the first entry of a warm pass ran the whole chain");
+		for (; hits != 0 && event != EngineEvent::system_call; --hits)
+			(void)enter(executor, memory, chain, cpu, event);
+	}
+}
+
+/* The process's totals follow the entries a batch at a time, and a recycle
+ * of the cache, whatever caused it, adds the rest and starts the count
+ * anew. */
+void unlinked_entries_are_published_and_counted_anew(
+	Isa isa, unsigned long generation)
+{
+	constexpr std::size_t capacity = 8;
+	constexpr std::uint64_t batch = 4096;
+	/* One entry past a batch, and a limit a little further off. */
+	constexpr std::uint64_t counted = batch + 1;
+	constexpr std::uint64_t limit = counted + 1000;
+	Chain filler{generation, isa, Flavor::direct, 120};
+	Chain chain{generation + 1, isa, Flavor::direct};
+	auto executor = JitExecutor{JitExecutorOptions{},
+		JitExecutorDiagnosticsOptions{
+			.code_arena_size = 16U * 1024U,
+			.direct_link_capacity = capacity,
+			.a32_unlinked_hit_limit = limit,
+		}};
+	StaticGuestMemory memory;
+	const auto before = uml::platform::jitLinkFigures();
+	const auto published = [&] {
+		return uml::platform::jitLinkFigures().unlinkedHits -
+		       before.unlinkedHits;
+	};
+	const auto recycles = [&] {
+		return executor.cache_validation_diagnostics().link_table_resets;
+	};
+	require_cold(run_pass(executor, memory, chain), chain);
+	enter_unlinked(executor, memory, chain, counted);
+	require(published() == batch,
+		"the totals did not take the first batch of entries alone");
+
+	/* Another address space runs until the arena fills. */
+	auto cpu = filler.task();
+	EngineEvent event{};
+	{
+		const Execution execution{executor, filler, cpu};
+		for (std::size_t entry = 0;
+		     executor.cache_validation_diagnostics().arena_resets == 0;
+		     ++entry) {
+			require(entry < 8U * filler.count(), "the arena never filled");
+			(void)enter(executor, memory, filler, cpu, event);
+			require(event == EngineEvent::continued,
+				"the filler's blocks ended other than by a branch");
+		}
+	}
+	require(published() == counted && recycles() == 0 &&
+			uml::platform::jitLinkFigures().recycles == before.recycles,
+		"the arena's recycle did not add the rest of the entries");
+
+	require_cold(run_pass(executor, memory, chain), chain);
+	enter_unlinked(executor, memory, chain, limit - 1);
+	require(recycles() == 0,
+		"the entries from before the arena filled still counted");
+	enter_unlinked(executor, memory, chain, 1);
+	require(recycles() == 1 && published() == counted + limit &&
+			uml::platform::jitLinkFigures().recycles -
+					before.recycles == 1,
+		"a whole limit after the arena filled did not recycle the cache");
+	require(executor.cache_validation_diagnostics().arena_resets == 1,
+		"the arena filled again");
+	std::printf("unlinked %s entries are published and counted anew\n",
+		name(isa));
+}
+
+/* Entries into blocks that have their records count for nothing, and neither
+ * do those of a table that holds no record at all (the linkless tiers). */
+void entries_the_table_cannot_help_recycle_nothing(
+	Isa isa, unsigned long generation)
+{
+	for (const std::size_t capacity : {std::size_t{64}, std::size_t{0}}) {
+		Chain chain{generation, isa, Flavor::direct};
+		auto executor = make_limited_executor(capacity, 1);
+		StaticGuestMemory memory;
+		const auto before = uml::platform::jitLinkFigures();
+		require_cold(run_pass(executor, memory, chain), chain);
+		for (unsigned round = 0; round < 3; ++round)
+			(void)run_pass(executor, memory, chain);
+		const auto cache = executor.cache_validation_diagnostics();
+		const auto after = uml::platform::jitLinkFigures();
+		require(cache.translations == blocks &&
+				cache.link_table_resets == 0 && cache.arena_resets == 0 &&
+				after.recycles == before.recycles &&
+				after.unlinkedHits == before.unlinkedHits,
+			"entries the table cannot help recycled the cache");
+		generation += 1;
+	}
+	std::printf("%s entries the table cannot help recycle nothing\n",
+		name(isa));
+}
+
+/* A block that opens with a load-exclusive it cannot fuse is never a link
+ * target, record or not: the dispatcher enters it either way, so its entries
+ * count for nothing. The table's two records go to the block at the start and
+ * its target, the system call, which leaves the exclusive block before it
+ * without one. */
+void entries_into_a_block_nothing_links_to_recycle_nothing(
+	unsigned long generation)
+{
+	JitBacking backing{1};
+	JitMapping mapping{generation, code_base, backing, 1};
+	backing.put32(0, 0xea00'0007U); // b +36, to the svc
+	backing.put32(32, 0xe196'2f9fU); // ldrex r2, [r6], which falls through
+	backing.put32(36, 0xef00'0000U); // svc #0
+	require(darwin_uml_static_vm_invalidate_code_generation(
+			generation, code_base, DARWIN_UML_GUEST_PAGE_SIZE) == 0);
+	JitBacking data{1};
+	GenerationMapping data_mapping{generation, data_base, data, 1,
+		PROT_READ | PROT_WRITE, false};
+	auto executor = make_limited_executor(2, 1);
+	StaticGuestMemory memory;
+	const auto run = [&](std::uint32_t from) {
+		arm64::CpuState cpu{};
+		cpu.a32 = 1;
+		cpu.registers[6] = data_base;
+		cpu.pc = key::a32_key(from);
+		const Execution execution{executor, generation, cpu};
+		EngineEvent event{};
+		for (std::size_t entry = 0;
+		     entry < 8 && event != EngineEvent::system_call; ++entry) {
+			std::size_t executed = 0;
+			event = executor.run_a32_block(cpu, memory, generation,
+						       executed);
+		}
+		require(event == EngineEvent::system_call,
+			"the program did not reach its system call");
+	};
+	for (unsigned round = 0; round < 4; ++round) {
+		run(code_base);
+		run(code_base + 32);
+	}
+	const auto cache = executor.cache_validation_diagnostics();
+	require(cache.translations == 3 && cache.link_table_resets == 0 &&
+			cache.target_link_refusals == 1,
+		"a block nothing links to recycled the cache");
+	std::printf("a block nothing links to recycles nothing\n");
 }
 
 /* An indirect branch whose site found no room runs as an unlinked exit: the
@@ -824,6 +1062,12 @@ int main(int argc, char **argv)
 		}
 		if (selected("table"))
 			a_full_link_table_stores_blocks_unlinked(isa, next());
+		if (selected("warm"))
+			warm_unlinked_blocks_recycle_the_cache(isa, next());
+		if (selected("counted"))
+			unlinked_entries_are_published_and_counted_anew(isa, next());
+		if (selected("unhelped"))
+			entries_the_table_cannot_help_recycle_nothing(isa, next());
 		if (selected("indirect"))
 			a_full_indirect_table_stores_blocks_unlinked(isa, next());
 		if (selected("indirect-direct"))
@@ -842,6 +1086,8 @@ int main(int argc, char **argv)
 			if (selected("step"))
 			single_steps_run_with_a_full_link_table(isa, next());
 	}
+	if (selected("unlinkable"))
+		entries_into_a_block_nothing_links_to_recycle_nothing(next());
 	if (selected("exclusive"))
 		for (const std::size_t capacity : {4U, 5U, 9U})
 			exclusive_runs_run_beside_unlinked_blocks(next(), capacity);

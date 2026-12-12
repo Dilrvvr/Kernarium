@@ -10,6 +10,7 @@
 #include "platform/frame_figures.hpp"
 #include "platform/gpu_memory_figures.hpp"
 #include "platform/host_state_figures.hpp"
+#include "platform/jit_link_figures.hpp"
 #include "vcpu_carrier_name.hpp"
 
 #include <algorithm>
@@ -205,6 +206,10 @@ RunFigures run_figures(bool session_begins) noexcept
 	figures.sources |= RunFigures::background;
 	figures.throttle_ns = background.throttle_ns;
 	figures.raise_ns = background.raise_ns;
+	const auto jit = ::uml::platform::jitLinkFigures();
+	figures.sources |= RunFigures::jit_links;
+	figures.jit_unlinked_hits = jit.unlinkedHits;
+	figures.jit_link_recycles = jit.recycles;
 	return figures;
 }
 

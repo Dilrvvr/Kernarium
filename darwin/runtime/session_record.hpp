@@ -85,7 +85,11 @@ namespace uml::runtime {
  * of the older history covers the memory_history_older_stride checkpoints it
  * stands for, so that nothing between two older rows goes unseen. A figure
  * whose source has nothing to say is "-". The reader runs at the checkpoint
- * alone: nothing runs per frame but the device's count of its flushes.
+ * alone: nothing runs per frame but the device's count of its flushes. The
+ * reader also gives the slot's "jit-links unlinked-hits N recycles M" line:
+ * since the session began, the AArch32 JIT's warm entries into blocks that a
+ * full table of direct links left unlinked, and the caches it recycled for
+ * them (platform/jit_link_figures.hpp).
  *
  * Everything that runs at an end only formats into static storage and makes
  * system calls: it takes no lock and allocates nothing, so a panic, a signal

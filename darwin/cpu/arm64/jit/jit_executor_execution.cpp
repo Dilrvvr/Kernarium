@@ -560,7 +560,6 @@ void JitExecutor::Implementation::prepare_links(unsigned long generation, std::u
     return;
   if (!link_sequence_initialized_)
     link_sequence_initialized_ = true;
-  compiled_in_link_sequence_ = 0;
   pending_indirect_ = {};
 
   auto *selected = &link_contexts_.front();

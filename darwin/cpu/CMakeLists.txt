@@ -704,6 +704,8 @@ function(_uml_add_jit_executor TARGET DIAGNOSTICS ENABLE_AOT)
     endif()
     _uml_add_cpu_objects(${TARGET} native ${_sources})
     target_link_libraries(${TARGET} PUBLIC ${_jit} uml_arm64_execution_helpers)
+    # The executor's link-table counts (platform/jit_link_figures.hpp).
+    target_link_libraries(${TARGET} PRIVATE UML::PublishedFigures)
     target_compile_definitions(
         ${TARGET}
         PRIVATE

@@ -34,6 +34,9 @@ struct JitExecutorDiagnosticsOptions final {
 	 */
 	std::optional<std::size_t> direct_link_capacity;
 	std::optional<std::size_t> indirect_link_capacity;
+	/* Lowers the warm entries into unlinked AArch32 blocks at which the
+	 * cache is recycled (jit_executor_internal.hpp). */
+	std::optional<std::uint64_t> a32_unlinked_hit_limit;
 	/* Caps the saved-word arena, in words, the same way. */
 	std::optional<std::size_t> saved_word_capacity;
 	/* Caps the v2 backend's tables of units and of links the same way. */

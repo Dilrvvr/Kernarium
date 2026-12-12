@@ -9,6 +9,7 @@
 #include "jit_measurement.hpp"
 #include "jit_publication.hpp"
 #include "jit_runtime_contract.hpp"
+#include "platform/jit_link_figures.hpp"
 #include "uml_darwin_static_mmu.h"
 
 #include <array>
@@ -48,6 +49,15 @@ struct RuntimeContext;
 using ::uml::memory::Access;
 using ::uml::memory::StaticGuestMemory;
 using ::uml::memory::Tlb;
+
+/* The warm entries into blocks that a full direct-link table left without a
+ * record at which an AArch32 executor recycles its cache, and the entries it
+ * counts before it adds them to the process's totals
+ * (platform/jit_link_figures.hpp). A recycle costs translating the live code
+ * again, some microseconds a block, against some tens of nanoseconds an
+ * entry, so the limit waits for the entries to have cost about as much. */
+inline constexpr std::uint64_t a32_unlinked_hit_limit = std::uint64_t{1} << 22;
+inline constexpr std::uint64_t a32_unlinked_hit_batch = std::uint64_t{1} << 12;
 
 enum class JitCacheValidationResult {
   hit,
@@ -299,6 +309,17 @@ private:
                               bool guest_illegal
   );
   void clear_cache() noexcept;
+  /* Counts a warm entry into a block without a record, and says whether the
+   * entries have come to the limit. */
+  [[nodiscard]] bool count_unlinked_hit() noexcept {
+    if ((++unlinked_hits_ % a32_unlinked_hit_batch) == 0)
+      ::uml::platform::noteJitUnlinkedHits(a32_unlinked_hit_batch);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    return unlinked_hits_ >= unlinked_hit_limit_;
+#else
+    return unlinked_hits_ >= a32_unlinked_hit_limit;
+#endif
+  }
 
   /* The v2 backend (jit_executor_v2.cpp). compile_v2_block lowers the words
    * of `fetched` that v2 lowers and stores them as the cache's block for
@@ -492,7 +513,9 @@ private:
   unsigned long link_generation_{};
   std::uint64_t link_code_changes_{};
   std::uint64_t link_epoch_{1};
-  std::uint64_t compiled_in_link_sequence_{};
+  /* Warm entries into blocks without a record since the cache was cleared
+   * (a32_unlinked_hit_limit). */
+  std::uint64_t unlinked_hits_{};
   std::uint64_t stamp_{};
   std::array<JitStoreRange, maximum_block_instructions>
       tracked_store_ranges_{};
@@ -582,6 +605,7 @@ private:
   JitCacheValidationDiagnostics cache_validation_diagnostics_{};
   JitIndirectLinkDiagnostics indirect_link_diagnostics_{};
   bool dispatch_reserved_{};
+  std::uint64_t unlinked_hit_limit_{a32_unlinked_hit_limit};
   /* What the counts of the units a dispatch enters ask of each unit, by the
    * unit's number: whether it holds a memory access (v2_memory_units) and
    * whether it is a fused exclusive run (v2_exclusive_run_entries) or a

@@ -206,6 +206,10 @@ RunFigures previous_figures{};
 std::int64_t previous_figures_ms{};
 bool previous_valid{};
 Interval stride_total{};
+/* The JIT's link-table counts at the session's first checkpoint
+ * (RunFigures::jit_links), which its line counts from. */
+std::uint64_t jit_unlinked_hits_at_begin{};
+std::uint64_t jit_link_recycles_at_begin{};
 /* The highest footprint a checkpoint read, and the terms beside it. */
 std::uint64_t peak_footprint{};
 std::int64_t peak_at{};
@@ -591,6 +595,10 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 			interval = interval_between(figures, previous_figures,
 				static_cast<std::uint64_t>(std::max<std::int64_t>(
 					clock - previous_figures_ms, 0)));
+		if (beginning) {
+			jit_unlinked_hits_at_begin = figures.jit_unlinked_hits;
+			jit_link_recycles_at_begin = figures.jit_link_recycles;
+		}
 		previous_figures = figures;
 		previous_figures_ms = clock;
 		previous_valid = true;
@@ -642,6 +650,16 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 			.number(static_cast<std::int64_t>(mebibytes(peak_footprint)));
 		terms_words(text, peak_terms, peak_malloc_age_ms, peak_footprint)
 			.text("\n");
+		if ((figures.sources & RunFigures::jit_links) != 0)
+			text.text("jit-links unlinked-hits ")
+				.number(static_cast<std::int64_t>(delta(
+					figures.jit_unlinked_hits,
+					jit_unlinked_hits_at_begin)))
+				.text(" recycles ")
+				.number(static_cast<std::int64_t>(delta(
+					figures.jit_link_recycles,
+					jit_link_recycles_at_begin)))
+				.text("\n");
 		text.text("history seconds footprint available guest gpu graphics "
 			"cache heaps malloc other span frames gap thermal pressure "
 			"compressed internal reliefs shed renewals largest cpu vcpu "

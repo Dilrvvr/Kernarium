@@ -67,11 +67,13 @@ than one query takes, a ring that has moved on) every link of the address space
 goes, and each block is looked up and validated again before it chains.
 
 In a linked tier, an AArch32 block is stored with the link records that fit,
-its own first, and runs unlinked
-where it has none. An exit whose target has no record leaves for the
-dispatcher, and an indirect branch without a site never trains. The missing
-records are never made later: a record is an address that generated code holds,
-and it leaves with the cache, which a full arena recycles.
+its own first, and runs unlinked where it has none. An exit whose target has no
+record leaves for the dispatcher, and an indirect branch without a site never
+trains. The missing records are never made later: a record is an address that
+generated code holds, and it leaves with the cache. A full arena recycles the
+cache, and so do warm entries into blocks left without a record of their own,
+once a fixed number of them since the last clear, so that the code running then
+gets records again; the session record counts both.
 
 ## Top-byte ignore
 

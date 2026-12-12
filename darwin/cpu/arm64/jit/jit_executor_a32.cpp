@@ -230,6 +230,29 @@ JitExecutor::Implementation::translate_a32_single(
     return run_a32_single(cpu, memory, executed);
 
   auto *block = find(generation, sequences.code_changes, key, memory);
+  /* A block that a full table left without a record is entered through the
+   * dispatcher however warm it is. Once that has happened often enough the
+   * cache is recycled, so that the code that runs now gets records again. */
+  if (block != nullptr && block->link == nullptr && block->link_target_safe &&
+      links_.capacity() != 0 && count_unlinked_hit()) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.link_table_resets;
+#endif
+#if UML_JIT_MEASUREMENT
+    ++measurement_.link_table_resets;
+#endif
+    ::uml::platform::noteJitLinkRecycle();
+#if UML_JIT_MEASUREMENT
+    {
+      JitOutsideClear timing{measurement_};
+#endif
+      clear_cache();
+      arena_.reset();
+#if UML_JIT_MEASUREMENT
+    }
+#endif
+    block = nullptr;
+  }
   if (block == nullptr) {
     alignas(8) std::array<std::byte, maximum_block_bytes> bytes{};
     const auto isa = aarch32::key_isa(key);

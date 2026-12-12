@@ -88,6 +88,8 @@ JitExecutor::Implementation::Implementation(
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   cache_validation_diagnostics_.compile_arena_capacity =
       compile_arena_.capacity();
+  if (diagnostics.a32_unlinked_hit_limit)
+    unlinked_hit_limit_ = *diagnostics.a32_unlinked_hit_limit;
 #endif
   /* The arena's slabs each begin with the thunks v2's units exit through. */
   ::uml::cpu::arm64::jit::v2::use_slabs(arena_);

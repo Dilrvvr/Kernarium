@@ -111,6 +111,7 @@ struct RunFigures final {
 	static constexpr std::uint32_t cycle_count = 1U << 7;
 	static constexpr std::uint32_t audio = 1U << 8;
 	static constexpr std::uint32_t background = 1U << 9;
+	static constexpr std::uint32_t jit_links = 1U << 10;
 	std::uint32_t sources{};
 
 	/* Scanout flushes since the process began (platform/frame_figures.hpp),
@@ -148,6 +149,11 @@ struct RunFigures final {
 	 * progress counted, in nanoseconds (platform/background_figures.hpp). */
 	std::uint64_t throttle_ns{};
 	std::uint64_t raise_ns{};
+	/* The AArch32 JIT's warm entries into blocks that a full table of links
+	 * left unlinked, and the caches it recycled for them, since the process
+	 * began (platform/jit_link_figures.hpp). */
+	std::uint64_t jit_unlinked_hits{};
+	std::uint64_t jit_link_recycles{};
 };
 
 /* The figures now; any thread, and it never waits on the guest. `session_begins`
