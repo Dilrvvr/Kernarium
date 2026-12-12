@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -87,14 +88,14 @@ class Fixture(unittest.TestCase):
             timeout=60,
         )
 
-    def write_receipt(self, results=None, output=None):
+    def write_receipt(self, *results, output=None):
         return self.tool(
             "receipt",
             "--baseline",
             self.baseline,
             "--output",
             output or self.receipt,
-            results or self.results(),
+            *(results or [self.results()]),
         )
 
     def verify(self, product="andarium", baseline=None, archive=None, built=None):
@@ -271,6 +272,34 @@ class ReceiptTests(Fixture):
         unbound = self.tool("verify-receipt", "--receipt", self.receipt, "--product", "andarium")
         self.assertEqual(unbound.returncode, 2, unbound.stdout)
         self.assertIn("--baseline", unbound.stderr)
+
+    def test_an_earlier_candidates_model_decision_does_not_clear_the_next(self):
+        blocks = [((20.0, 20.0), (b, b)) for b in (25.0, 24.0, 26.0, 25.0)]
+        results = self.results(blocks)
+        first = self.write_receipt(results)
+        self.assert_refused(first, "WORSE")
+        decision = {
+            "workload": "dex2oat",
+            "metric": "dex64",
+            "engine": "gadgets",
+            "blocks": 4,
+            "reason": "clustering",
+        }
+        # A report that prints no digest gives none to copy.
+        for digest in re.findall(r"look 4 evidence ([0-9a-f]{64})", first.stdout):
+            decision["evidence"] = digest
+        alone = fx.write(self.scratch, "decision.json", fx.results([], decisions=[decision]))
+        written = self.write_receipt(results, alone)
+        self.assertEqual(written.returncode, 0, written.stdout + written.stderr)
+        self.assert_clears(self.verify())
+
+        fx.write(self.repository, "change.txt", "the next candidate\n")
+        commit(self.repository, "the next candidate")
+        held = self.write_receipt(self.results(blocks), alone)
+        self.assertEqual(held.returncode, 1, held.stdout + held.stderr)
+        self.assertIn("model decision for look 4: it names other evidence", held.stdout)
+        self.assertIn("receipt: held", held.stdout)
+        self.assert_refused(self.verify(), "is WORSE")
 
     def test_the_product_is_bound(self):
         self.assertEqual(self.write_receipt().returncode, 0)

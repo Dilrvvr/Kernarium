@@ -35,7 +35,8 @@ A results file::
                "windows": {METRIC: [[{"seconds": S, "count": N}, ...], ...]},
                "gates": {GATE: true}, "build": BUILD}],
      "modelDecisions": [{"workload": ID, "metric": METRIC, "engine": ENGINE,
-                         "blocks": 4, 8 or 20, "reason": "skew"}]}
+                         "blocks": 4, 8 or 20, "reason": "skew",
+                         "evidence": SHA-256}]}
 
 A full tier holds, per workload, engine and block, `runsPerArm` runs of each
 arm; a screen holds runs of arm B. The value of an audio metric is
@@ -47,7 +48,12 @@ alert. "windows" is the evidence of a metric with "floorWindows": each inner
 list is one stretch of consecutive steady foreground checkpoints.
 "modelDecisions" (full tier, optional) records, by the runner or the operator,
 a look whose statistical model does not hold; its reason is skew, clustering or
-dependent-events.
+dependent-events. "evidence" is the digest the judge's report prints for that
+look. It covers the cell, the conditions and the value and build record of each
+counted run in the look's blocks, so a decision never carries to other
+measurements: one that names other evidence, or a look the runs do not reach,
+is not applied and holds the run. Decisions may stand in a file of their own,
+with no runs.
 
 The baseline file, the published package and what it measured::
 
@@ -591,9 +597,10 @@ class Results:
 def _value(value, where, rule):
     if rule == "audio":
         _object(value, where, ("events", "activeSeconds"))
-        _integer(value["events"], f"{where}.events", 0, 1 << 30)
-        _number(value["activeSeconds"], f"{where}.activeSeconds")
-        return value
+        return {
+            "events": _integer(value["events"], f"{where}.events", 0, 1 << 30),
+            "activeSeconds": _number(value["activeSeconds"], f"{where}.activeSeconds"),
+        }
     return _number(value, where)
 
 
@@ -660,7 +667,7 @@ def _run(value, where, manifest, product):
 
 
 def _decision(value, where, manifest, product):
-    _object(value, where, ("workload", "metric", "engine", "blocks", "reason"))
+    _object(value, where, ("workload", "metric", "engine", "blocks", "reason", "evidence"))
     cell = (value["workload"], value["metric"], value["engine"])
     cells = {
         (m.workload, m.id, engine)
@@ -671,7 +678,9 @@ def _decision(value, where, manifest, product):
     if not all(isinstance(part, str) for part in cell) or cell not in cells:
         raise InputError(f"{where}: not a metric and engine of {product}")
     blocks = _look_size(value["blocks"], f"{where}.blocks", LOOK_SIZES)
-    return (*cell, blocks), _choice(value["reason"], f"{where}.reason", MODEL_REASONS)
+    reason = _choice(value["reason"], f"{where}.reason", MODEL_REASONS)
+    evidence = _matching(value["evidence"], f"{where}.evidence", _SHA256, "a SHA-256")
+    return (*cell, blocks), (reason, evidence)
 
 
 def load_results(paths: list[Path], manifest: Manifest) -> Results:
@@ -721,10 +730,10 @@ def load_results(paths: list[Path], manifest: Manifest) -> Results:
             _list(value.get("modelDecisions", []), f"{where}.modelDecisions", empty=True)
         ):
             at = f"{where}.modelDecisions[{index}]"
-            key, reason = _decision(record, at, manifest, product)
+            key, decision = _decision(record, at, manifest, product)
             if key in decisions:
                 raise InputError(f"{at}: the look is decided twice")
-            decisions[key] = reason
+            decisions[key] = decision
     if header is None:
         raise InputError("no results file")
     return Results(*header, tuple(runs), decisions, tuple(digests))

@@ -17,6 +17,7 @@ import qualification_fixtures as fx
 from qualification_fixtures import inputs, judge
 
 FAST = [((10.0, 10.0), (8.0, 8.0))] * 4
+OTHER_PREFIX = {"apple-gpu-ios-device": "2" * 64}
 TOOL = fx.PERF / "qualify_judge.py"
 
 
@@ -384,61 +385,161 @@ class PublishedPackageTests(Fixture):
 class ModelDecisionTests(Fixture):
     WORSE = (1.3, 1.31, 1.3, 1.31)
 
-    def decision(self, blocks, reason="skew", metric="dex64"):
+    def decision(self, blocks, reason="skew", metric="dex64", evidence="0" * 64):
         return {
             "workload": "dex2oat",
             "metric": metric,
             "engine": "gadgets",
             "blocks": blocks,
             "reason": reason,
+            "evidence": evidence,
         }
+
+    def made_on(self, runs, blocks, reason="skew", **arguments):
+        """A decision about this look of these runs."""
+        looks = fx.cell_of(self.judged(runs, **arguments)).looks
+        (look,) = [look for look in looks if look.blocks == blocks]
+        return self.decision(blocks, reason, evidence=look.evidence)
+
+    def assert_refused(self, report, why, name="dex2oat/dex64"):
+        cell = fx.cell_of(report, name)
+        self.assertEqual(cell.refused, [why])
+        self.assertEqual([look.invalid for look in cell.looks], [None] * len(cell.looks))
+        self.assertTrue(report.held)
+        self.assertIn(f"model decisions refused: {name} [gadgets]", judge.render(report))
+        return cell
 
     def test_an_invalid_model_is_undecided_at_that_look(self):
         runs = fx.paired(fx.steady(self.WORSE))
         self.assertEqual(self.outcome(runs), "WORSE")
-        report = self.judged(runs, decisions=[self.decision(4)])
+        report = self.judged(runs, decisions=[self.made_on(runs, 4)])
         cell = fx.cell_of(report)
         self.assertEqual(cell.outcome, "UNDECIDED")
         self.assertEqual(cell.looks[0].verdict, "UNDECIDED")
         self.assertIn("extend to 8 blocks", cell.notes)
         self.assertIn("no valid model: skew", judge.render(report))
+        self.assertFalse(report.held)
 
     def test_the_next_look_decides(self):
-        cell = fx.cell_of(
-            self.judged(
-                fx.paired(fx.steady(self.WORSE * 2)),
-                decisions=[self.decision(4, "clustering")],
-            )
-        )
+        runs = fx.paired(fx.steady(self.WORSE * 2))
+        cell = fx.cell_of(self.judged(runs, decisions=[self.made_on(runs, 4, "clustering")]))
         self.assertEqual([look.verdict for look in cell.looks], ["UNDECIDED", "WORSE"])
         self.assertEqual(cell.outcome, "WORSE")
 
     def test_alerts_and_missing_evidence_stay(self):
         runs = fx.paired(fx.steady(self.WORSE))
         runs[0]["gates"]["no-sigill"] = False
-        self.assertEqual(self.outcome(runs, decisions=[self.decision(4)]), "ALERT")
+        self.assertEqual(self.outcome(runs, decisions=[self.made_on(runs, 4)]), "ALERT")
         runs = fx.paired(fx.steady(self.WORSE))
-        self.assertEqual(self.outcome(runs[:-1], decisions=[self.decision(4)]), "INCOMPLETE")
+        decision = self.made_on(runs, 4)
+        self.assertEqual(self.outcome(runs[:-1], decisions=[decision]), "INCOMPLETE")
 
     def test_no_bound_without_a_model_at_the_budget(self):
         wide = (0.80, 1.25, 0.82, 1.22)
-        cell = fx.cell_of(
-            self.judged(
-                fx.paired(fx.steady(wide * 5)),
-                decisions=[self.decision(20, "dependent-events")],
-            )
-        )
+        runs = fx.paired(fx.steady(wide * 5))
+        decision = self.made_on(runs, 20, "dependent-events")
+        cell = fx.cell_of(self.judged(runs, decisions=[decision]))
         self.assertIn("budget reached, without a valid model to bound a slowdown", cell.notes)
+
+    def test_a_decision_holds_only_for_the_evidence_it_was_made_on(self):
+        runs = fx.paired(fx.steady(self.WORSE))
+        decision = self.made_on(runs, 4)
+
+        def rebuilt(arm, built):
+            changed = copy.deepcopy(runs)
+            for run in changed:
+                if run["arm"] == arm:
+                    run["build"] = built
+            return changed
+
+        again = copy.deepcopy(runs)
+        again[-1]["values"]["dex64"] += 0.001
+        smaller = {"baseline_value": fx.baseline(vcpus=2), "vcpus": 2}
+        for label, changed, header in (
+            ("another candidate", rebuilt("B", fx.build("e" * 40, "f" * 40)), {}),
+            ("another prefix", rebuilt("B", {**fx.B_BUILD, "gpuPrefixes": OTHER_PREFIX}), {}),
+            ("another arm A", rebuilt("A", fx.build("e" * 40, "f" * 40)), {}),
+            ("measured again", again, {}),
+            ("other conditions", runs, smaller),
+        ):
+            with self.subTest(label=label):
+                report = self.judged(changed, decisions=[decision], **header)
+                cell = self.assert_refused(
+                    report, "model decision for look 4: it names other evidence"
+                )
+                self.assertEqual(cell.looks[0].verdict, "WORSE")
+
+    def test_a_decision_belongs_to_one_cell_and_one_look(self):
+        two = fx.manifest(
+            fx.workload("dex2oat", 1, [fx.metric("dex64"), fx.metric("dex32")]),
+        )
+        runs = fx.paired(fx.steady(self.WORSE * 2))
+        for run in runs:
+            run["values"]["dex32"] = run["values"]["dex64"]
+        report = self.judged(runs, manifest_value=two)
+        digest = fx.cell_of(report).looks[0].evidence
+        for label, decision, name in (
+            ("the other cell", self.decision(4, metric="dex32", evidence=digest), "dex32"),
+            ("the other look", self.decision(8, evidence=digest), "dex64"),
+        ):
+            with self.subTest(label=label):
+                report = self.judged(runs, manifest_value=two, decisions=[decision])
+                cell = fx.cell_of(report, f"dex2oat/{name}")
+                self.assertEqual(
+                    cell.refused,
+                    [f"model decision for look {decision['blocks']}: it names other evidence"],
+                )
+                self.assertTrue(report.held)
+
+    def test_a_look_keeps_its_decision_when_blocks_are_added(self):
+        runs = fx.paired(fx.steady(self.WORSE * 2))
+        decision = self.made_on(runs[:16], 4)
+        report = self.judged(list(reversed(runs)), decisions=[decision])
+        cell = fx.cell_of(report)
+        self.assertEqual([look.verdict for look in cell.looks], ["UNDECIDED", "WORSE"])
+        self.assertEqual(cell.refused, [])
+        replaced = copy.deepcopy(runs)
+        replaced.append(copy.deepcopy(replaced[0]))
+        replaced[0]["void"] = "fixture"
+        replaced[-1]["values"]["dex64"] += 0.001
+        self.assert_refused(
+            self.judged(replaced, decisions=[decision]),
+            "model decision for look 4: it names other evidence",
+        )
+
+    def test_a_decision_without_its_runs_does_nothing(self):
+        decision = self.made_on(fx.paired(fx.steady(self.WORSE)), 4)
+        report = self.judged([], decisions=[decision])
+        cell = self.assert_refused(report, "model decision for look 4: the runs do not reach it")
+        self.assertEqual(cell.outcome, "INCOMPLETE")
+        two = fx.manifest(
+            fx.workload("dex2oat", 1, [fx.metric("dex64"), fx.metric("dex32")]),
+        )
+        report = self.judged(
+            fx.paired(FAST),
+            manifest_value=two,
+            decisions=[self.decision(4, metric="dex32")],
+        )
+        self.assert_refused(
+            report, "model decision for look 4: the runs do not reach it", "dex2oat/dex32"
+        )
+        self.assertEqual(fx.cell_of(report).outcome, "BETTER")
 
     def test_decisions_are_checked(self):
         runs = fx.paired(FAST)
-        cell = fx.cell_of(self.judged(runs, decisions=[self.decision(8)]))
-        self.assertIn("a model decision for look 8, which the runs do not reach", cell.notes)
+        self.assert_refused(
+            self.judged(runs, decisions=[self.decision(8)]),
+            "model decision for look 8: the runs do not reach it",
+        )
+        unbound = self.decision(4)
+        del unbound["evidence"]
         for decisions, message in (
             ([self.decision(6)], "not a look"),
             ([self.decision(4, "bad luck")], "is not one of"),
             ([self.decision(4, metric="other")], "not a metric and engine"),
             ([self.decision(4), self.decision(4, "clustering")], "decided twice"),
+            ([unbound], "missing evidence"),
+            ([self.decision(4, evidence="abc")], "is not a SHA-256"),
         ):
             with self.subTest(message=message):
                 with self.assertRaisesRegex(inputs.InputError, message):

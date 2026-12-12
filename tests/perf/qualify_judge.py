@@ -17,6 +17,8 @@ BETTER, LEVEL, WORSE, UNDECIDED
     1 + events per 30 active seconds. The verdict comes from the interval of
     the mean log ratio at 4, 8 or 20 blocks, the first look that decides (WORSE
     at any look holds). A look recorded as having no valid model is UNDECIDED.
+    The record names a digest of the look's evidence, which the report prints;
+    one that names other evidence is refused and the look keeps its verdict.
     UNDECIDED never fails.
 ALERT
     A floor missed (by a run's value or, for a metric with window checkpoints,
@@ -32,15 +34,17 @@ The receipt binds the verdicts to a clean commit, its accepted artifacts, the
 measured build and the baseline; verify-receipt clears it only against the
 current published baseline and the archive step's record of the same build.
 
-The exit status is 0 only when no row is WORSE, ALERT or INCOMPLETE (and, in a
-calibration, every scatter is below its margin); 1 when a row or a receipt is
-held; 2 for an input the judge refuses.
+The exit status is 0 only when no row is WORSE, ALERT or INCOMPLETE and no
+model decision is refused (and, in a calibration, every scatter is below its
+margin); 1 when a run or a receipt is held, a refused decision included, since
+the report is what gives the look's digest; 2 for an input the judge refuses.
 """
 
 from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
 import json
 import math
 import os
@@ -116,6 +120,7 @@ class Look:
     wins: int
     spread: str
     verdict: str
+    evidence: str = ""
     invalid: str | None = None
 
 
@@ -132,6 +137,7 @@ class Cell:
     alerts: list = field(default_factory=list)
     reasons: list = field(default_factory=list)
     notes: list = field(default_factory=list)
+    refused: list = field(default_factory=list)
 
     @property
     def name(self) -> str:
@@ -156,7 +162,9 @@ class Report:
     @property
     def held(self) -> bool:
         failed_calibration = self.calibration and any(cell.scattered for cell in self.cells)
-        return failed_calibration or any(cell.outcome in HOLDING for cell in self.cells)
+        return failed_calibration or any(
+            cell.outcome in HOLDING or cell.refused for cell in self.cells
+        )
 
 
 def classify(low: float, high: float, margin: float) -> str:
@@ -215,6 +223,32 @@ def look_at(ratios: list, t: float, margin: float, silent_exposure: float | None
         spread=spread,
         verdict=classify(*joint, margin),
     )
+
+
+def evidence_digest(results, cell: Cell, blocks: int, counted_runs: list) -> str:
+    """SHA-256 of what a look rests on: the cell, the conditions and, for each
+    counted run of its blocks, the value and the build."""
+    metric = cell.metric
+    runs = [
+        {
+            "block": run.block,
+            "arm": run.arm,
+            "run": run.run,
+            "value": run.values[metric.id],
+            "build": run.build.record(),
+        }
+        for run in sorted(counted_runs, key=lambda run: (run.block, run.arm, run.run))
+        if run.block <= blocks
+    ]
+    evidence = {
+        "product": results.product,
+        "conditions": results.conditions,
+        "cell": [metric.workload, metric.id, cell.engine],
+        "blocks": blocks,
+        "runs": runs,
+    }
+    canonical = json.dumps(evidence, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 def gate_failure(run: inputs.Run, validity: tuple, health: tuple) -> str | None:
@@ -335,6 +369,7 @@ def judge_cell(manifest, baseline, results, metric, engine, calibration, shared)
 
     validity = manifest.validity_gates[metric.workload]
     counted: dict = {}
+    counted_runs = []
     excluded = []
     for run in runs:
         for gate in manifest.health_gates:
@@ -374,6 +409,7 @@ def judge_cell(manifest, baseline, results, metric, engine, calibration, shared)
                 excluded.append(f"{run.place()}: {gap}")
                 continue
         counted.setdefault((run.block, run.arm), []).append((score, events, seconds))
+        counted_runs.append(run)
         cell.values.append((run.arm, value, events, seconds))
     cell.notes.extend(f"not counted, {text}" for text in excluded)
 
@@ -389,7 +425,7 @@ def judge_cell(manifest, baseline, results, metric, engine, calibration, shared)
 
     if metric.state != "frozen" and not calibration:
         cell.reasons.append("the margin is provisional: calibrate A against A, then freeze it")
-    verdict = paired_verdict(manifest, results, runs, counted, cell)
+    verdict = paired_verdict(manifest, results, runs, counted, counted_runs, cell)
     if cell.reasons:
         cell.decided = None
         verdict = None
@@ -405,7 +441,9 @@ def judge_cell(manifest, baseline, results, metric, engine, calibration, shared)
     return cell
 
 
-def paired_verdict(manifest, results, runs, counted: dict, cell: Cell) -> str | None:
+def paired_verdict(
+    manifest, results, runs, counted: dict, counted_runs: list, cell: Cell
+) -> str | None:
     """The looks over the leading complete blocks, and the verdict they give;
     None, with the reason recorded, when the evidence is short."""
     metric = cell.metric
@@ -432,15 +470,22 @@ def paired_verdict(manifest, results, runs, counted: dict, cell: Cell) -> str | 
         silent = None
         if metric.rule == "audio" and not any(arm_events[a][n] for a in "AB" for n in range(size)):
             silent = min(sum(arm_seconds[a][:size]) for a in "AB") / AUDIO_PERIOD_SECONDS
-        look = look_at(cell.ratios[:size], t, metric.margin, silent)
-        invalid = results.model_decisions.get((metric.workload, metric.id, cell.engine, size))
-        if invalid is not None:
-            look = dataclasses.replace(look, verdict="UNDECIDED", invalid=invalid)
+        evidence = evidence_digest(results, cell, size, counted_runs)
+        look = dataclasses.replace(
+            look_at(cell.ratios[:size], t, metric.margin, silent), evidence=evidence
+        )
+        decision = results.model_decisions.get((metric.workload, metric.id, cell.engine, size))
+        if decision is not None:
+            reason, made_on = decision
+            if made_on == evidence:
+                look = dataclasses.replace(look, verdict="UNDECIDED", invalid=reason)
+            else:
+                cell.refused.append(f"model decision for look {size}: it names other evidence")
         cell.looks.append(look)
     for size in inputs.LOOK_SIZES:
         decided_on = (metric.workload, metric.id, cell.engine, size)
         if size > blocks and decided_on in results.model_decisions:
-            cell.notes.append(f"a model decision for look {size}, which the runs do not reach")
+            cell.refused.append(f"model decision for look {size}: the runs do not reach it")
     if not cell.looks:
         cell.reasons.append(f"{blocks} complete blocks; the first look needs {LOOKS[0][0]}")
         return None
@@ -511,6 +556,7 @@ def cell_lines(cell: Cell, report: Report, baseline) -> list:
             f"range {pair(look.extremes)} B better in {look.wins}/{look.blocks}, "
             f"{look.spread}{verdict}"
         )
+        lines.append(f"    look {look.blocks} evidence {look.evidence}")
     if report.calibration and cell.scatter is not None:
         state = "not below" if cell.scattered else "below"
         lines.append(f"    scatter {cell.scatter * 100:.1f} %, {state} the margin")
@@ -529,6 +575,7 @@ def cell_lines(cell: Cell, report: Report, baseline) -> list:
         lines.append("    B: " + " ".join(f"{entry[1]:g}" for entry in cell.values) + median)
     lines.extend(f"    alert: {text}" for text in cell.alerts)
     lines.extend(f"    incomplete: {text}" for text in cell.reasons)
+    lines.extend(f"    refused: {text}" for text in cell.refused)
     lines.extend(f"    note: {text}" for text in cell.notes)
     return lines
 
@@ -548,6 +595,9 @@ def render(report: Report, baseline=None) -> str:
     scattered = [cell.name for cell in report.cells if report.calibration and cell.scattered]
     if scattered:
         lines.append("  scatter not below the margin: " + ", ".join(scattered))
+    refused = [cell.name for cell in report.cells if cell.refused]
+    if refused:
+        lines.append("  model decisions refused: " + ", ".join(refused))
     if report.tier == "full":
         lines.append("ratios are B's cost over A's: below 1 is better")
     for cell in report.ordered():
