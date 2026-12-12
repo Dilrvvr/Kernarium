@@ -437,15 +437,8 @@ struct SendFeedbackStartLogTests {
 
     // MARK: The sheet
 
-    private func button(labelled label: String, in node: NSObject, depth: Int = 0) -> NSObject? {
-        if node.accessibilityLabel == label, node.accessibilityTraits.contains(.button) { return node }
-        guard depth < 64 else { return nil }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        for child in children {
-            if let found = button(labelled: label, in: child, depth: depth + 1) { return found }
-        }
-        return nil
+    private func button(labelled label: String, in node: NSObject) -> NSObject? {
+        ScreenTree.button(labelled: label, in: node)
     }
 
     /// The sheet's own task makes the log, in the application as well as in the

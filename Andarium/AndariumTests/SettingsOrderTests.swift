@@ -56,19 +56,13 @@ struct SettingsOrderTests {
 
     private static func elements(in root: UIView) -> [Element] {
         var found: [Element] = []
-        var seen = Set<ObjectIdentifier>()
-        func walk(_ node: NSObject, depth: Int) {
-            guard depth < 64, seen.insert(ObjectIdentifier(node)).inserted else { return }
+        for node in ScreenTree.distinctNodes(in: root) {
             if let label = node.accessibilityLabel, !label.isEmpty {
                 found.append((
                     label, node.accessibilityValue, node.accessibilityFrame, node.accessibilityTraits.contains(.button),
                     node.isAccessibilityElement, node))
             }
-            var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-            if let view = node as? UIView { children += view.subviews }
-            for child in children { walk(child, depth: depth + 1) }
         }
-        walk(root, depth: 0)
         return found
     }
 

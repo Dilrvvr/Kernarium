@@ -558,21 +558,9 @@ struct PortForwardingRowTests {
     }
 
     private static func spokenRow(in root: UIView) -> String? {
-        var seen = Set<ObjectIdentifier>()
-        func find(_ node: NSObject) -> String? {
-            guard seen.insert(ObjectIdentifier(node)).inserted else { return nil }
-            if node.isAccessibilityElement, let label = node.accessibilityLabel, label.contains("Port forwarding") {
-                return label
-            }
-            var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-            if let view = node as? UIView { children += view.subviews }
-            // A plain loop: a lazy `compactMap` would call `find` twice for a child.
-            for child in children {
-                if let label = find(child) { return label }
-            }
-            return nil
-        }
-        return find(root)
+        return ScreenTree.distinctNodes(in: root).first {
+            $0.isAccessibilityElement && $0.accessibilityLabel?.contains("Port forwarding") == true
+        }?.accessibilityLabel
     }
 
     /// `apart` is more than the space in "1 on" at the larger size and less

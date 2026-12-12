@@ -45,12 +45,7 @@ struct BackgroundSectionTests {
         return (model, driver)
     }
 
-    private func nodes(in node: NSObject, depth: Int = 0) -> [NSObject] {
-        guard depth < 64 else { return [] }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        return [node] + children.flatMap { nodes(in: $0, depth: depth + 1) }
-    }
+    private func nodes(in node: NSObject) -> [NSObject] { ScreenTree.nodes(in: node) }
 
     /// The labels and values of the section once it has laid out, after the
     /// label `expected` is there, or after the layout had its time when none

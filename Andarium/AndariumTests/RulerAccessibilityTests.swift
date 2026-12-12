@@ -41,15 +41,8 @@ struct RulerAccessibilityTests {
         }
     }
 
-    private func element(labelled label: String, in node: NSObject, depth: Int = 0) -> NSObject? {
-        if node.accessibilityLabel == label, node.accessibilityTraits.contains(.adjustable) { return node }
-        guard depth < 64 else { return nil }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        for child in children {
-            if let found = element(labelled: label, in: child, depth: depth + 1) { return found }
-        }
-        return nil
+    private func element(labelled label: String, in node: NSObject) -> NSObject? {
+        ScreenTree.first(in: node) { $0.accessibilityLabel == label && $0.accessibilityTraits.contains(.adjustable) }
     }
 
     private func steps(for stops: [Int], forward: Bool, from start: Int, count: Int) async throws -> [Int]? {

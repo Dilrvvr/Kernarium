@@ -51,24 +51,12 @@ struct EntitlementNoticeScreenTests {
         return model
     }
 
-    private func button(labelled label: String, in node: NSObject, depth: Int = 0) -> NSObject? {
-        if node.accessibilityLabel == label, node.accessibilityTraits.contains(.button) { return node }
-        guard depth < 64 else { return nil }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        for child in children {
-            if let found = button(labelled: label, in: child, depth: depth + 1) { return found }
-        }
-        return nil
+    private func button(labelled label: String, in node: NSObject) -> NSObject? {
+        ScreenTree.button(labelled: label, in: node)
     }
 
     /// Every accessibility node under `node`, in tree order.
-    private func nodes(in node: NSObject, depth: Int = 0) -> [NSObject] {
-        guard depth < 64 else { return [] }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        return [node] + children.flatMap { nodes(in: $0, depth: depth + 1) }
-    }
+    private func nodes(in node: NSObject) -> [NSObject] { ScreenTree.nodes(in: node) }
 
     private func element(containing text: String, in node: NSObject) -> NSObject? {
         nodes(in: node).first { $0.accessibilityLabel?.contains(text) == true }

@@ -1120,12 +1120,7 @@ struct SendFeedbackFilesScreenTests {
 
     // MARK: The sheet as it is drawn
 
-    private func nodes(in node: NSObject, depth: Int = 0) -> [NSObject] {
-        guard depth < 64 else { return [] }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        return [node] + children.flatMap { nodes(in: $0, depth: depth + 1) }
-    }
+    private func nodes(in node: NSObject) -> [NSObject] { ScreenTree.nodes(in: node) }
 
     /// The node VoiceOver reads under `label`. Labels are what a person gets; an identifier is not
     /// always published for every node of the hosted tree.

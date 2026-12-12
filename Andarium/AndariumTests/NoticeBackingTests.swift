@@ -202,16 +202,11 @@ struct NoticeBackingTests {
         controller.view.layoutIfNeeded()
 
         var frames: [String: CGRect] = [:]
-        func visit(_ node: NSObject, depth: Int = 0) {
-            guard depth < 64 else { return }
+        for node in ScreenTree.nodes(in: controller.view) {
             if let label = node.accessibilityLabel, let wanted = labels.first(where: { label.hasPrefix($0) }) {
                 frames[wanted] = controller.view.convert(node.accessibilityFrame, from: lease.window.screen.coordinateSpace)
             }
-            var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-            if let view = node as? UIView { children += view.subviews }
-            for child in children { visit(child, depth: depth + 1) }
         }
-        visit(controller.view)
         func scrolls(_ view: UIView) -> Int {
             (view is UIScrollView ? 1 : 0) + view.subviews.reduce(0) { $0 + scrolls($1) }
         }

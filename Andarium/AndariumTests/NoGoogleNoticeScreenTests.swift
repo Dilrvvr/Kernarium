@@ -62,35 +62,19 @@ struct NoGoogleNoticeScreenTests {
 
     // MARK: Finding what is on screen
 
-    private func node(in root: NSObject, depth: Int = 0, where match: (NSObject) -> Bool) -> NSObject? {
-        if match(root) { return root }
-        guard depth < 64 else { return nil }
-        var children = (root.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = root as? UIView { children += view.subviews }
-        for child in children {
-            if let found = node(in: child, depth: depth + 1, where: match) { return found }
-        }
-        return nil
-    }
-
-    /// The first node whose label starts with `prefix`, passing over image views that are no accessibility element.
-    ///
-    /// Such a view answers with its image's label, and nothing reads it out. UIKit remembers the words drawn in a
-    /// graphics context under the context's address, so an image made from a later context at that address is
-    /// labelled with them, and the words of a layer's text stay remembered: a spinner made on the recovery screen
-    /// has answered "No Google apps".
+    /// The first node whose label starts with `prefix`.
     private func labelled(_ prefix: String, in root: NSObject) -> NSObject? {
-        node(in: root) {
-            !($0 is UIImageView && !$0.isAccessibilityElement) && $0.accessibilityLabel?.hasPrefix(prefix) == true
-        }
+        ScreenTree.first(in: root) { $0.accessibilityLabel?.hasPrefix(prefix) == true }
     }
 
     private func button(_ prefix: String, in root: NSObject) -> NSObject? {
-        node(in: root) { $0.accessibilityLabel?.hasPrefix(prefix) == true && $0.accessibilityTraits.contains(.button) }
+        ScreenTree.first(in: root) {
+            $0.accessibilityLabel?.hasPrefix(prefix) == true && $0.accessibilityTraits.contains(.button)
+        }
     }
 
     private func button(exactly label: String, in root: NSObject) -> NSObject? {
-        node(in: root) { $0.accessibilityLabel == label && $0.accessibilityTraits.contains(.button) }
+        ScreenTree.button(labelled: label, in: root)
     }
 
     private func eventually(_ condition: () -> Bool, seconds: Double = 8) async -> Bool {

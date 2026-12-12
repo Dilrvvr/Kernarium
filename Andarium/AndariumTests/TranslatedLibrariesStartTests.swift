@@ -63,12 +63,7 @@ struct TranslatedLibrariesStartTests {
     }
 
     /// Every accessibility node under `node`.
-    private func nodes(in node: NSObject, depth: Int = 0) -> [NSObject] {
-        guard depth < 64 else { return [] }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        return [node] + children.flatMap { nodes(in: $0, depth: depth + 1) }
-    }
+    private func nodes(in node: NSObject) -> [NSObject] { ScreenTree.nodes(in: node) }
 
     /// Hosts the section the rows are in, on the application's window at a
     /// phone's width. A section that is not there draws nothing, so the caller

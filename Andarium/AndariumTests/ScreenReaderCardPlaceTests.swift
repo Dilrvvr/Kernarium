@@ -49,7 +49,7 @@ struct ScreenReaderCardPlaceTests {
         var found: [NSObject] = []
         func walk(_ node: NSObject, depth: Int) {
             guard depth < 12 else { return }
-            found.append(node)
+            if !ScreenTree.isUnreadImage(node) { found.append(node) }
             let count = node.accessibilityElementCount()
             if count != NSNotFound, count > 0 {
                 for index in 0..<count {

@@ -1423,15 +1423,9 @@ struct TextMessageTests {
         let elements = SideKeysTouchTests.elements(in: root)
         // The same walk, for the traits of each labelled element.
         var traits: [(label: String, traits: UIAccessibilityTraits)] = []
-        var seen = Set<ObjectIdentifier>()
-        func walkTraits(_ node: NSObject, depth: Int) {
-            guard depth < 64, seen.insert(ObjectIdentifier(node)).inserted else { return }
+        for node in ScreenTree.distinctNodes(in: root) {
             if let label = node.accessibilityLabel, !label.isEmpty { traits.append((label, node.accessibilityTraits)) }
-            var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-            if let view = node as? UIView { children += view.subviews }
-            for child in children { walkTraits(child, depth: depth + 1) }
         }
-        walkTraits(root, depth: 0)
         return (elements.map(\.label), inputs, elements.map { ($0.label, $0.frame.minY) }, traits, focusedInput(in: root) != nil)
     }
 
@@ -1569,16 +1563,7 @@ struct TextMessageTests {
 
     /// The accessibility element labelled `label` in a drawn tree, as UIKit walks them.
     private func element(labelled label: String, in root: UIView) -> NSObject? {
-        var seen = Set<ObjectIdentifier>()
-        func walk(_ node: NSObject, depth: Int) -> NSObject? {
-            guard depth < 64, seen.insert(ObjectIdentifier(node)).inserted else { return nil }
-            if node.accessibilityLabel == label { return node }
-            var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-            if let view = node as? UIView { children += view.subviews }
-            for child in children { if let found = walk(child, depth: depth + 1) { return found } }
-            return nil
-        }
-        return walk(root, depth: 0)
+        return ScreenTree.distinctNodes(in: root).first { $0.accessibilityLabel == label }
     }
 
     /// With a result untold on the line, a refused draft leaves Send enabled, since the line does not say

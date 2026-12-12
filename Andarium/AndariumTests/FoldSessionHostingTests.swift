@@ -416,7 +416,7 @@ struct FoldSessionHostingTests {
         var found: [(String, CGRect)] = []
         var seen: Set<String> = []
         func add(_ node: NSObject) {
-            guard let label = node.accessibilityLabel, !label.isEmpty, node !== root,
+            guard !ScreenTree.isUnreadImage(node), let label = node.accessibilityLabel, !label.isEmpty, node !== root,
                 let screen = holder.window?.screen else { return }
             let frame = holder.convert(node.accessibilityFrame, from: screen.coordinateSpace)
             if seen.insert("\(label)|\(Int(frame.minX))|\(Int(frame.minY))").inserted { found.append((label, frame)) }
@@ -451,7 +451,9 @@ struct FoldSessionHostingTests {
                     if let child = node.accessibilityElement(at: index) as? NSObject { walk(child, depth: depth + 1) }
                 }
             }
-            if let label = node.accessibilityLabel, !label.isEmpty, node !== root { found.append(node) }
+            if !ScreenTree.isUnreadImage(node), let label = node.accessibilityLabel, !label.isEmpty, node !== root {
+                found.append(node)
+            }
         }
         func walkViews(_ view: UIView) {
             walk(view, depth: 0)
@@ -470,7 +472,7 @@ struct FoldSessionHostingTests {
         var display: [(NSObject, String, CGRect)] = []
         var seen: Set<String> = []
         func add(_ node: NSObject) {
-            guard let label = node.accessibilityLabel, !label.isEmpty, node !== root,
+            guard !ScreenTree.isUnreadImage(node), let label = node.accessibilityLabel, !label.isEmpty, node !== root,
                 let screen = holder.window?.screen else { return }
             let frame = holder.convert(node.accessibilityFrame, from: screen.coordinateSpace)
             if node === apart {
@@ -501,10 +503,14 @@ struct FoldSessionHostingTests {
     /// views UIKit draws a toolbar's buttons with.
     static func allLabels(in root: UIView) -> [String] {
         var labels: [String] = []
+        func add(_ node: NSObject) {
+            guard !ScreenTree.isUnreadImage(node), let label = node.accessibilityLabel, !label.isEmpty else { return }
+            labels.append(label)
+        }
         func walk(_ view: UIView) {
-            if let label = view.accessibilityLabel, !label.isEmpty { labels.append(label) }
-            for element in view.accessibilityElements ?? [] {
-                if let label = (element as? NSObject)?.accessibilityLabel, !label.isEmpty { labels.append(label) }
+            add(view)
+            for case let element as NSObject in view.accessibilityElements ?? [] {
+                add(element)
             }
             for subview in view.subviews { walk(subview) }
         }

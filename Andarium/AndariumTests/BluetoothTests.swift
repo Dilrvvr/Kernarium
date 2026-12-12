@@ -471,12 +471,7 @@ struct BluetoothRowAccessibilityTests {
     }
 
     /// Every accessibility node under `node`.
-    private func nodes(in node: NSObject, depth: Int = 0) -> [NSObject] {
-        guard depth < 64 else { return [] }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        return [node] + children.flatMap { nodes(in: $0, depth: depth + 1) }
-    }
+    private func nodes(in node: NSObject) -> [NSObject] { ScreenTree.nodes(in: node) }
 
     /// The nodes of the Bluetooth row (the ones whose label ends with its title: VoiceOver hears the note and then the
     /// title, as for the other rows), once there are some.

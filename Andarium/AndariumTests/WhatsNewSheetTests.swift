@@ -63,12 +63,7 @@ struct WhatsNewSheetTests {
 
     private nonisolated final class Heard: @unchecked Sendable { var count = 0 }
 
-    private func nodes(in node: NSObject, depth: Int = 0) -> [NSObject] {
-        guard depth < 64 else { return [] }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        return [node] + children.flatMap { nodes(in: $0, depth: depth + 1) }
-    }
+    private func nodes(in node: NSObject) -> [NSObject] { ScreenTree.nodes(in: node) }
 
     /// The identifiers of the entries drawn under `root` (`whats-new-<id>`).
     private func entryIDs(in root: NSObject) -> [String] {
