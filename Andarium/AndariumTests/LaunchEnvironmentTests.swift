@@ -79,6 +79,16 @@ struct LaunchEnvironmentTests {
         #expect(!AppEntry.isPersonsLaunch(overrides: none, environment: ["ANDARIUM_THERMAL_STATE": "serious"]))
     }
 
+    @Test func aLaunchThatRunsTheSpeechCheckIsAHarnesss() {
+        #expect(SpeechCheckLaunch.requested(in: ["ANDARIUM_SPEECH_CHECK": "1"]))
+        for word in ["", "0", "true", "1 "] {
+            #expect(!SpeechCheckLaunch.requested(in: ["ANDARIUM_SPEECH_CHECK": word]), "\(word)")
+        }
+        #expect(!SpeechCheckLaunch.requested(in: [:]))
+        let none = LaunchOverrides(environment: [:], processorCount: 4)
+        #expect(!AppEntry.isPersonsLaunch(overrides: none, environment: ["ANDARIUM_SPEECH_CHECK": "1"]))
+    }
+
     @Test func theHapticsSettingSilencesALaunchOnlyWhenItIsZero() {
         #expect(HapticsLaunch.environmentName == "ANDARIUM_HAPTICS")
         #expect(HapticsLaunch.silences(in: ["ANDARIUM_HAPTICS": "0"]))

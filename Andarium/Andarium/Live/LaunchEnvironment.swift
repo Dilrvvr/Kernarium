@@ -258,6 +258,17 @@ nonisolated enum CompassReadoutLaunch {
     }
 }
 
+/// A harness launch that runs the silent speech check at Home as a person's
+/// own launch does (`ANDARIUM_SPEECH_CHECK=1`): the check's result is what lets
+/// a guest get the host's voices, and no other harness launch runs it.
+nonisolated enum SpeechCheckLaunch {
+    static let environmentName = "ANDARIUM_SPEECH_CHECK"
+
+    static func requested(in environment: [String: String]) -> Bool {
+        environment[environmentName] == "1"
+    }
+}
+
 #if ANDARIUM_BLUETOOTH && DEBUG
 /// A development build's console report of the run's Bluetooth
 /// (`ANDARIUM_BLUETOOTH_REPORT_SECONDS`): the period, in whole seconds from 5
@@ -291,6 +302,7 @@ extension AppEntry {
             && TranslatedLibrariesLaunch.stated(in: environment) == nil
             && !InputProbeLaunch.requested(in: environment)
             && !CompassReadoutLaunch.requested(in: environment)
+            && !SpeechCheckLaunch.requested(in: environment)
             && environment[OldAppsProbeLaunch.environmentName] == nil
             && environment[AndroidAppsProbeLaunch.environmentName] == nil
             && environment["XCTestConfigurationFilePath"] == nil
