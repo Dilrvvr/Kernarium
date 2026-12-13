@@ -1,23 +1,23 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 04:22:52 +0900
-Subject: [PATCH] kosmickrisp: unroll a pass's restart draws ahead of its
- encoder
+Subject: [PATCH] kosmickrisp: unroll a pass's draws ahead of its encoder
 
-Metal has no primitive restart for lists, so each such draw is unrolled
-by a compute dispatch. Encoding it where the draw is recorded ends the
-render pass at every draw: a frame of hundreds of restart draws runs as
-hundreds of load and store passes.
+Metal has no primitive restart for lists, no triangle fan, no 8-bit
+indices and no last provoking vertex, so such draws are rewritten by a
+compute dispatch that unrolls their indices. Encoding it where the draw
+is recorded ends the render pass at every draw: a frame of hundreds of
+such draws runs as hundreds of load and store passes.
 
-Record the unrolls of the eligible draws and encode them when the Metal
-command buffer that holds the pass ends, into a command buffer of their
-own placed ahead of it. That needs that nothing in the buffer wrote what
-they read: it has had no compute encoder, and no barrier since its first
-encoder lets an index or indirect read see earlier writes. Otherwise the
-pass splits the command buffer, once it has recorded enough restart
-draws since it began or last split to repay the command storage a split
-takes, and a bounded number of times per recording. Short of that the
-unrolls stay in order.
+Record the unrolls of the eligible draws, indexed or not, and encode
+them when the Metal command buffer that holds the pass ends, into a
+command buffer of their own placed ahead of it. That needs that nothing
+in the buffer wrote what they read: it has had no compute encoder, and
+no barrier since its first encoder lets an index or indirect read see
+earlier writes. Otherwise the pass splits the command buffer, once it
+has recorded enough unrolls since it began or last split to repay the
+command storage a split takes, and a bounded number of times per
+recording. Short of that the unrolls stay in order.
 
 A render encoder Metal refuses now fails the recording: the split starts
 the pass again on a new command buffer, and the draws of a pass with no
@@ -27,11 +27,11 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 273 +++++++++++++++---
  src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  87 +++++-
- src/kosmickrisp/vulkan/kk_cmd_draw.c          | 142 +++++++--
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          | 145 ++++++++--
  src/kosmickrisp/vulkan/kk_queue.c             |  19 +-
  .../tests/test_command_buffer_consolidation.c |   2 +-
  .../vulkan/tests/test_commit_accounting.m     |  14 +-
- 6 files changed, 452 insertions(+), 85 deletions(-)
+ 6 files changed, 453 insertions(+), 87 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index f54689ce41c20054c2d5b3e8759127477eca41e8..8be788f87ea0995ffd3a97ec0f30820d088658aa 100644
@@ -434,7 +434,7 @@ index f54689ce41c20054c2d5b3e8759127477eca41e8..8be788f87ea0995ffd3a97ec0f30820d
        mtl_dispatch_threads(encoder, grid.size, local_size);
     else
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index c3652ac94cd5d978f5b109a79b83bf0c392c2979..88fcefd2bcfcf8c36b3ae6c402c0e56c900d0a1a 100644
+index c3652ac94cd5d978f5b109a79b83bf0c392c2979..390ca948fcee3c8e84b622bc9f763e76980c449a 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -365,6 +365,36 @@ struct kk_ts_stage_entry {
@@ -463,7 +463,7 @@ index c3652ac94cd5d978f5b109a79b83bf0c392c2979..88fcefd2bcfcf8c36b3ae6c402c0e56c
 + * could have written what the compute reads. A command buffer's first render
 + * encoder costs a few MiB of command storage until the submission completes,
 + * about what two dozen launches that end a pass cost, so a pass splits only
-+ * once it has recorded that many restart unrolls since it began or last split:
++ * once it has recorded that many unrolls since it began or last split:
 + * a recording then never holds more than about twice what ending the pass at
 + * each would. A recording splits a bounded number of times. Short of the first
 + * bound or past the second the compute stays in order, each launch ending the
@@ -491,8 +491,8 @@ index c3652ac94cd5d978f5b109a79b83bf0c392c2979..88fcefd2bcfcf8c36b3ae6c402c0e56c
 +    *  - a layered or multiview render encoder (KK_WORKAROUND_21), which begins
 +    *    a command buffer of its own: the primary if it has no encoder yet,
 +    *    else the next of extras, committed behind a queue wait;
-+    *  - the compute a render pass launches before its render encoder for its
-+    *    primitive restart unrolls (pre_render): it gets a command buffer of
++    *  - the compute a render pass launches before its render encoder for the
++    *    unrolls of its direct draws (pre_render): it gets a command buffer of
 +    *    its own, placed before the one that holds the pass, which is split off
 +    *    first when something in it could have written what the compute
 +    *    reads. */
@@ -527,8 +527,8 @@ index c3652ac94cd5d978f5b109a79b83bf0c392c2979..88fcefd2bcfcf8c36b3ae6c402c0e56c
 +         bool capture;
 +         /* The splits this recording has made (KK_PRE_RENDER_MAX_SPLITS). */
 +         uint32_t splits;
-+         /* The restart unrolls the render pass has recorded since it began or
-+          * last split (KK_PRE_RENDER_SPLIT_AFTER). */
++         /* The unrolls the render pass has recorded since it began or last
++          * split (KK_PRE_RENDER_SPLIT_AFTER). */
 +         uint32_t pass_unrolls;
 +         /* The geometry heap segment the dispatches reserve from. */
 +         struct kk_geometry_heap *heap;
@@ -558,7 +558,7 @@ index c3652ac94cd5d978f5b109a79b83bf0c392c2979..88fcefd2bcfcf8c36b3ae6c402c0e56c
                                         mtl_counter_heap *heap,
                                         uint32_t heap_size);
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index a715cc8d9d262b35def72b1f5295aba6d169da6a..9664e74361d107ffcaa524434419e9ab78c2c08a 100644
+index a715cc8d9d262b35def72b1f5295aba6d169da6a..32fcf53f2c97350f4fd872d107a9f3aad90eca69 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 @@ -418,6 +418,7 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
@@ -569,15 +569,33 @@ index a715cc8d9d262b35def72b1f5295aba6d169da6a..9664e74361d107ffcaa524434419e9ab
     cmd->state.gfx.vertex_amplification_count = 0u;
  
     render->flags = pRenderingInfo->flags;
-@@ -4285,18 +4286,103 @@ kk_tess_heap_bound(struct kk_cmd_buffer *cmd, const struct kk_draw_data *draw)
+@@ -1272,7 +1273,7 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
+  * bound, and 130 quad patches at level 64 already need 17.2 MB. So the heap
+  * grows, at least doubling, up to a cap:
+  *
+- * - A direct draw whose reservations the host can bound, the restart unroll
++ * - A direct draw whose reservations the host can bound, the unroll
+  *   and tessellation at the largest level its TCS can write, grows it before
+  *   it is recorded and renders on its first submission. A bound past the cap
+  *   grows the heap to the cap, and the GPU reports the rest.
+@@ -4213,7 +4214,7 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+    return draw;
+ }
+ 
+-/* The most a direct draw's restart unroll reserves: the bound
++/* The most a direct draw's unroll reserves: the bound
+  * poly_setup_unroll_for_draw() reserves for each of its draws, as if none had
+  * a restart. */
+ static uint64_t
+@@ -4285,18 +4286,102 @@ kk_tess_heap_bound(struct kk_cmd_buffer *cmd, const struct kk_draw_data *draw)
            align64(patches * points * 8u, 16);
  }
  
 +/* Whether the draw's unroll may run ahead of its pass's render encoder: a
-+ * direct indexed draw with primitive restart, whose heap reservation the CPU
-+ * can bound, fed to the rasterizer by its vertex shader alone, outside a
-+ * layered or multiview pass and with no predicate and no pipeline statistics,
-+ * whose compute stays in order with the pass. */
++ * direct draw, indexed or not, that Metal cannot draw as it is, whose heap
++ * reservation the CPU can bound, fed to the rasterizer by its vertex shader
++ * alone, outside a layered or multiview pass and with no predicate and no
++ * pipeline statistics, whose compute stays in order with the pass. */
 +static bool
 +kk_draw_unrolls_before_pass(struct kk_cmd_buffer *cmd,
 +                            struct kk_draw_command *data,
@@ -585,9 +603,8 @@ index a715cc8d9d262b35def72b1f5295aba6d169da6a..9664e74361d107ffcaa524434419e9ab
 +{
 +   const struct kk_rendering_state *render = &cmd->state.gfx.render;
 +
-+   return data->indexed && data->restart && !data->indirect &&
-+          data->predicate_count == 0u && render->view_mask == 0u &&
-+          render->layer_count <= 1u &&
++   return !data->indirect && data->predicate_count == 0u &&
++          render->view_mask == 0u && render->layer_count <= 1u &&
 +          !cmd->state.gfx.descriptors.root.pipeline_stats_flags &&
 +          !emulation->tess && !emulation->geometry &&
 +          !emulation->transform_feedback && !emulation->line_raster &&
@@ -681,7 +698,7 @@ index a715cc8d9d262b35def72b1f5295aba6d169da6a..9664e74361d107ffcaa524434419e9ab
     /* Convert to indirect and process predicates. Skip draw if we fail. */
     if (data->predicate_count > 0 && !kk_predicate_draws(cmd, data))
        return;
-@@ -4339,17 +4425,22 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -4339,17 +4424,22 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
           (data->prim == MESA_PRIM_LINE_STRIP ||
            data->prim == MESA_PRIM_LINE_STRIP_ADJACENCY);
     }
@@ -714,7 +731,7 @@ index a715cc8d9d262b35def72b1f5295aba6d169da6a..9664e74361d107ffcaa524434419e9ab
  
     /* The entries of a direct multi-draw pin the heap one by one; grow it once
      * for the largest of them. */
-@@ -4458,6 +4549,13 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -4458,6 +4548,13 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
     kk_cmd_select_line_raster_variant(cmd);
     data->upload_mask = build_per_draw_upload_mask(cmd);
  
@@ -728,7 +745,7 @@ index a715cc8d9d262b35def72b1f5295aba6d169da6a..9664e74361d107ffcaa524434419e9ab
     /* The state of a draw that runs compute before its render draw is flushed
      * to no encoder for that compute to read: the encoder that starts after the
      * compute marks all of it dirty and receives it again before the render
-@@ -4469,10 +4567,14 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -4469,10 +4566,14 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
        .render_encoder_open = cmd->metal.render != NULL,
        .emulation = &emulation,
     };

@@ -274,6 +274,17 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
+# The colour policy runner's reading of a guest (the scene tool's line,
+# SurfaceFlinger's output layers, the composer's decision lines, the scanout
+# patch against the host's descriptions) and its judgment of each row.
+uml_add_tooling_test(
+    NAME android17-colour-policy-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_colour_policy_runner.py
+    LABELS android
+    TIMEOUT 60
+)
+
 # The bounds of the half-float image plane in the framework and media NDK
 # patches, compiled from the patches and tried at their edges; nothing boots.
 uml_add_tooling_test(

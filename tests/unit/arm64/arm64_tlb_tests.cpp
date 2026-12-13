@@ -504,6 +504,261 @@ void tagged_aliases_follow_a_history_overflow()
 	require(tlb->translate_tagged(base | tag_a, Access::read) != nullptr);
 }
 
+/* The displaced read (Tlb::victim_page). Two pages a table apart share an
+ * entry, so the read of the second keeps the first's read translation beside
+ * the table. */
+constexpr std::uint64_t table_bytes = uml::memory::tlb_entry_count * page;
+constexpr std::uint64_t pair_base = 0x3000'0000;
+constexpr std::byte first_mark{0x1f};
+constexpr std::byte second_mark{0x2f};
+constexpr std::byte new_mark{0x5a};
+
+/* A generation whose mapping holds two such pages, each marked in its first
+ * byte, with a TLB caught up to it, and backing marked anew for a change. */
+class TablePair final {
+public:
+	explicit TablePair(unsigned long generation,
+		int protection = PROT_READ | PROT_WRITE)
+		: generation_{generation}
+	{
+		backing_.put_byte(0, first_mark);
+		backing_.put_byte(table_bytes, second_mark);
+		replacement_.put_byte(0, new_mark);
+		require(darwin_uml_static_vm_map_generation(generation,
+			reinterpret_cast<void *>(first), backing_.descriptor(), 0,
+			table_bytes + page, protection, 0, 1) == 0);
+		catch_up();
+	}
+	TablePair(const TablePair &) = delete;
+	TablePair &operator=(const TablePair &) = delete;
+	~TablePair()
+	{
+		require(darwin_uml_static_vm_destroy(generation_) == 0);
+	}
+
+	static constexpr std::uint64_t first = pair_base;
+	static constexpr std::uint64_t second = pair_base + table_bytes;
+
+	/* Reads the first page and then the second, which displaces the
+	 * first's translation; returns where the first one is. */
+	std::byte *displace()
+	{
+		auto *host = tlb->translate(first, Access::read);
+		auto *other = tlb->translate(second, Access::read);
+		require(host != nullptr && other != nullptr &&
+			*host == first_mark && *other == second_mark);
+		require(tlb->victim_page == first / page);
+		return host;
+	}
+
+	void catch_up() { tlb->prepare(generation_, changes(generation_)); }
+
+	void unmap(std::uint64_t address, std::uint64_t length)
+	{
+		require(darwin_uml_static_vm_unmap_generation(generation_,
+			reinterpret_cast<void *>(address), length) == 0);
+	}
+
+	void map_replacement(unsigned long generation)
+	{
+		require(darwin_uml_static_vm_map_generation(generation,
+			reinterpret_cast<void *>(first), replacement_.descriptor(),
+			0, page, PROT_READ | PROT_WRITE, 0, 1) == 0);
+	}
+
+	[[nodiscard]] unsigned long generation() const noexcept
+	{
+		return generation_;
+	}
+
+	std::unique_ptr<Tlb> tlb{std::make_unique<Tlb>()};
+
+private:
+	unsigned long generation_;
+	uml::testing::ScratchBacking backing_{"uml-tlb-pair.XXXXXX",
+		table_bytes + page};
+	uml::testing::ScratchBacking replacement_{"uml-tlb-new.XXXXXX", page};
+};
+
+/* A read of the displaced page takes its translation back into the entry,
+ * which displaces the other one. */
+void a_displaced_read_is_taken_back()
+{
+	TablePair pair{233};
+	auto *host = pair.displace();
+	require(pair.tlb->translate(pair.first + 8, Access::read) == host + 8);
+	require(pair.tlb->victim_page == pair.second / page);
+	require(holds(*pair.tlb, pair.first, Access::read) &&
+		!holds(*pair.tlb, pair.second, Access::read));
+	require(*pair.tlb->translate(pair.second, Access::read) == second_mark);
+	require(pair.tlb->victim_page == pair.first / page);
+	require(holds(*pair.tlb, pair.second, Access::read));
+}
+
+/* It serves reads alone. A store to its page takes the write lookup, which
+ * fills the write half from the mapping and leaves the read where it was. */
+void a_displaced_read_never_serves_a_write()
+{
+	TablePair pair{234};
+	auto *host = pair.displace();
+	require(pair.tlb->translate(pair.first, Access::write) == host);
+	require(holds(*pair.tlb, pair.first, Access::write));
+	require(pair.tlb->victim_page == pair.first / page);
+	require(holds(*pair.tlb, pair.second, Access::read));
+}
+
+/* Of a page that is not writable, the store and the write half of an
+ * exclusive load both find no translation. */
+void a_displaced_read_only_page_takes_no_store()
+{
+	TablePair pair{235, PROT_READ};
+	auto *host = pair.displace();
+	require(pair.tlb->translate(pair.first, Access::write) == nullptr);
+	require(pair.tlb->fault_address == pair.first &&
+		pair.tlb->fault_access == Access::write);
+	require(pair.tlb->translate_exclusive_load(pair.first + 8) == host + 8);
+	require(pair.tlb->victim_page == pair.second / page);
+	require(pair.tlb->translate(pair.first, Access::write) == nullptr);
+	require(!holds(*pair.tlb, pair.first, Access::write));
+}
+
+/* A change to the displaced page's mapping: what it does, which generation the
+ * TLB then catches up to, and the mark a read then finds (zero for none). */
+struct Change final {
+	const char *name;
+	unsigned long (*make)(TablePair &);
+	std::byte found;
+};
+
+void a_displaced_read_goes_with_its_mapping()
+{
+	constexpr Change changes_of_a_page[]{
+		{"a narrow unmap",
+			[](TablePair &pair) {
+				pair.unmap(pair.first, page);
+				return pair.generation();
+			},
+			{}},
+		{"an unmap as wide as the table",
+			[](TablePair &pair) {
+				/* The other page stays: the range ends at it. */
+				pair.unmap(pair.first, table_bytes);
+				return pair.generation();
+			},
+			{}},
+		{"a protection change",
+			[](TablePair &pair) {
+				require(darwin_uml_static_vm_activate(
+					pair.generation()) == 0);
+				require(darwin_uml_static_vm_protect(
+					reinterpret_cast<void *>(pair.first), page,
+					PROT_NONE) == 0);
+				return pair.generation();
+			},
+			{}},
+		{"a remap",
+			[](TablePair &pair) {
+				require(darwin_uml_static_vm_batch_begin(
+					pair.generation()) == 0);
+				pair.map_replacement(pair.generation());
+				require(darwin_uml_static_vm_batch_end() == 0);
+				return pair.generation();
+			},
+			new_mark},
+		{"break before make, unseen in between",
+			[](TablePair &pair) {
+				pair.unmap(pair.first, page);
+				pair.map_replacement(pair.generation());
+				return pair.generation();
+			},
+			new_mark},
+		{"a discard of every mapping",
+			[](TablePair &pair) {
+				require(darwin_uml_static_vm_flush_generation(
+					pair.generation()) == 0);
+				return pair.generation();
+			},
+			{}},
+		{"more changes than the history lists",
+			[](TablePair &pair) {
+				pair.unmap(pair.first, page);
+				for (std::size_t index = 1; index <= 300; ++index)
+					pair.unmap(pair.first + index * page, page);
+				return pair.generation();
+			},
+			{}},
+		{"a switch of address space",
+			[](TablePair &pair) {
+				const auto other = pair.generation() + 100;
+				pair.map_replacement(other);
+				return other;
+			},
+			new_mark},
+	};
+	unsigned long generation = 236;
+	for (const auto &change : changes_of_a_page) {
+		TablePair pair{generation++};
+		(void)pair.displace();
+		const auto next = change.make(pair);
+		pair.tlb->prepare(next, changes(next));
+		require(pair.tlb->victim_page == tlb_empty_key, change.name);
+		auto *host = pair.tlb->translate(pair.first, Access::read);
+		if (change.found == std::byte{})
+			require(host == nullptr, change.name);
+		else
+			require(host != nullptr && *host == change.found,
+				change.name);
+		if (next != pair.generation())
+			require(darwin_uml_static_vm_destroy(next) == 0);
+	}
+}
+
+/* Write protection keeps the page readable and ends the displaced read, and
+ * no store may then find a translation. */
+void a_displaced_read_of_a_page_made_read_only()
+{
+	TablePair pair{250};
+	(void)pair.displace();
+	require(darwin_uml_static_vm_activate(pair.generation()) == 0);
+	require(darwin_uml_static_vm_protect(
+		reinterpret_cast<void *>(pair.first), page, PROT_READ) == 0);
+	pair.catch_up();
+	require(pair.tlb->victim_page == tlb_empty_key);
+	require(pair.tlb->translate(pair.first, Access::write) == nullptr);
+	require(pair.tlb->translate(pair.first, Access::read) != nullptr);
+}
+
+/* A discard drops it, as a fault does before the page is walked again. */
+void a_discard_drops_the_displaced_read()
+{
+	TablePair pair{251};
+	(void)pair.displace();
+	pair.tlb->discard(pair.first);
+	require(pair.tlb->victim_page == tlb_empty_key);
+}
+
+/* Under a tag, the displaced key carries it, and the page's unmap still
+ * drops it. */
+void a_tagged_displaced_read_goes_with_its_page()
+{
+	TablePair pair{252};
+	pair.tlb->tagged_addresses = true;
+	const auto tagged = pair.first | tag_a;
+	auto *host = pair.tlb->translate_tagged(tagged, Access::read);
+	require(host != nullptr);
+	require(pair.tlb->translate(pair.second, Access::read) != nullptr);
+	require(pair.tlb->victim_page == tagged / page);
+	require(pair.tlb->translate(tagged, Access::read) == host);
+	require(pair.tlb->translate(pair.second, Access::read) != nullptr);
+	require(pair.tlb->victim_page == tagged / page);
+
+	pair.unmap(pair.first, page);
+	pair.catch_up();
+	require(pair.tlb->victim_page == tlb_empty_key);
+	require(pair.tlb->translate(tagged, Access::read) == nullptr);
+	require(pair.tlb->translate_tagged(tagged, Access::read) == nullptr);
+}
+
 } // namespace
 
 /* The all-ones address is what an empty cell of the engine's indirect branch
@@ -564,4 +819,11 @@ int main()
 	tagged_aliases_follow_a_history_overflow();
 	the_all_ones_address_never_matches_an_empty_entry();
 	a_discard_at_the_top_of_the_address_space_ends();
+	a_displaced_read_is_taken_back();
+	a_displaced_read_never_serves_a_write();
+	a_displaced_read_only_page_takes_no_store();
+	a_displaced_read_goes_with_its_mapping();
+	a_displaced_read_of_a_page_made_read_only();
+	a_discard_drops_the_displaced_read();
+	a_tagged_displaced_read_goes_with_its_page();
 }

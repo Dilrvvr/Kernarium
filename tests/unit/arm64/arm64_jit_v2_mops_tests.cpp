@@ -232,6 +232,41 @@ void a_zero_count_resumes_without_probing()
 		result.v2.v2_counts.terminals == 0);
 }
 
+/* A resumed chunk runs through the bridge of a refill, with a number that is no
+ * record's and, in the register a plain site's address is in, the source: for
+ * SET its fill value, which may name a page the TLB holds a displaced read of.
+ * (A copy's source is in the table, so it is not displaced.) The thunk must
+ * pass the chunk on to C++. */
+void a_resumed_chunk_passes_the_displaced_read_by()
+{
+	/* Shares the first data page's TLB index (memory/tlb.hpp). */
+	constexpr auto alias = data_base + 0x400'0000;
+	constexpr auto destination = data_base + page;
+	std::vector<std::uint32_t> words{
+		0xf940'007fU,  // ldr xzr, [x3]
+		0xf940'009fU,  // ldr xzr, [x4]: displaces x3's page
+		0x3900'001fU,  // strb wzr, [x0]
+	};
+	append_sequence(words, Family::set);
+	words.push_back(svc);
+	Machine machine{next_generation++, words};
+	const JitBacking backing{1};
+	const GenerationMapping mapping{machine.generation(), alias, backing, 1,
+		PROT_READ | PROT_WRITE, false};
+	auto cpu = operation(Family::set, destination, 0, 16);
+	cpu.registers[1] = data_base + 0xa5U;
+	cpu.registers[3] = data_base;
+	cpu.registers[4] = alias;
+	auto executor = make_executor();
+	const auto result = run(executor, machine, cpu);
+	require(result.event == Event::system_call && result.executed == 7);
+	require(result.v2_counts.mops_resumed == 1 &&
+		result.v2_counts.terminals == 0);
+	const auto made = result.data.begin() + (destination - data_base);
+	require(std::all_of(made, made + 16,
+		[](std::byte byte) { return byte == std::byte{0xa5}; }));
+}
+
 /* A fault in the epilogue leaves the prologue and the main stage retired, the
  * PC at the epilogue and the registers where the transfer got, the bytes it
  * made in memory, and the first byte the page does not hold as the fault's
@@ -1197,6 +1232,7 @@ int main(int argc, char **argv)
 	ROW(a_page_aligned_warm_copy_resumes);
 	ROW(a_copy_crossing_by_one_byte_declines);
 	ROW(a_zero_count_resumes_without_probing);
+	ROW(a_resumed_chunk_passes_the_displaced_read_by);
 	ROW(a_fault_in_the_epilogue_restarts_at_the_epilogue);
 	ROW(mops_rechecks_permissions_and_address_space);
 	ROW(a_resumed_triple_uses_trained_direct_and_indirect_links);

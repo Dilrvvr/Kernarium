@@ -71,6 +71,13 @@
 #define UML_V2_SITE_REFUND 8
 #define UML_V2_SITE_INSTRUCTION 12
 #define UML_V2_SITE_RESUME 16
+/* The span, then the halfword of the helper and the flags: all zero for a
+ * plain read through a register other than SP (v2_runtime.hpp). */
+#define UML_V2_SITE_SPAN 20
+#define UML_V2_SITE_KIND 22
+/* The arena's table of sites: the base that resume offsets are from, then the
+ * first record and the end of the records. */
+#define UML_V2_CTX_SITE_BASE 88
 #define UML_V2_CTX_SITE_BEGIN 104
 #define UML_V2_CTX_SITE_NEXT 112
 

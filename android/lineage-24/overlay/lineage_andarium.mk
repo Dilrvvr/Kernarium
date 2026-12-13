@@ -696,6 +696,11 @@ PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_ahb_rgb88
 PRODUCT_PACKAGES += kernarium_egl_configs
 PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_egl_configs
 
+# Scenes of full-screen layers in chosen colour encodings, for the check of what
+# the composer lists, puts on a plane and describes on a wide-colour boot.
+PRODUCT_PACKAGES += kernarium_colour_layers
+PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_colour_layers
+
 # A check of the 10-bit and half-float render targets: it asks which EGL configs
 # ordinary and explicit requests get, renders into RGBA_1010102 and RGBA_FP16
 # through EGL and Vulkan, reads the values back and shows a window of each on
