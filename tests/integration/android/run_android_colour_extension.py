@@ -464,17 +464,15 @@ def guest_faults(observation: Observation) -> list[str]:
     return []
 
 
-def common_problems(observation: Observation) -> list[str]:
-    """What is wrong with one boot's frames and EDID. A row that compares two boots asks it of both: a reference
-    whose screen was in motion agrees with a candidate whose most common frame happens to be the same."""
+def stability_problems(name: str, frames: Frames) -> list[str]:
+    """What is wrong with one boot's frames as evidence: nothing held before the boot completed, or no screen
+    that was still after it."""
     problems: list[str] = []
-    name = observation.name
-    if len(observation.frames.held) < MIN_HELD_FRAMES:
+    if len(frames.held) < MIN_HELD_FRAMES:
         problems.append(
-            f"{name}: the boot animation held {len(observation.frames.held)} frame(s) before the boot "
-            f"completed ({observation.frames.sampled} samples), not {MIN_HELD_FRAMES} or more"
+            f"{name}: the boot animation held {len(frames.held)} frame(s) before the boot "
+            f"completed ({frames.sampled} samples), not {MIN_HELD_FRAMES} or more"
         )
-    frames = observation.frames
     if frames.screen is None or frames.screen_count < STABLE_SAMPLES:
         problems.append(
             f"{name}: no stable screen frame (the most common had {frames.screen_count} of "
@@ -485,6 +483,14 @@ def common_problems(observation: Observation) -> list[str]:
             f"{name}: no resting screen frame (the most common had {frames.screen_count} samples, the "
             f"next {frames.top[1][1]})"
         )
+    return problems
+
+
+def common_problems(observation: Observation) -> list[str]:
+    """What is wrong with one boot's frames and EDID. A row that compares two boots asks it of both: a reference
+    whose screen was in motion agrees with a candidate whose most common frame happens to be the same."""
+    name = observation.name
+    problems = stability_problems(name, observation.frames)
     edid = decode_edid(observation.edid)
     problems += [f"{name} EDID: {problem}" for problem in edid.problems]
     return problems

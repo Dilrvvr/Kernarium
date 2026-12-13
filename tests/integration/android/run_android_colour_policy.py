@@ -10,40 +10,57 @@ decision lines, the host's frame descriptions and the scanout of the patch of
 sRGB red over the launcher's VNC display. The rows:
 
 - A  without the argument the image is inert: init does not run the wide-colour
-     trigger, SurfaceFlinger's wide-colour property is unset, the composer logs
-     no colour line, and the boot animation's held frames and the screen after
-     boot equal the accepted release's pixel for pixel. The composition types of
-     every scene are the stock baseline;
+     trigger, SurfaceFlinger's wide-colour property is empty, the composer logs
+     no colour line, the screen after boot is still in both boots and equals the
+     accepted release's pixel for pixel, and so do the boot animation's held
+     frames: those of one boot are a subsequence of the other's, since how far
+     the animation has run when a boot completes differs. The composition types
+     of every scene are the stock baseline;
 - B  with the argument on an sRGB screen: the composer lists NATIVE and SRGB
      only and no HDR type; full-screen sRGB and UNKNOWN layers stay on a plane;
      Display P3, PQ, HLG, extended-range and dimmed layers are the client's;
      the P3 patch reaches the scanout converted to sRGB; Night Light flattens
      to the client target as in the baseline;
-- C  on a Display P3 screen: DISPLAY_P3 and DCI_P3 are listed, a P3 layer moves
-     SurfaceFlinger to DISPLAY_P3, and in every frame sampled the patch is the
-     encoding the frame's description states;
+- C  on a Display P3 screen: DISPLAY_P3 is listed, a P3 layer moves
+     SurfaceFlinger to DISPLAY_P3, no frame is described as anything but sRGB or
+     DCI-P3 SDR, and in every frame sampled the patch is the encoding its
+     description states;
 - D  on HDR screens (PQ, HLG, both): the HDR types listed are the screen's, the
      SYSTEM output type appears with them, PQ and HLG frames carry metadata of
-     their transfer and the first SDR frame after them is described as sRGB SDR.
+     their transfer, and the sRGB scene after them settles back: its last
+     description is sRGB SDR and every frame sampled once it was presented shows
+     sRGB red. Which frame was the first is not observed.
 
 The switch itself is a vendor property a shell cannot read: the composer's line
 for its display says it read 1. That line is logged once and soon leaves the log
-buffer, so the composer's log is followed from the moment adb connects.
+buffer, so the composer's log is followed from the moment adb connects. The
+composer logs each write of the connector's colour, so a scene that wrote it
+with every frame fails.
 
-The host's log is the only record of the descriptions, and it thins itself
-after 32 changes, so a boot that reaches that fails. A frame is compared with
-the descriptions in force from one second before its capture to its end, since
-the host states a description before the frame that shows it.
+The host's log is the only record of the descriptions, and after 32 changes it
+drops some without saying so, so a boot that logged that many fails. A frame is
+compared with the descriptions in force from one second before its capture to
+its end, since the host states a description before the frame that shows it. A
+frame that two encodings would pass shows nothing by itself, so each layer
+needs frames that only one of them was in force for.
+
+Nothing is changed in a guest before it has shown the serial number of the
+instance this boot made, every adb command must succeed, and the launcher and
+the log follower must run until they are stopped here.
 
 tests/tooling/android/test_colour_policy_runner.py reads synthetic inputs in
-the shape of the guest's output and checks every decision made here. Every wait
-has a deadline and the launcher is stopped through its own process on any exit.
+the shape of the guest's output, drives a boot against a stand-in launcher and
+adb, and checks every decision made here. Every wait has a deadline and the
+launcher is stopped through its own process on any exit; a termination signal
+that arrives during a teardown is raised when it is done.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
+import json
 import os
 import pathlib
 import re
@@ -101,6 +118,12 @@ SCENE_SETTLE_SECONDS = 0.5
 MIN_SCENE_FRAMES = 2
 TOOL_SECONDS = 30
 DESCRIPTION_LIMIT = 32
+# A scene changes the connector's colour once; a second write may follow a first frame of another kind.
+CONNECTOR_WRITES_LIMIT = 2
+# The serial number the emulator makes for an instance, beside its data disk.
+IDENTITY_FILE = "identity.json"
+# What the launcher exits with when SIGTERM stops it, before or after it has taken the signal over.
+LAUNCHER_STOPPED = (128 + signal.SIGTERM, -signal.SIGTERM)
 
 TOOL_LINE = re.compile(
     r"^scene=(\S+) size=(\d+)x(\d+) brightness=(\S+)((?: layer=\S+)+) shown$", re.MULTILINE
@@ -112,6 +135,9 @@ CREATION_LINE = re.compile(
 MODE_LINE = re.compile(r"colour: mode (\S+)$")
 LAYER_LINE = re.compile(
     r"colour: layer z=(\d+) dataspace 0x([0-9a-f]{8}) brightness ([\d.]+): (client, .+|plane)$"
+)
+CONNECTOR_LINE = re.compile(
+    r"colour: display (\d+): connector Colorspace (\S+), HDR metadata EOTF (\d+)$"
 )
 CHANGE_COUNT = re.compile(r", change (\d+)$")
 
@@ -315,38 +341,106 @@ def in_force(
     return set(values)
 
 
-def sentinel_problems(boot: Boot, scene: Scene, layer: int) -> list[str]:
-    """Frames of a scene whose patch of one layer is not sRGB red as the description in force encodes it."""
-    where = f"{boot.name} {scene.label} layer {layer}"
-    if len(scene.frames) < MIN_SCENE_FRAMES:
-        return [f"{where}: {len(scene.frames)} frame(s) sampled, not {MIN_SCENE_FRAMES} or more"]
-    wrong = []
+def compare_patch(
+    boot: Boot, scene: Scene, layer: int
+) -> tuple[list[tuple[tuple[int, int, int], list[int]]], int, int]:
+    """The frames whose patch of one layer matches no encoding in force, and how many matched with one
+    encoding in force and with two (a change was near, and either passes). A frame under BT.2020 is not
+    compared and is counted in neither."""
+    wrong, single, ambiguous = [], 0, 0
     for frame in scene.frames:
         allowed = in_force(boot.timeline, frame.start - DESCRIPTION_LEAD_SECONDS, frame.end)
         if any(value not in SENTINEL for value in allowed):
             continue
         if not any(close(frame.pixels[layer], SENTINEL[value]) for value in allowed):
             wrong.append((frame.pixels[layer], sorted(allowed)))
+        elif len(allowed) == 1:
+            single += 1
+        else:
+            ambiguous += 1
+    return wrong, single, ambiguous
+
+
+def sentinel_problems(boot: Boot, scene: Scene, layer: int) -> list[str]:
+    """Frames of a scene whose patch of one layer is not sRGB red as the description in force encodes it,
+    or too few that show it does."""
+    where = f"{boot.name} {scene.label} layer {layer}"
+    wrong, single, ambiguous = compare_patch(boot, scene, layer)
     if wrong:
         pixel, values = wrong[0]
         return [
             f"{where}: {len(wrong)} of {len(scene.frames)} frames mismatch their description, "
             f"the first shows {pixel} under colorimetry {values}"
         ]
+    if single < MIN_SCENE_FRAMES:
+        return [
+            f"{where}: {single} frame(s) matched under one description, not {MIN_SCENE_FRAMES} or more "
+            f"({ambiguous} under two, {len(scene.frames) - single - ambiguous} not compared)"
+        ]
     return []
+
+
+def settled_problems(boot: Boot, scene: Scene) -> list[str]:
+    """An sRGB scene on an HDR screen: every frame sampled once it was presented shows sRGB red, which a
+    frame still shown under an HDR description does not."""
+    where = f"{boot.name} {scene.label}"
+    if len(scene.frames) < MIN_SCENE_FRAMES:
+        return [f"{where}: {len(scene.frames)} frame(s) sampled, not {MIN_SCENE_FRAMES} or more"]
+    red = SENTINEL[COLORIMETRY_DEFAULT]
+    wrong = [frame.pixels[0] for frame in scene.frames if not close(frame.pixels[0], red)]
+    if wrong:
+        return [
+            f"{where}: {len(wrong)} of {len(scene.frames)} frames are not sRGB red, the first {wrong[0]}"
+        ]
+    return []
+
+
+def connector_writes(scene: Scene) -> list[tuple[str, int]]:
+    """The connector colours the composer logged writing over the scene: (Colorspace, EOTF)."""
+    return [
+        (match.group(2), int(match.group(3)))
+        for line in scene.decisions
+        if (match := CONNECTOR_LINE.match(line))
+    ]
+
+
+def write_problems(
+    boot: Boot, scene: Scene, colorspace: str | None = None, eotf: int | None = None
+) -> list[str]:
+    """The composer writes the connector's colour at changes only, and writes the one the scene needs."""
+    where = f"{boot.name} {scene.label}"
+    writes = connector_writes(scene)
+    problems = []
+    if len(writes) > CONNECTOR_WRITES_LIMIT:
+        problems.append(f"{where}: the composer wrote the connector's colour {len(writes)} times")
+    if colorspace and not any(
+        written == colorspace and (eotf is None or transfer == eotf) for written, transfer in writes
+    ):
+        problems.append(
+            f"{where}: the composer logged no write of Colorspace {colorspace}"
+            + ("" if eotf is None else f" with EOTF {eotf}")
+        )
+    return problems
 
 
 # ---- The rows: each reads observations and returns what is wrong.
 
 
 def throttled(boot: Boot) -> list[str]:
+    descriptions = extension.parse_descriptions(boot.log)
     counts = [
         int(match.group(1))
-        for description in extension.parse_descriptions(boot.log)
+        for description in descriptions
         if (match := CHANGE_COUNT.search(description.cause))
     ]
     if counts:
         return [f"{boot.name}: the host thinned its description log (change {max(counts)})"]
+    # The first change it drops follows the last it logs plainly, and nothing says so.
+    if len(descriptions) >= DESCRIPTION_LIMIT:
+        return [
+            f"{boot.name}: the host logged {len(descriptions)} descriptions, as many as it logs "
+            "before it drops some"
+        ]
     return []
 
 
@@ -387,24 +481,30 @@ def night_problems(stock: Scene | None, scene: Scene) -> list[str]:
     return problems
 
 
-def row_a(baseline: Boot, inert: Boot) -> list[str]:
-    problems = extension.same_frames(baseline, inert)
-    for boot in (baseline, inert):
-        if not boot.frames.held or boot.frames.screen is None:
-            problems.append(f"{boot.name}: no held boot frame or no screen frame")
+def inert_problems(inert: Boot) -> list[str]:
+    """The boot without the argument has nothing of the policy."""
+    problems = []
     if INIT_ACTIONS not in inert.log or not inert.composer_started:
         problems.append("inert: init's actions or the composer's start were not captured")
     if WIDE_TRIGGER in inert.log:
         problems.append("inert: init ran the wide-colour trigger")
-    if inert.wide == "true":
-        problems.append(f"inert: {WIDE_PROPERTY} is true")
+    if inert.wide != "":
+        problems.append(f"inert: {WIDE_PROPERTY} is {inert.wide!r}, not empty")
     if inert.colour_lines:
         problems.append(f"inert: the composer logged {inert.colour_lines[0]!r}")
-    return problems + shown_problems(inert, SCENES_B)
+    return problems
+
+
+def row_a(baseline: Boot, inert: Boot) -> list[str]:
+    problems = extension.same_frames(baseline, inert)
+    for boot in (baseline, inert):
+        problems += extension.stability_problems(boot.name, boot.frames)
+    return problems + inert_problems(inert) + shown_problems(inert, SCENES_B)
 
 
 def row_b(inert: Boot, srgb: Boot) -> list[str]:
-    problems = switched_on(srgb) + shown_problems(srgb, SCENES_B) + throttled(srgb)
+    problems = inert_problems(inert) + switched_on(srgb) + shown_problems(srgb, SCENES_B)
+    problems += throttled(srgb)
     assert srgb.screen
     if set(srgb.screen.modes) != {"NATIVE", "SRGB"}:
         problems.append(f"srgb: SurfaceFlinger lists {srgb.screen.modes}, not NATIVE and SRGB")
@@ -433,7 +533,7 @@ def row_b(inert: Boot, srgb: Boot) -> list[str]:
             problems.append(f"srgb dimmed: the brightness was {scene.shown.brightness}")
         for layer in PATCH_B.get(scene.label, ()):
             problems += sentinel_problems(srgb, scene, layer)
-        problems += reason_problems(srgb, scene)
+        problems += reason_problems(srgb, scene) + write_problems(srgb, scene)
     return problems
 
 
@@ -453,13 +553,18 @@ def switched_on(boot: Boot) -> list[str]:
 def row_c(p3: Boot) -> list[str]:
     problems = switched_on(p3) + shown_problems(p3, SCENES_C) + throttled(p3)
     assert p3.screen
-    listed = {"NATIVE", "SRGB", "DCI_P3", "DISPLAY_P3"}
+    listed = {"NATIVE", "SRGB", "DISPLAY_P3"}
     if set(p3.screen.modes) != listed:
         problems.append(f"p3: SurfaceFlinger lists {p3.screen.modes}, not {sorted(listed)}")
     problems += [
         f"p3: the cold boot described {description.text!r}, not sRGB SDR"
         for description in p3.boot_descriptions
         if not description.sdr
+    ]
+    problems += [
+        f"p3: the host logged {description.text!r}, which a Display P3 SDR screen does not show"
+        for description in extension.parse_descriptions(p3.log)
+        if description.colorimetry not in SENTINEL or description.eotf not in (None, 0)
     ]
     for scene in p3.scenes:
         if scene.label == "display-p3":
@@ -471,11 +576,15 @@ def row_c(p3: Boot) -> list[str]:
                 problems.append(f"p3 {scene.label}: the P3 layer is {scene.composition[0]}")
             if not scene.description or scene.description.colorimetry != COLORIMETRY_DCI_P3_RGB_D65:
                 problems.append(f"p3 {scene.label}: the frames are not described as DCI-P3 D65")
+            problems += write_problems(p3, scene, "DCI-P3_RGB_D65")
         elif scene.label == "srgb":
             if scene.mode == "DISPLAY_P3":
                 problems.append(f"p3 {scene.label}: the colour mode stayed DISPLAY_P3")
-            if scene.description and scene.description.colorimetry != COLORIMETRY_DEFAULT:
-                problems.append(f"p3 {scene.label}: the frames are still described as wide")
+            if not scene.description or not scene.description.sdr:
+                problems.append(f"p3 {scene.label}: the frames are not described as sRGB SDR")
+            problems += write_problems(p3, scene)
+        else:
+            problems += write_problems(p3, scene, "DCI-P3_RGB_D65")
         for layer in range(len(scene.shown.layers)):
             problems += sentinel_problems(p3, scene, layer)
     return problems
@@ -510,11 +619,15 @@ def row_d(boots: list[Boot]) -> list[str]:
                         f"{boot.name} {scene.label}: not described as BT.2020 with EOTF {eotf}: "
                         f"{description.text if description else None!r}"
                     )
-            elif scene.label == "srgb" and index:
-                if not scene.description or not scene.description.sdr:
+                problems += write_problems(boot, scene, "BT2020_RGB", eotf)
+            else:
+                problems += write_problems(boot, scene)
+            if scene.label == "srgb":
+                if index and (not scene.description or not scene.description.sdr):
                     problems.append(
                         f"{boot.name} {scene.label} {index}: the frames are not described as sRGB SDR"
                     )
+                problems += settled_problems(boot, scene)
             problems += reason_problems(boot, scene)
     return problems
 
@@ -550,6 +663,7 @@ class SceneSampler(threading.Thread):
         self.width = 0
         self.after = 0.0
         self.frames: list[Frame] = []
+        self.generation = 0  # of the scene being watched: a grab belongs to the one it began under
         self.lock = threading.Lock()
         self.log_lock = threading.Lock()  # the scene's reader follows the log too
         self.stopping = threading.Event()
@@ -562,6 +676,7 @@ class SceneSampler(threading.Thread):
 
     def watch(self, shown: Shown) -> None:
         with self.lock:
+            self.generation += 1
             self.width = shown.size[0]
             self.points = [layer.point for layer in shown.layers]
             self.after = time.monotonic() + SCENE_SETTLE_SECONDS
@@ -569,6 +684,7 @@ class SceneSampler(threading.Thread):
 
     def release(self) -> list[Frame]:
         with self.lock:
+            self.generation += 1
             self.points = []
             return self.frames
 
@@ -580,6 +696,7 @@ class SceneSampler(threading.Thread):
             start = time.monotonic()
             with self.lock:
                 points, width, after = list(self.points), self.width, self.after
+                generation = self.generation
             if points and start >= after:
                 try:
                     _, _, frame = wide.grab_screen(self.port, extension.GRAB_SECONDS)
@@ -591,7 +708,7 @@ class SceneSampler(threading.Thread):
                 self.follow_log()
                 end = time.monotonic()
                 with self.lock:
-                    if self.points == points:
+                    if self.generation == generation:
                         self.frames.append(Frame(start, end, pixels))
             self.stopping.wait(0.1)
 
@@ -633,9 +750,94 @@ def stop_process(process: subprocess.Popen) -> None:
 
 
 def read_line(process: subprocess.Popen, seconds: float) -> str:
+    """The first line the process writes within the seconds, or nothing. The pipe is read directly: a
+    buffered readline after select would wait without a bound for the rest of a partial line."""
     assert process.stdout
-    ready, _, _ = select.select([process.stdout], [], [], seconds)
-    return process.stdout.readline() if ready else ""
+    descriptor = process.stdout.fileno()
+    deadline = time.monotonic() + seconds
+    data = b""
+    while b"\n" not in data:
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([descriptor], [], [], left)[0]:
+            return ""
+        chunk = os.read(descriptor, 4096)
+        if not chunk:
+            return ""
+        data += chunk
+    return data[: data.index(b"\n") + 1].decode(errors="replace")
+
+
+def adb_output(device: guest_proc.Device, *arguments: str, timeout: int = 30) -> str:
+    """The output of one adb command on the guest, which must succeed: an empty answer of a failed one
+    reads as an unset property or a log without lines."""
+    result = device.run("-s", device.serial, *arguments, timeout=timeout)
+    if result.returncode:
+        raise Failure(
+            f"adb {' '.join(arguments)!r} exited {result.returncode}: {result.stderr.strip()[-300:]!r}"
+        )
+    return result.stdout
+
+
+def guest_shell(device: guest_proc.Device, command: str, timeout: int = 30) -> str:
+    return adb_output(device, "shell", command, timeout=timeout).strip()
+
+
+def check_launcher(name: str, guest: subprocess.Popen) -> None:
+    if guest.poll() is not None:
+        raise Failure(
+            f"{name}: the guest's launcher exited ({guest.returncode}) while its guest was read"
+        )
+
+
+def check_own_guest(device: guest_proc.Device, instance: pathlib.Path) -> None:
+    """The guest adb reaches is the one this boot started: it has the serial number the emulator made
+    for the instance. A port another guest answers on would otherwise take this run's changes."""
+    try:
+        made = json.loads((instance / IDENTITY_FILE).read_text())["serialno"]
+    except (OSError, ValueError, KeyError, TypeError) as problem:
+        raise Failure(f"the instance's {IDENTITY_FILE} cannot be read: {problem!r}") from problem
+    if not made or guest_shell(device, "getprop ro.serialno") != made:
+        raise Failure("the guest on the adb port is not the one this boot started")
+
+
+@contextlib.contextmanager
+def termination_held():
+    """A termination signal that arrives inside is raised when the block ends."""
+    held: list[int] = []
+    previous = {
+        name: signal.signal(name, lambda signum, _frame: held.append(signum))
+        for name in guest_proc.TERMINATION_SIGNALS
+    }
+    try:
+        yield
+    finally:
+        for name, handler in previous.items():
+            signal.signal(name, handler)
+        if held:
+            raise SystemExit(128 + held[0])
+
+
+def stop_guest(guest: subprocess.Popen) -> list[str]:
+    """Stop the launcher; what is wrong with how it ended."""
+    exited = guest.poll()
+    guest_proc.stop_launcher(guest)
+    if exited is not None:
+        return [f"the guest's launcher exited ({exited}) before it was stopped"]
+    if guest.returncode not in LAUNCHER_STOPPED:
+        return [f"the guest's launcher exited {guest.returncode} when it was stopped"]
+    return []
+
+
+def clean_up(steps: list) -> list[str]:
+    """Run every step, in order, whatever an earlier one raised; what went wrong."""
+    problems: list[str] = []
+    with termination_held():
+        for step in steps:
+            try:
+                problems += step() or []
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as problem:
+                problems.append(f"teardown: {problem!r}")
+    return problems
 
 
 def show_scene(
@@ -646,11 +848,11 @@ def show_scene(
     if night:
         # The colour service serves Night Light only once setup is complete, which a fresh data disk
         # is not.
-        device.shell("settings put secure user_setup_complete 1")
+        guest_shell(device, "settings put secure user_setup_complete 1")
         time.sleep(4)
-        device.shell("settings put secure night_display_activated 1")
+        guest_shell(device, "settings put secure night_display_activated 1")
         time.sleep(4)
-    device.shell("logcat -c")
+    guest_shell(device, "logcat -c")
     process = subprocess.Popen(
         [adb, "-s", serial, "shell", TOOL, name],
         stdin=subprocess.PIPE,
@@ -667,17 +869,15 @@ def show_scene(
         shown = parse_tool_line(line)
         sampler.watch(shown)
         time.sleep(HOLD_SECONDS)
-        dump = device.run("-s", serial, "shell", "dumpsys SurfaceFlinger", timeout=120).stdout
+        dump = adb_output(device, "shell", "dumpsys SurfaceFlinger", timeout=120)
         composition = parse_composition(dump, [layer.name for layer in shown.layers])
         night_light = night and bool(
-            NIGHT_ACTIVE.search(
-                device.run("-s", serial, "shell", "dumpsys color_display", timeout=60).stdout
-            )
+            NIGHT_ACTIVE.search(adb_output(device, "shell", "dumpsys color_display", timeout=60))
         )
         frames = sampler.release()
         sampler.follow_log()
         decisions = parse_colour_lines(
-            device.run("-s", serial, "shell", "logcat -d -s drmhwc", timeout=60).stdout
+            adb_output(device, "shell", "logcat -d -s drmhwc", timeout=60)
         )
         boot.colour_lines += decisions
         description = boot.timeline[-1][1] if boot.timeline else None
@@ -688,9 +888,9 @@ def show_scene(
         if process.poll() is None:
             process.kill()
             process.wait(timeout=TOOL_SECONDS)
-        if night:
-            device.shell("settings put secure night_display_activated 0")
-            time.sleep(2)
+    if night:
+        guest_shell(device, "settings put secure night_display_activated 0")
+        time.sleep(2)
     mode = parse_current_mode(dump)
     return Scene(label, shown, composition, mode, frames, description, decisions, night_light)
 
@@ -752,49 +952,76 @@ def observe(name: str, options: argparse.Namespace, adb: str, scratch: pathlib.P
         )
         guest_proc.wait_booted(device, options.boot_timeout, guest)
         boot_done = time.monotonic()
-        boot.wide = device.shell(f"getprop {WIDE_PROPERTY}")
+        check_own_guest(device, directory / "instance")
+        boot.wide = guest_shell(device, f"getprop {WIDE_PROPERTY}")
         time.sleep(extension.SETTLE_SECONDS + extension.WINDOW_SECONDS + 2)
         boot.frames = extension.frames_from(frames.samples, boot_done)
         frames.stop()
         boot.screen = extension.parse_screen(
-            device.run("-s", serial, "shell", "dumpsys SurfaceFlinger", timeout=120).stdout
+            adb_output(device, "shell", "dumpsys SurfaceFlinger", timeout=120)
         )
         boot.hdr_types = parse_hdr_types(
-            device.run("-s", serial, "shell", "dumpsys display", timeout=120).stdout
+            adb_output(device, "shell", "dumpsys display", timeout=120)
         )
+        if composer.poll() is not None:
+            raise Failure(
+                f"{name}: the composer's log follower exited ({composer.returncode}) on its own"
+            )
         stop_process(composer)
         read_composer_log(boot, composer_path.read_text(errors="replace"))
         boot.boot_descriptions = extension.parse_descriptions(log_path.read_text(errors="replace"))
+        check_launcher(name, guest)
         if scenes:
-            device.shell("svc power stayon true")
-            device.shell("input keyevent KEYCODE_WAKEUP")
+            guest_shell(device, "svc power stayon true")
+            guest_shell(device, "input keyevent KEYCODE_WAKEUP")
             scene_sampler.start()
             for label in scenes:
                 boot.scenes.append(show_scene(device, adb, serial, label, scene_sampler, boot))
+                check_launcher(name, guest)
     finally:
-        if frames.is_alive():
-            frames.stop()
-        if scene_sampler.is_alive():
-            scene_sampler.stop()
-        if composer is not None:
-            stop_process(composer)
+        # The launcher first: a test that is timed out has a short grace, and the samplers may take
+        # longer than that to join.
+        steps = []
         if guest is not None:
-            guest_proc.stop_launcher(guest)
-            subprocess.run(
-                [adb, "disconnect", serial],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=30,
-                check=False,
-            )
-        shutil.rmtree(private, ignore_errors=True)
-        if options.evidence and log_path.is_file():
-            shutil.copyfile(log_path, options.evidence / f"{name}.log")
-        if options.evidence and composer_path.is_file():
-            shutil.copyfile(composer_path, options.evidence / f"{name}-composer.log")
+            steps.append(lambda: stop_guest(guest))
+        if frames.is_alive():
+            steps.append(frames.stop)
+        if scene_sampler.is_alive():
+            steps.append(scene_sampler.stop)
+        if composer is not None:
+            steps.append(lambda: stop_process(composer))
+        if guest is not None:
+            steps.append(lambda: disconnect(adb, serial))
+        steps.append(lambda: shutil.rmtree(private, ignore_errors=True))
+        if options.evidence:
+            for source, kept in (
+                (log_path, f"{name}.log"),
+                (composer_path, f"{name}-composer.log"),
+            ):
+                steps.append(lambda source=source, kept=kept: keep(source, options.evidence / kept))
+        problems = clean_up(steps)
+        for problem in problems:
+            print(f"{name}: {problem}", file=sys.stderr)
+    if problems:
+        raise Failure(f"{name}: {'; '.join(problems)}")
     boot.log = log_path.read_text(errors="replace")
     return boot
+
+
+def disconnect(adb: str, serial: str) -> None:
+    subprocess.run(
+        [adb, "disconnect", serial],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+        check=False,
+    )
+
+
+def keep(source: pathlib.Path, destination: pathlib.Path) -> None:
+    if source.is_file():
+        shutil.copyfile(source, destination)
 
 
 def summary(boot: Boot) -> str:
@@ -813,9 +1040,11 @@ def summary(boot: Boot) -> str:
     lines += [f"  composer: {line}" for line in boot.colour_lines if "layer z=" not in line]
     for scene in boot.scenes:
         pixels = scene.frames[-1].pixels if scene.frames else []
+        ambiguous = compare_patch(boot, scene, 0)[2]
         lines.append(
             f"  scene {scene.label}: composition {scene.composition} mode {scene.mode} "
             f"brightness {scene.shown.brightness} patch {pixels} frames {len(scene.frames)} "
+            f"({ambiguous} under two descriptions) "
             f"description {scene.description.text if scene.description else None!r}"
             + (f" night light {scene.night_light}" if scene.label.startswith(NIGHT) else "")
         )
