@@ -13,6 +13,8 @@ def main() -> None:
         Shader("restart_unroll_fragment", "restart_unroll.frag"),
         Shader("restart_unroll_copy_vertex", "restart_unroll_copy.vert"),
         Shader("restart_unroll_copy_fragment", "restart_unroll_copy.frag"),
+        Shader("restart_unroll_store_fragment", "restart_unroll_store.frag"),
+        Shader("restart_unroll_show_fragment", "restart_unroll_show.frag"),
     ]
     generate("generate_restart_unroll.py", __doc__, "restart_unroll_spirv.hpp", shaders)
 

@@ -169,7 +169,7 @@ index b16501d89a4447da46c9765cd87e54e8add420a8..bc56afd6293d53a6e3add7fea93f1906
  libkk_increment_ia(global uint32_t *ia_vertices,
                     global uint32_t *ia_primitives,
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 306f05bfb78b1ff6868bea787ca6550aef246207..091d0357d53845c8bd7178f6971ff54a6e19b9a3 100644
+index b04be78d3290b40ea83708f175f97c540ab6fcd7..f54689ce41c20054c2d5b3e8759127477eca41e8 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -90,6 +90,8 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
@@ -918,7 +918,7 @@ index d14417b2171cc3c1ac6cdea0b6f75c7f10c91e85..d26746f34ae1b8bb66b7ba37f922c531
     /* Completions Metal reports later still give their allocators back to it. */
     kk_command_allocator_cache_unref(dev->allocator_cache);
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index 8b5b21173c7a9204be427b565f87b08c61433cfe..c5d5ce9ee23ebbc7a86103c12e993f58091a64af 100644
+index 273f4b05c91f0a02f6cc236fe327828377e9d6d8..dbb394b6171415c020027e064d3bc4dd6587ebd1 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
 @@ -73,6 +73,20 @@ struct kk_rc_sampler {
@@ -942,7 +942,7 @@ index 8b5b21173c7a9204be427b565f87b08c61433cfe..c5d5ce9ee23ebbc7a86103c12e993f58
  struct kk_sampler_heap {
     simple_mtx_t lock;
  
-@@ -161,9 +175,23 @@ struct kk_device {
+@@ -163,9 +177,23 @@ struct kk_device {
  
     struct vk_meta_device meta;
  
@@ -969,7 +969,7 @@ index 8b5b21173c7a9204be427b565f87b08c61433cfe..c5d5ce9ee23ebbc7a86103c12e993f58
  };
  
  VK_DEFINE_HANDLE_CASTS(kk_device, vk.base, VkDevice, VK_OBJECT_TYPE_DEVICE)
-@@ -181,6 +209,9 @@ void kk_device_finish_lib(struct kk_device *dev);
+@@ -183,6 +211,9 @@ void kk_device_finish_lib(struct kk_device *dev);
  VkResult kk_linked_graphics_pipeline_cache_init(struct kk_device *dev);
  void kk_linked_graphics_pipeline_cache_finish(struct kk_device *dev);
  void kk_device_add_heap_to_residency_set(struct kk_device *dev, mtl_heap *heap);

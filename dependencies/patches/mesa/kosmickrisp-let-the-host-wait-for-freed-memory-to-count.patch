@@ -76,10 +76,10 @@ index e359a9df02be81f950fac61de581963a0ac274ce..9e7ba8042f1b47b1b6d0d630c3861850
  
  struct kk_ptr {
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index a242cd3a9f7f5861efab262be734825e2154d844..30028c8b19fbfa8b0c4c673c3fb989ef021b26a6 100644
+index 4d35dfb458f3e98c19f84f5c3db8e46d8c4cd7c7..6268f4d67ac5f434a310e7be9ceb27572bef6f00 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -225,6 +225,8 @@ VkDeviceSize kk_device_pool_headroom(const struct kk_device *dev);
+@@ -227,6 +227,8 @@ VkDeviceSize kk_device_pool_headroom(const struct kk_device *dev);
   * the count does not. */
  void kk_imported_host_memory_add(uint64_t bytes);
  void kk_imported_host_memory_sub(uint64_t bytes);
