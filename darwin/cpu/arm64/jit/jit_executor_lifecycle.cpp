@@ -140,6 +140,8 @@ JitExecutor::Implementation::Implementation(
   indirect_link_diagnostics_.table_capacity = indirect_links_.capacity();
 #endif
   register_jit_store_participant(store_participant_);
+  /* Registration moved the state to the participant's slot, where it stays. */
+  v2_context_->store_state = &store_participant_.state();
 #if UML_JIT_MEASUREMENT
   register_jit_measurement(&measurement_, measurement_options_.tick_ms);
 #endif

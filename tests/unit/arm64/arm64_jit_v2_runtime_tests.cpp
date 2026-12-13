@@ -2408,7 +2408,12 @@ void a_mops_bridge_restores_fp_and_respects_the_link_budget()
 	constexpr auto prologue = 0x1900'0400U | (19U << 16) | (30U << 5) | 18U;
 	constexpr std::array words{prologue, prologue | (1U << 22),
 				   prologue | (2U << 22)};
+	/* The bridge resumes only under a direct store publication, which a
+	 * dispatch of an executor holds; no executor publishes for a fixture. */
+	const std::atomic<arm64::JitStoreState> publication{
+		arm64::JitStoreState::direct};
 	Fixture fixture;
+	fixture.context.store_state = &publication;
 	alignas(4096) std::array<std::byte, 4096> data{};
 	const auto key = guest_page >> DARWIN_UML_GUEST_PAGE_SHIFT;
 	auto &entry = fixture.tlb->entries[key & (uml::memory::tlb_entry_count - 1)];

@@ -13,14 +13,18 @@
 #include "arm64_jit_gadget_reference.hpp"
 
 #include "cpu/arm64/detail/memory_copy_set.hpp"
+#include "cpu/arm64/jit/jit_semantic_reservation.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_mops.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <random>
 #include <span>
+#include <thread>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -487,6 +491,17 @@ constexpr std::uint64_t lone_destination = data_base + 0x1100;
 constexpr std::uint64_t lone_source = data_base + 0x100;
 constexpr std::uint64_t lone_count = 0x40;
 
+[[nodiscard]] constexpr std::uint32_t ldxrb(unsigned base, unsigned rt) noexcept
+{
+	return 0x085f'7c00U | (base << 5U) | rt;
+}
+
+[[nodiscard]] constexpr std::uint32_t stxrb(unsigned status, unsigned base,
+					     unsigned rt) noexcept
+{
+	return 0x0800'7c00U | (status << 16U) | (base << 5U) | rt;
+}
+
 /* The helper publishes stores for a standalone epilogue and invalidates
  * the reservation granules it writes,
  * so a unit with such an epilogue needs no tracked variant while a reservation
@@ -523,12 +538,6 @@ void a_lone_epilogue_is_no_direct_store_of_its_unit()
  * exclusive load before the epilogue runs and stores exclusively after it. */
 void a_lone_epilogue_ends_the_reservation_of_the_granules_it_writes()
 {
-	constexpr auto ldxrb = [](unsigned base, unsigned rt) noexcept {
-		return 0x085f'7c00U | (base << 5U) | rt;
-	};
-	constexpr auto stxrb = [](unsigned status, unsigned base, unsigned rt) noexcept {
-		return 0x0800'7c00U | (status << 16U) | (base << 5U) | rt;
-	};
 	for (const auto family : families) {
 		for (const bool inside : {true, false}) {
 			const std::vector<std::uint32_t> words{
@@ -581,6 +590,231 @@ void a_lone_epilogue_ends_the_reservation_of_the_granules_it_writes()
 				expected[address - data_base] = std::byte{0xc7};
 			require(machine.data() == expected);
 		}
+	}
+}
+
+/* Nine-byte copies whose source and destination overlap, on either side, in a
+ * linked loop: the first has no translation and takes the terminal helper, and
+ * every later one resumes, leaving what the gadgets leave. */
+void linked_overlapping_nine_byte_copies_resume()
+{
+	constexpr std::size_t passes = 8;
+	for (const auto family : {Family::copy_forward, Family::copy_general}) {
+		for (const std::int64_t distance : {-8, -1, 1, 8}) {
+			/* A forward-only copy is defined with the source above. */
+			if (family == Family::copy_forward && distance < 0)
+				continue;
+			std::vector<std::uint32_t> words{
+				0xaa0a'03e0U,  // mov x0, x10
+				0xaa0b'03e1U,  // mov x1, x11
+				0xd280'0122U,  // movz x2, #9
+			};
+			append_sequence(words, family);
+			words.push_back(0x9100'814aU);  // add x10, x10, #32
+			words.push_back(0x9100'816bU);  // add x11, x11, #32
+			words.push_back(0xd100'058cU);  // sub x12, x12, #1
+			words.push_back(0xb5ff'feecU);  // cbnz x12, the first word
+			words.push_back(svc);
+			auto cpu = initial_state();
+			cpu.registers[10] = data_base + 0x1100;
+			cpu.registers[11] = cpu.registers[10] +
+					    static_cast<std::uint64_t>(distance);
+			cpu.registers[12] = passes;
+			const auto result = compare_case(words, cpu);
+			require(result.v2.event == Event::system_call &&
+				result.v2.executed == passes * 10 + 1);
+			require(result.v2.v2_counts.mops_resumed == passes - 1 &&
+				result.v2.v2_counts.terminals == 1);
+		}
+	}
+}
+
+/* A resumed chunk is stored without the lock of the exclusive operations: a run
+ * whose translations are warm finishes while another thread holds it. */
+void a_resumed_chunk_takes_no_exclusive_lock()
+{
+	for (const auto family : families) {
+		std::vector<std::uint32_t> words{
+			0x3940'00ffU,  // ldrb wzr, [x7]
+			0x3900'00dfU,  // strb wzr, [x6]
+		};
+		append_sequence(words, family);
+		words.push_back(svc);
+		auto cpu = operation(family, lone_destination, lone_source, 9);
+		cpu.registers[6] = data_base + 0x1f00;
+		cpu.registers[7] = lone_source;
+		Machine machine{next_generation++, words};
+		auto executor = make_executor();
+		auto &lock = arm64::jit::semantic::exclusive_memory_mutex;
+		std::atomic<bool> finished{false};
+		std::atomic<bool> stuck{false};
+		lock.lock();
+		/* Releases the lock when the run is over, or when it is late. */
+		std::thread watchdog{[&] {
+			const auto deadline = std::chrono::steady_clock::now() +
+					      std::chrono::seconds{20};
+			while (!finished.load() &&
+			       std::chrono::steady_clock::now() < deadline)
+				std::this_thread::sleep_for(std::chrono::milliseconds{1});
+			stuck.store(!finished.load());
+			lock.unlock();
+		}};
+		const auto result = run(executor, machine, cpu);
+		finished.store(true);
+		watchdog.join();
+		require(!stuck.load());
+		require(result.event == Event::system_call && result.executed == 6);
+		require(result.v2_counts.mops_resumed == 1 &&
+			result.v2_counts.terminals == 0);
+		auto expected = after_transfer(family, data_pages, lone_destination,
+					       lone_source, 9);
+		expected[0x1f00] = std::byte{0};
+		require(result.data == expected);
+	}
+}
+
+struct ForcedState final {
+	bool armed{};
+	arm64::JitStoreState state{};
+	unsigned refills{};
+};
+
+/* Runs in a dispatch, at the refill of a sequence: what the chunk then reads as
+ * its dispatch's publication. */
+void force_publication_state(void *context)
+{
+	auto &forced = *static_cast<ForcedState *>(context);
+	if (!forced.armed)
+		return;
+	++forced.refills;
+	require(arm64::current_jit_store_participant != nullptr);
+	arm64::current_jit_store_participant->state().store(forced.state);
+}
+
+/* A chunk is resumed only under a direct publication. Every other state takes
+ * the terminal helper, which locks. */
+void a_chunk_is_declined_unless_the_publication_is_direct()
+{
+	using State = arm64::JitStoreState;
+	for (const auto family : families) {
+		for (const auto state : {State::direct, State::tracked, State::checking,
+					 State::idle}) {
+			std::vector<std::uint32_t> words;
+			append_sequence(words, family);
+			words.push_back(svc);
+			const auto initial =
+				operation(family, lone_destination, lone_source, 9);
+			Machine machine{next_generation++, words};
+			ForcedState forced{.state = state};
+			auto executor = make_executor(
+				0, {.on_v2_refill = &force_publication_state,
+				    .on_v2_refill_context = &forced});
+			auto cpu = initial;
+			/* The first run fills the translations. */
+			require(run(executor, machine, cpu).event == Event::system_call);
+			forced.armed = true;
+			cpu = initial;
+			const auto result = run(executor, machine, cpu);
+			const bool direct = state == State::direct;
+			require(forced.refills == 1);
+			require(result.event == Event::system_call && result.executed == 4);
+			require(result.v2_counts.mops_resumed == (direct ? 1U : 0U) &&
+				result.v2_counts.terminals == (direct ? 0U : 1U));
+			require(result.data == after_transfer(family, data_pages,
+							      lone_destination,
+							      lone_source, 9));
+		}
+	}
+}
+
+/* A whole triple that another virtual CPU's reservation covers ends it, on a
+ * unit that was linked and resumed before the reservation was taken, and one
+ * that writes other granules leaves it. */
+void a_triple_ends_the_reservation_another_executor_holds()
+{
+	for (const auto family : families) {
+		for (const bool inside : {true, false}) {
+			std::vector<std::uint32_t> words{
+				ldxrb(1, 5),     // the holder, at code_base
+				svc,
+				stxrb(6, 1, 4),  // code_base + 8
+				svc,
+				0x9100'0508U,    // the writer, at code_base + 16
+				0x1400'0001U,    // b, the next word: a unit with no store
+			};
+			append_sequence(words, family);
+			words.push_back(svc);
+			auto initial =
+				operation(family, lone_destination, lone_source, lone_count);
+			initial.pc = code_base + 16;
+			Machine machine{next_generation++, words};
+			auto holder_executor = make_executor();
+			auto writer_executor = make_executor();
+			/* The first run fills the translations and the links, the
+			 * second resumes. */
+			auto writer = initial;
+			for (unsigned warm = 0; warm < 2; ++warm) {
+				writer = initial;
+				const auto result = run(writer_executor, machine, writer);
+				require(result.event == Event::system_call);
+				require(result.v2_counts.mops_resumed == warm);
+			}
+			StaticGuestMemory memory;
+			const std::uint64_t address =
+				inside ? lone_destination + 0x20 : lone_destination + 0x500;
+			arm64::CpuState holder{};
+			holder.pc = code_base;
+			holder.registers[1] = address;
+			holder.registers[4] = 0xc7;
+			std::size_t executed = 0;
+			require(holder_executor.begin_execution(machine.generation(), holder.pc));
+			require(holder_executor.run_block(holder, memory, machine.generation(),
+							   executed) == Event::continued);
+			/* The reservation is held. */
+			require(holder.exclusive_size == 1);
+			writer = initial;
+			const auto held = run(writer_executor, machine, writer);
+			require(held.event == Event::system_call);
+			require(held.v2_counts.mops_resumed == 0 &&
+				held.v2_counts.terminals == 1);
+			holder.pc = code_base + 8;
+			require(holder_executor.run_block(holder, memory, machine.generation(),
+							   executed) == Event::continued);
+			holder_executor.end_execution();
+			/* The store-exclusive fails exactly where the triple wrote. */
+			require(holder.registers[6] == (inside ? 1U : 0U));
+			auto expected = after_transfer(family, data_pages, lone_destination,
+						       lone_source, lone_count);
+			if (!inside)
+				expected[address - data_base] = std::byte{0xc7};
+			require(machine.data() == expected);
+		}
+	}
+}
+
+/* A loop of chunks that walks into the unmapped page: the chunks before it
+ * resume, and the one that crosses the end of the mapping leaves what the
+ * gadgets leave, its registers and fault report included. */
+void a_fault_ends_a_resumed_chain_as_the_gadgets_do()
+{
+	for (const auto family : families) {
+		std::vector<std::uint32_t> words{
+			0xaa0a'03e0U,  // mov x0, x10
+			0xaa0b'03e1U,  // mov x1, x11
+			0xd280'0122U,  // movz x2, #9
+		};
+		append_sequence(words, family);
+		words.push_back(0x9104'014aU);  // add x10, x10, #0x100
+		words.push_back(0x17ff'fff9U);  // b, the first word
+		auto cpu = initial_state();
+		cpu.registers[10] = data_base + 0x1bfc;
+		cpu.registers[11] = family == Family::set ? 0xa5U : lone_source;
+		const auto result = compare_case(words, cpu);
+		require(result.v2.event == Event::memory_fault &&
+			result.v2.fault_address == unmapped);
+		/* The first has no translation, the fifth crosses the end. */
+		require(result.v2.v2_counts.mops_resumed == 3 &&
+			result.v2.v2_counts.terminals == 2);
 	}
 }
 
@@ -789,6 +1023,11 @@ int main(int argc, char **argv)
 	ROW(a_unit_with_a_store_and_a_sequence_is_tracked_while_a_reservation_is_held);
 	ROW(a_lone_epilogue_is_no_direct_store_of_its_unit);
 	ROW(a_lone_epilogue_ends_the_reservation_of_the_granules_it_writes);
+	ROW(linked_overlapping_nine_byte_copies_resume);
+	ROW(a_resumed_chunk_takes_no_exclusive_lock);
+	ROW(a_chunk_is_declined_unless_the_publication_is_direct);
+	ROW(a_triple_ends_the_reservation_another_executor_holds);
+	ROW(a_fault_ends_a_resumed_chain_as_the_gadgets_do);
 	ROW(a_sequence_in_the_middle_of_a_unit_resumes_after_it);
 	ROW(the_length_of_a_unit_never_splits_a_sequence);
 	ROW(a_loop_of_sequences_retires_exactly);

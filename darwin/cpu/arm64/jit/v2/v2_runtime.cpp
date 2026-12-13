@@ -151,6 +151,9 @@ namespace {
 /* The site a stub that no record numbers takes the terminal exit of. */
 constexpr MemSite unknown_site{.helper = Helper::fatal};
 
+/* What a context with no executor reads as its publication state. */
+const std::atomic<JitStoreState> no_publication{JitStoreState::idle};
+
 template <typename T>
 [[nodiscard]] T frame_load(const std::byte *frame, unsigned offset) noexcept
 {
@@ -159,11 +162,23 @@ template <typename T>
 	return value;
 }
 
-[[nodiscard]] RefillResult resume_mops(const MemSite &site,
-	const void *base, ::uml::memory::Tlb &tlb, std::uint64_t source,
+[[nodiscard]] RefillResult resume_mops(const RuntimeContext &context,
+	const MemSite &site, ::uml::memory::Tlb &tlb, std::uint64_t source,
 	std::byte *frame, std::byte *saved) noexcept
 {
 	const RefillResult terminal{0, reinterpret_cast<std::uint64_t>(&site)};
+	/* The one condition under which the chunk may be stored as the unit's
+	 * native stores are, without exclusive_memory_mutex: the dispatch holds
+	 * its store publication in the direct state. A software reservation is
+	 * made only inside the exclusive operation gate, which first waits for
+	 * every publication to end, and a publication that finds a reservation
+	 * is tracked. So while the state is direct no vCPU holds a reservation
+	 * and none can take one, and the locked store would invalidate nothing.
+	 * In any other state the terminal helper takes the sequence, and it
+	 * locks. */
+	if (context.store_state->load(std::memory_order_relaxed) !=
+	    JitStoreState::direct)
+		return terminal;
 	const auto family = arm64::detail::decode_mops(site.instruction).family;
 	auto &cpu = *frame_load<CpuState *>(frame, UML_V2_SLOT_CPU);
 	auto destination = frame_load<std::uint64_t>(frame, UML_V2_SLOT_SITE);
@@ -188,7 +203,8 @@ template <typename T>
 	       (contains(source) && entry(source).read_page ==
 			(source >> DARWIN_UML_GUEST_PAGE_SHIFT)));
 #endif
-	const auto resume = reinterpret_cast<std::uint64_t>(base) + site.resume;
+	const auto resume =
+		reinterpret_cast<std::uint64_t>(context.sites.base()) + site.resume;
 	std::uint32_t flags{};
 	if (execute_resumable_mops(cpu, tlb, family, {destination, count, source, flags}) !=
 	    arm64::detail::MopsOutcome::complete)
@@ -213,8 +229,7 @@ RefillResult refill(RuntimeContext *context, ::uml::memory::Tlb *tlb,
 	if (site == nullptr)
 		return {0, reinterpret_cast<std::uint64_t>(&unknown_site)};
 	if (site->helper == Helper::mops_resumable)
-		return resume_mops(*site, context->sites.base(), *tlb, address,
-				   frame, saved);
+		return resume_mops(*context, *site, *tlb, address, frame, saved);
 	const auto terminal = RefillResult{0, reinterpret_cast<std::uint64_t>(site)};
 	/* A check that failed, not a miss: SP's alignment comes before the
 	 * access, whatever the address register holds. */
@@ -320,7 +335,8 @@ std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb
 
 RuntimeContext::RuntimeContext(std::size_t site_capacity) noexcept
 	: entries{&refill, &terminal}, sme_enter{&uml_arm64_jit_sme_enter},
-	  sme_leave{&uml_arm64_jit_sme_leave}, sites{site_capacity}
+	  sme_leave{&uml_arm64_jit_sme_leave}, sites{site_capacity},
+	  store_state{&no_publication}
 {
 }
 
