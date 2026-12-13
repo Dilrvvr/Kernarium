@@ -45,8 +45,10 @@ frame that two encodings would pass shows nothing by itself, so each layer
 needs frames that only one of them was in force for.
 
 Nothing is changed in a guest before it has shown the serial number of the
-instance this boot made, every adb command must succeed, and the launcher and
-the log follower must run until they are stopped here.
+instance this boot made. An adb command that reads or changes the guest must
+succeed, the boot wait takes its answer only from a query that did, and the
+launcher and the log follower must run until they are stopped here. The
+disconnect that follows the launcher's stop is not checked: no row reads it.
 
 tests/tooling/android/test_colour_policy_runner.py reads synthetic inputs in
 the shape of the guest's output, drives a boot against a stand-in launcher and
@@ -521,6 +523,7 @@ def row_b(inert: Boot, srgb: Boot) -> list[str]:
     for scene in srgb.scenes:
         if scene.label.startswith(NIGHT):
             problems += night_problems(baseline.get(scene.label), scene)
+            problems += write_problems(srgb, scene)
             continue
         required = [(layer, "DEVICE") for layer in ON_PLANE_B.get(scene.label, ())]
         required += [(layer, "CLIENT") for layer in BY_CLIENT_B.get(scene.label, ())]
@@ -715,6 +718,14 @@ class SceneSampler(threading.Thread):
     def stop(self) -> None:
         self.stopping.set()
         self.join(timeout=extension.GRAB_SECONDS + 10)
+
+
+class Device(guest_proc.Device):
+    """A shell command that failed answers nothing: the boot wait reads its answer."""
+
+    def shell(self, command: str, timeout: int = 30) -> str:
+        result = self.run("-s", self.serial, "shell", command, timeout=timeout)
+        return "" if result.returncode else result.stdout.strip()
 
 
 def follow_composer_log(
@@ -946,7 +957,7 @@ def observe(name: str, options: argparse.Namespace, adb: str, scratch: pathlib.P
                 env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(private)},
             )
         frames.start()
-        device = guest_proc.Device(adb, serial)
+        device = Device(adb, serial)
         composer = follow_composer_log(
             device, adb, serial, composer_path, guest, options.boot_timeout
         )

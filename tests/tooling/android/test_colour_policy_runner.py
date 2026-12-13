@@ -424,10 +424,12 @@ class RowBTests(unittest.TestCase):
         self.assertIn("does not report wide colour", "".join(self.problems(boot)))
 
     def test_the_connector_is_not_written_with_every_frame(self) -> None:
-        boot = changed(srgb_boot(), "srgb", decisions=[wrote("Default")] * 2)
-        self.assertEqual(self.problems(boot), [])
-        boot = changed(srgb_boot(), "srgb", decisions=[wrote("Default")] * 3)
-        self.assertIn("wrote the connector's colour 3 times", "".join(self.problems(boot)))
+        for label in ("srgb", runner.NIGHT + "srgb"):
+            with self.subTest(scene=label):
+                boot = changed(srgb_boot(), label, decisions=[wrote("Default")] * 2)
+                self.assertEqual(self.problems(boot), [])
+                boot = changed(srgb_boot(), label, decisions=[wrote("Default")] * 3)
+                self.assertIn("wrote the connector's colour 3 times", "".join(self.problems(boot)))
 
     def test_the_lists(self) -> None:
         boot = srgb_boot()
@@ -767,8 +769,7 @@ if [ -f "$control/fail" ]; then
 fi
 waited() {
     count=0
-    while [ ! -f "$control/$1" ] && [ "$count" -lt 500 ]; do sleep 0.01; count=$((count + 1)); done
-    sleep 0.3
+    while [ ! -f "$control/$1" ] && [ "$count" -lt 1500 ]; do sleep 0.01; count=$((count + 1)); done
 }
 case "$*" in
 *"get-state") echo device ;;
@@ -777,8 +778,10 @@ case "$*" in
     if [ -f "$control/follower-exits" ]; then : > "$control/follower-gone"; exit 4; fi
     exec sleep 30 ;;
 *"getprop sys.boot_completed")
-    if [ -f "$control/launcher-dies" ]; then : > "$control/die"; waited dead; fi
-    echo 1 ;;
+    waited ready
+    if [ -f "$control/launcher-dies" ]; then : > "$control/die"; waited dead; sleep 0.3; fi
+    echo 1
+    if [ -f "$control/boot-query-fails" ]; then exit 7; fi ;;
 *"getprop ro.serialno") cat "$control/serial" ;;
 *"getprop ro.surface_flinger"*) echo ;;
 *"dumpsys SurfaceFlinger")
@@ -787,7 +790,7 @@ case "$*" in
     echo '      hwc: layer=0x1 composition=CLIENT (1)'
     echo '    Current color mode: ColorMode::SRGB (7)' ;;
 *"dumpsys display")
-    if [ -f "$control/follower-exits" ]; then waited follower-gone; fi
+    if [ -f "$control/follower-exits" ]; then waited follower-gone; sleep 0.3; fi
     echo 'supportedHdrTypes=[]' ;;
 *"dumpsys color_display") printf 'Night display:\\n    Activated: true\\n' ;;
 *"logcat -d"*) echo 'I drmhwc  : colour: mode SRGB' ;;
@@ -804,6 +807,8 @@ import json, pathlib, signal, sys, time
 
 control = pathlib.Path(r"@CONTROL@")
 instance = pathlib.Path(sys.argv[sys.argv.index("--instance") + 1])
+if (control / "slow-launcher").exists():
+    time.sleep(0.25)
 instance.mkdir(parents=True)
 (instance / "identity.json").write_text(json.dumps({"schema": 1, "serialno": "stand-in-0"}))
 
@@ -817,6 +822,8 @@ signal.signal(signal.SIGTERM, stop)
 print("[    0.5][    T1] init: processing action (early-init) from (/init.rc:15)")
 print("Virtio-GPU: scanout 0 frame description from flush 1 (command, the first since reset): "
       "colorimetry=0 metadata=none", flush=True)
+# Only now does the stand-in adb say the guest has booted.
+(control / "ready").touch()
 deadline = time.monotonic() + 40
 while time.monotonic() < deadline:
     if (control / "die").exists():
@@ -893,8 +900,11 @@ class CollectionTests(unittest.TestCase):
             patched.start()
             self.addCleanup(patched.stop)
 
-    def observe(self) -> runner.Boot:
-        options = runner.build_parser().parse_args(["--emulator", "none", "--release", "none"])
+    def observe(self, *arguments: str) -> runner.Boot:
+        (self.control / "ready").unlink(missing_ok=True)
+        options = runner.build_parser().parse_args(
+            ["--emulator", "none", "--release", "none", *arguments]
+        )
         scratch = Path(tempfile.mkdtemp(dir=self.control))
         with contextlib.redirect_stderr(io.StringIO()):
             return runner.observe("inert", options, str(self.adb), scratch)
@@ -944,6 +954,24 @@ class CollectionTests(unittest.TestCase):
                 with self.assertRaisesRegex(runner.Failure, "exited 7"):
                     self.observe()
                 self.assert_torn_down()
+
+    def test_the_boot_query_must_succeed(self) -> None:
+        # It prints what a booted guest prints.
+        (self.control / "boot-query-fails").touch()
+        with self.assertRaisesRegex(runner.Failure, "not booted within 1 s"):
+            self.observe("--boot-timeout", "1")
+        self.assert_nothing_changed()
+        self.assert_torn_down()
+
+    def test_the_disconnect_at_cleanup_is_not_checked(self) -> None:
+        (self.control / "fail").write_text("7 disconnect\n")
+        self.assertEqual(len(self.observe().scenes), 2)
+        self.assertIn("disconnect", self.calls().splitlines()[-1])
+        self.assert_torn_down()
+
+    def test_a_launcher_that_is_slow_to_make_its_instance(self) -> None:
+        (self.control / "slow-launcher").touch()
+        self.assertEqual(len(self.observe().scenes), 2)
 
     def assert_nothing_changed(self) -> None:
         for change in ("settings ", "svc ", "input ", "logcat -c", "kernarium_colour_layers"):
