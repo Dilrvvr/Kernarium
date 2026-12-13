@@ -344,6 +344,15 @@ if(TARGET uml_gpu_vulkan_draw_test_support)
         LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
         VULKAN
     )
+    # The restart unroll guard counts the Metal encoders a pass of primitive
+    # restart draws costs, which is Objective-C++ as well.
+    uml_add_gpu_unit_test(
+        gpu-kosmickrisp-restart-unroll
+        uml_gpu_kosmickrisp_restart_unroll_tests
+        kosmickrisp_restart_unroll_tests.mm
+        LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
+        VULKAN
+    )
     foreach(stem geometry_invocations raster_line geometry_side_effects)
         target_link_libraries(uml_gpu_kosmickrisp_${stem}_tests PRIVATE Threads::Threads)
     endforeach()
@@ -1106,6 +1115,7 @@ if(TARGET uml_gpu_service)
         INCLUDES
             ${_uml_gpu_device_directory}
             ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
+            ${PROJECT_SOURCE_DIR}/darwin
             ${CMAKE_CURRENT_SOURCE_DIR}
         UNIT_DIRECTORY
     )
@@ -1122,6 +1132,7 @@ if(TARGET uml_gpu_service)
         INCLUDES
             ${_uml_gpu_device_directory}
             ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
+            ${PROJECT_SOURCE_DIR}/darwin
             ${CMAKE_CURRENT_SOURCE_DIR}
         UNIT_DIRECTORY
     )
@@ -1136,6 +1147,7 @@ if(TARGET uml_gpu_service)
         INCLUDES
             ${_uml_gpu_device_directory}
             ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
+            ${PROJECT_SOURCE_DIR}/darwin
             ${CMAKE_CURRENT_SOURCE_DIR}
         UNIT_DIRECTORY
     )

@@ -240,6 +240,9 @@ Run-time guarantees of the patched host KosmicKrisp driver
   memory-writing vertex/tessellation-evaluation shaders with loops run as
   compute; buffer loads cap at 16 bytes; consecutive load-only render passes
   share one command buffer.
+- A render pass's direct primitive restart draws are unrolled ahead of its
+  encoder rather than between draws; where the command buffer may already have
+  written what they read, only a long pass is split for it.
 
 ### Apple8 (A15) device behaviour
 
