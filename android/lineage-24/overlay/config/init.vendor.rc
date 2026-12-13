@@ -29,6 +29,13 @@ on early-init
 on early-init && property:ro.boot.lcd_density=*
     setprop ro.sf.lcd_density ${ro.boot.lcd_density}
 
+# A wide-colour launch turns on the composer's colour policy and lets
+# SurfaceFlinger use the wide colour modes the composer then lists. Both
+# properties stay unset on any other launch.
+on early-init && property:ro.boot.kernarium.wide_colour=1
+    setprop ro.vendor.hwc.drm.kernarium_colour 1
+    setprop ro.surface_flinger.has_wide_color_display true
+
 on fs
     mount_all --early
     chmod 622 /dev/kmsg
