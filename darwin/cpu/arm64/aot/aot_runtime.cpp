@@ -1159,6 +1159,7 @@ std::uint64_t refill(void *tlb_pointer, std::uint64_t address,
 		/* Leave only this access's entry in the TLB. */
 		for (auto &other : tlb.entries)
 			other = ::uml::memory::TlbEntry{};
+		tlb.victim_page = ::uml::memory::tlb_empty_key;
 		if (tlb.translate(address, kind) == nullptr)
 			return 0;
 		scramble_registers();

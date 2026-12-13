@@ -62,7 +62,9 @@ struct alignas(32) TlbEntry final {
  * page number: a cache line holds two neighbouring pages' 32-byte entries. A
  * direct index never places pages n and n + 1 in one entry, which lets a
  * transfer key its probe by the page of its final byte and find a crossing as
- * a miss. */
+ * a miss. Pages a table apart share an entry, so the read translation that a
+ * read fill displaces is kept beside the table (Tlb::victim_page) and two
+ * streams that far apart do not walk on every access. */
 inline constexpr std::size_t tlb_index_bits = 14U;
 inline constexpr std::size_t tlb_entry_count = 1U << tlb_index_bits;
 /* Entries a flush clears one by one before clearing the whole table is
@@ -93,9 +95,23 @@ struct alignas(32) Tlb final {
 	 * ordered access inside one 16-byte block (FEAT_LSE2), which the guest
 	 * then sees as USCAT. Set once by the executor that owns the TLB. */
 	bool unaligned_atomics{};
+	/* How many more times the displaced read may serve a read in place
+	 * before the read that brings it to zero takes the fill path, which
+	 * exchanges it with the entry's. A stream left displaced by one that has
+	 * stopped would else stay on the longer path. Counted down by one for
+	 * each such read, from zero through 255: 256 reads between exchanges. */
+	std::uint8_t victim_budget{};
 	/* Entries filled since the last flush; a count above the capacity means
 	 * the next flush clears the whole table. Not read by generated code. */
 	std::uint32_t dirty_count{};
+	/* The read translation that the last read fill displaced from an entry,
+	 * or tlb_empty_key: the key and the host address less the address, as in
+	 * that entry, whose index the key gives. A read that misses its entry
+	 * tries it next; nothing else may. A store never does, and flush and
+	 * every invalidation drop it, so it lives no longer than the entry it
+	 * came from would have. The pair is loaded at once. */
+	std::uint64_t victim_page{tlb_empty_key};
+	std::uintptr_t victim_delta{};
 	std::array<std::uint16_t, tlb_dirty_capacity> dirty_entries{};
 	/* The owning executor's static-MMU execution context, or null. A miss
 	 * resolves through it while it is entered. Not read by generated code. */

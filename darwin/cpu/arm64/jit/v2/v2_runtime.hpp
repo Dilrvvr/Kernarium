@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <type_traits>
 
 namespace uml::cpu::arm64::jit::v2 {
 
@@ -57,6 +58,9 @@ struct MemSite final {
 	 * a power of two: an ordered or atomic access that is not aligned is the
 	 * helper's, which raises its alignment fault, whatever the page holds. */
 	std::uint8_t align_log2 : 3 {};
+	/* Zero.  The flags byte has no padding, so the thunk's test of it reads
+	 * only what a member wrote. */
+	std::uint8_t reserved : 2 {};
 
 	[[nodiscard]] std::uint64_t align() const noexcept
 	{
@@ -69,6 +73,15 @@ static_assert(offsetof(MemSite, refund) == UML_V2_SITE_REFUND);
 /* The table holds one for each 64 bytes of arena, and the cache budget
  * charges it at its capacity. */
 static_assert(sizeof(MemSite) == 24);
+/* The thunk retries a displaced read by itself (v2_trampolines.S) for a site
+ * whose helper is Helper::memory, which is zero, with every flag clear: a
+ * read through a register other than SP, at no alignment.  It reads the
+ * helper and the flags as one halfword, which no padding shares. */
+static_assert(static_cast<unsigned>(Helper::memory) == 0);
+static_assert(offsetof(MemSite, span) == UML_V2_SITE_SPAN);
+static_assert(offsetof(MemSite, helper) == UML_V2_SITE_KIND);
+static_assert(sizeof(Helper) == 1 && UML_V2_SITE_KIND + 2 == sizeof(MemSite));
+static_assert(std::has_unique_object_representations_v<MemSite>);
 
 /* The sites an arena of `arena_bytes` may have records for: one for each 64
  * bytes (an access takes at least 36: its probe, the access and its stub, and
@@ -201,6 +214,7 @@ struct RuntimeContext final {
 	explicit RuntimeContext(
 		std::size_t site_capacity = default_site_capacity) noexcept;
 	~RuntimeContext();
+	static constexpr auto base_offset = offsetof(SiteTable, base_);
 	static constexpr auto begin_offset = offsetof(SiteTable, begin_);
 	static constexpr auto next_offset = offsetof(SiteTable, next_);
 	RuntimeContext(const RuntimeContext &) = delete;
@@ -258,6 +272,8 @@ struct RuntimeContext final {
 					 : context.sites.find(stub);
 }
 
+static_assert(offsetof(RuntimeContext, sites) + RuntimeContext::base_offset ==
+	      UML_V2_CTX_SITE_BASE);
 static_assert(offsetof(RuntimeContext, sites) + RuntimeContext::begin_offset ==
 	      UML_V2_CTX_SITE_BEGIN);
 static_assert(offsetof(RuntimeContext, sites) + RuntimeContext::next_offset ==

@@ -263,6 +263,11 @@ sets when it makes the context for a generation and clears before it drops one,
 as the gadget engine does: the page is resolved in the generation's own state
 while the context is entered, not through the calling thread's address space.
 
+Beside its direct-mapped table the TLB keeps one displaced read translation,
+the read entry that the last read fill replaced, so that two pages sharing an
+entry do not walk on every access. A read of that page may be served from it, a
+store never is, and every flush, discard and range invalidation drops it.
+
 ## Streaming mode
 
 The JIT follows the streaming-mode rules that the

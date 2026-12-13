@@ -46,7 +46,9 @@ retired with the address space's link state.
 TLB geometry and last-byte crossing probes are in `darwin/memory/tlb.hpp`; the
 fill path reads the generation's lockless fill index
 (`darwin/memory/mmu/fill_index.hpp`), which mapping mutations quiesce before
-modifying. With top-byte ignore enabled, all memory-access gadgets strip the
+modifying. Loads also probe the
+[displaced read translation](../jit/README.md#software-tlb) after a miss. With
+top-byte ignore enabled, all memory-access gadgets strip the
 tag (`tbi_strip` in `engine/core_integer.inc`) before alignment checks, TLB
 probes, fault reporting and exclusive monitor recording, except that an SP
 alignment fault reports the full SP.

@@ -295,6 +295,18 @@ struct Outcome final {
 	bool untouched{true};
 };
 
+/* Which state of the TLB a run starts from: the target's entry holding the
+ * target, or the alias page's fills having displaced the target's read
+ * translation into Tlb::victim_page. `crossing` also starts displaced, with
+ * the access reaching into the next page, and `exchange` with the countdown
+ * at the read that exchanges the two translations. */
+enum class Probe {
+	primary,
+	displaced,
+	crossing,
+	exchange,
+};
+
 class Bench final {
 public:
 	Bench()
@@ -346,13 +358,117 @@ public:
 			}).result;
 	}
 
+	/* A read that finds its translation displaced uses it where it is,
+	 * until the last of the countdown, which exchanges it with the entry's.
+	 * A store never uses it, and a crossing does not. */
+	void check_displaced(const Form &form)
+	{
+		const auto result = run_once(form, target, true, Probe::displaced);
+		require(completed(result.event));
+		if (form.loads) {
+			require(result.loaded == Seen::entry && result.untouched,
+				"a displaced read did not use its translation");
+			const auto exchanged = run_once(form, target, true,
+				Probe::exchange);
+			require(completed(exchanged.event) && exchanged.untouched);
+			require(exchanged.loaded == Seen::entry);
+			const auto crossing = run_once(form, target, true,
+				Probe::crossing);
+			require(completed(crossing.event) && crossing.untouched);
+		}
+		if (form.stores)
+			require(result.stored == Seen::mapping,
+				"a store used the displaced read");
+	}
+
+	/* A load through a misaligned SP, right after a post-index load left the
+	 * base it wrote back, an address in the displaced page, in the register
+	 * the JIT's cold stub carries an address in: SP's alignment fault comes,
+	 * and no read through the displaced translation. */
+	void check_misaligned_sp(Engine engine)
+	{
+		const auto tlb = displaced_tlb();
+		arm64::CpuState cpu{};
+		cpu.pc = code_pc;
+		cpu.registers[29] = target + offset;
+		cpu.sp = target + offset + 8;
+		const std::array<std::uint32_t, 3> words{
+			0xf840'87a1U, /* ldr x1, [x29], #8 */
+			0xf940'03e0U, /* ldr x0, [sp] */
+			0xd400'0001U, /* svc #0 */
+		};
+		require(run_a64(engine, words, cpu, *tlb) ==
+				EngineEvent::memory_fault,
+			"a load through a misaligned SP did not fault");
+		require(cpu.pc == code_pc + sizeof(std::uint32_t));
+		require(cpu.registers[29] == target + offset + 8);
+		require(cpu.registers[0] == 0, "the misaligned SP read memory");
+		require(cpu.registers[1] == 0x1111'1111'1111'1111ULL,
+			"the load before the fault did not use the displaced page");
+		require(tlb->victim_budget == 255);
+	}
+
+	/* An aligned SP is read through the fill path, which finds the displaced
+	 * translation there. */
+	void check_aligned_sp(Engine engine)
+	{
+		const auto tlb = displaced_tlb();
+		arm64::CpuState cpu{};
+		cpu.pc = code_pc;
+		cpu.sp = target + offset;
+		const std::array<std::uint32_t, 2> words{
+			0xf940'03e0U, /* ldr x0, [sp] */
+			0xd400'0001U, /* svc #0 */
+		};
+		require(run_a64(engine, words, cpu, *tlb) ==
+			EngineEvent::system_call);
+		require(cpu.registers[0] == 0x1111'1111'1111'1111ULL);
+	}
+
 private:
+	/* A TLB with the target's read translation, pointed at the entry page,
+	 * displaced by the fills of the alias page. */
+	[[nodiscard]] std::unique_ptr<Tlb> displaced_tlb()
+	{
+		guest_.reset();
+		entry_.fill(entry_fill);
+		auto tlb = std::make_unique<Tlb>();
+		tlb->prepare(generation,
+			darwin_uml_static_vm_changes(generation));
+		require(tlb->translate(target, Access::read) != nullptr);
+		tlb->entries[key_of(target) &
+			(::uml::memory::tlb_entry_count - 1)]
+			.read_data_minus_address = delta(entry_, target);
+		displace(*tlb);
+		return tlb;
+	}
+
+	void displace(Tlb &tlb) const
+	{
+		require(tlb.translate(alias, Access::read) != nullptr);
+		require(tlb.translate(alias, Access::write) != nullptr);
+		require(tlb.victim_page == key_of(target));
+	}
+
+	[[nodiscard]] EngineEvent run_a64(Engine engine,
+		std::span<const std::uint32_t> words, arm64::CpuState &cpu,
+		Tlb &tlb)
+	{
+		if (engine == Engine::jit)
+			return jit_test::run_a64_units_on_tlb_for_testing(words,
+				cpu, tlb);
+		const auto built = gadgets::Builder{}.build(code_pc, words);
+		require(built.complete);
+		return gadgets::execute(built.program, cpu, tlb);
+	}
+
 	/* Runs `form` once against an address of the probed page or another,
 	 * with the target's entry filled through Tlb::translate() and pointed
 	 * at the entry page, and decoys keyed by the probed page in every free
-	 * entry but the one the fill path picks for it. */
+	 * entry but the one the fill path picks for it. A displaced run makes no
+	 * decoys, so the entry after the target's holds no other page's key. */
 	[[nodiscard]] Outcome run_once(const Form &form, std::uint64_t probed,
-		bool first)
+		bool first, Probe probe = Probe::primary)
 	{
 		++attempts_;
 		guest_.reset();
@@ -367,6 +483,10 @@ private:
 		entry.read_data_minus_address = delta(entry_, target);
 		entry.write_data_minus_address = delta(entry_, target);
 
+		if (probe != Probe::primary)
+			displace(*tlb);
+		if (probe == Probe::exchange)
+			tlb->victim_budget = 1;
 		const auto own_entry = fill_entry(probed);
 		const auto key = key_of(probed);
 		const TlbEntry decoy{key, delta(decoy_, probed), key,
@@ -374,13 +494,14 @@ private:
 		for (std::size_t index = 0; index < tlb->entries.size();
 		     ++index) {
 			auto &candidate = tlb->entries[index];
-			if (index != own_entry &&
+			if (probe == Probe::primary && index != own_entry &&
 			    candidate.read_page == tlb_empty_key &&
 			    candidate.write_page == tlb_empty_key)
 				candidate = decoy;
 		}
 
-		const auto address = probed + offset;
+		const auto address = probed +
+			(probe == Probe::crossing ? page - 1 : offset);
 		Outcome outcome;
 		std::uint64_t loaded = 0;
 		switch (form.engine) {
@@ -451,6 +572,21 @@ private:
 		}
 		}
 
+		if (probe == Probe::displaced) {
+			require(tlb->victim_budget == (form.loads ? 255 : 0),
+				form.loads ?
+					"a displaced read was not served in place" :
+					"a store counted against the displaced read");
+			require(entry.read_page == key_of(alias),
+				"a displaced read took its partner's entry");
+			require(tlb->victim_page == key_of(target));
+		}
+		if (probe == Probe::exchange) {
+			require(tlb->victim_budget == 0);
+			require(entry.read_page == key_of(target),
+				"the last of the countdown did not exchange");
+			require(tlb->victim_page == key_of(alias));
+		}
 		if (form.exclusive_status && completed(outcome.event))
 			commit_fault(first, loaded, outcome.status);
 		const auto pattern = [&](std::byte fill) {
@@ -465,6 +601,14 @@ private:
 				const auto bytes = guest_.read(spill + offset, 1);
 				loaded = pattern(bytes[0]);
 			}
+			/* A crossing reads its first byte from the displaced
+			 * page's translation, and the rest from the next page. */
+			if (probe == Probe::crossing)
+				require((loaded & 255) == std::to_integer<unsigned>(
+								  entry_fill) &&
+						(loaded >> 8) ==
+							(pattern(neighbour_fill) >> 8),
+					"a crossing load did not use both pages");
 			outcome.loaded = loaded == pattern(entry_fill) ?
 					Seen::entry :
 				loaded == pattern(decoy_fill) ? Seen::decoy :
@@ -817,6 +961,23 @@ int main()
 	if (!bench.sme())
 		std::printf("arm64-tlb-probe-set: no SME hardware; the SME "
 			    "forms are not run\n");
+	for (const auto engine : {Engine::gadgets, Engine::jit}) {
+		bench.check_displaced({"ldr x0, [x2]", engine,
+			{0xf940'0040U}, true, false, 8});
+		bench.check_displaced({"str x5, [x2]", engine,
+			{0xf900'0045U}, false, true, 8});
+		/* Its gadget probes through the macro that loads use too. */
+		bench.check_displaced({"stlr x5, [x2]", engine,
+			{0xc89f'fc45U}, false, true, 8});
+		bench.check_misaligned_sp(engine);
+		bench.check_aligned_sp(engine);
+	}
+	for (const auto engine : {Engine::a32_gadgets, Engine::a32_jit}) {
+		bench.check_displaced({"ldr r0, [r2]", engine,
+			{0xe592'0000U}, true, false, 4});
+		bench.check_displaced({"str r5, [r2]", engine,
+			{0xe582'5000U}, false, true, 4});
+	}
 	for (const auto &form : forms(bench.sme())) {
 		the_probe_hits_the_entry_the_fill_placed(bench, form);
 		another_page_misses(bench, form, neighbour, "the next page");

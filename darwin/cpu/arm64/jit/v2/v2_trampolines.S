@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/layout/assembly_offsets.h"
+#include "cpu/arm64/layout/tlb_victim.h"
 #include "cpu/arm64/jit/v2/v2_layout.h"
 
 /*
@@ -29,7 +30,9 @@
  * from its cold stub with x26 = the untagged address (nothing when the stub
  * was reached by a failed check of SP's alignment), x28 = the stub's number
  * (the index of its site in the table: v2_runtime.hpp, refill) and everything
- * else live. The entry is the one place that calls
+ * else live. A plain load that the TLB's displaced read translation serves
+ * resumes from the entry itself. For every other miss the entry is the one
+ * place that calls
  * C++ and returns into translated code (v2_runtime.hpp: refill): it saves the
  * guest's x0-x17, x30 and NZCV, and what else the unit has live. The whole of
  * q0-q31 is live when the dispatch's flags say the unit holds the vectors
@@ -277,6 +280,53 @@ Lv2_exit:
  * it), whatever the guest's x29 holds.
  */
 Lv2_mem_slow:
+	/* The displaced read translation (memory/tlb.hpp), without C++: for the
+	 * plain read site of a numbered stub, when the access stays in its
+	 * page.  x27 and x28 are scratch, x28 only once nothing can send the
+	 * miss to the bridge, and the flags are not written. */
+	add	x27, x25, #(UML_TLB_VICTIM_BASE >> 12), lsl #12
+	ldr	x27, [x27, #UML_TLB_VICTIM_PAGE]
+	eor	x27, x27, x26, lsr #DARWIN_UML_GUEST_PAGE_SHIFT
+	cbnz	x27, Lv2_walk
+	/* A MOPS site's number has bit 63, and the numbers of the
+	 * one-instruction unit and of an unnumbered stub have bit 31. */
+	lsr	x27, x28, #31
+	cbnz	x27, Lv2_walk
+	stp	x9, x10, [sp, #-16]!
+	ldr	x9, [x29, #UML_V2_SLOT_CTX]
+	ldr	x27, [x9, #UML_V2_CTX_SITE_BEGIN]
+	add	x27, x27, x28, lsl #3	/* 24 bytes a record */
+	add	x27, x27, x28, lsl #4
+	ldr	x9, [x9, #UML_V2_CTX_SITE_NEXT]
+	sub	x9, x27, x9
+	tbz	x9, #63, Lv2_no_victim	/* no record has the number */
+	ldrh	w9, [x27, #UML_V2_SITE_KIND]
+	cbnz	w9, Lv2_no_victim
+	/* The last byte is in the first one's page. */
+	ldrh	w9, [x27, #UML_V2_SITE_SPAN]
+	sub	x9, x9, #1
+	add	x9, x26, x9
+	eor	x9, x9, x26
+	lsr	x9, x9, #DARWIN_UML_GUEST_PAGE_SHIFT
+	cbnz	x9, Lv2_no_victim
+	ldr	w27, [x27, #UML_V2_SITE_RESUME]
+	cbz	w27, Lv2_no_victim
+	/* One hit in 256 goes to C++, which puts the translation back in the
+	 * table. */
+	add	x9, x25, #(UML_TLB_VICTIM_BASE >> 12), lsl #12
+	ldrb	w10, [x9, #UML_TLB_VICTIM_BUDGET]
+	sub	w10, w10, #1
+	strb	w10, [x9, #UML_TLB_VICTIM_BUDGET]
+	cbz	w10, Lv2_no_victim
+	ldr	x28, [x9, #(UML_TLB_VICTIM_PAGE + 8)]
+	ldr	x9, [x29, #UML_V2_SLOT_CTX]
+	ldr	x9, [x9, #UML_V2_CTX_SITE_BASE]
+	add	x27, x9, x27
+	ldp	x9, x10, [sp], #16
+	br	x27
+Lv2_no_victim:
+	ldp	x9, x10, [sp], #16
+Lv2_walk:
 	sub	sp, sp, #UML_V2_BRIDGE_BYTES
 	stp	x0, x1, [sp, #0]
 	stp	x2, x3, [sp, #16]
