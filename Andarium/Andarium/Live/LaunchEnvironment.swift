@@ -260,12 +260,16 @@ nonisolated enum CompassReadoutLaunch {
 
 /// A harness launch that runs the silent speech check at Home as a person's
 /// own launch does (`ANDARIUM_SPEECH_CHECK=1`): the check's result is what lets
-/// a guest get the host's voices, and no other harness launch runs it.
+/// a guest get the host's voices, and no other harness launch runs it. Only a
+/// Debug build reads it, so a Release build neither names nor accepts it
+/// (`scripts/check-release-archive.py`).
 nonisolated enum SpeechCheckLaunch {
-    static let environmentName = "ANDARIUM_SPEECH_CHECK"
-
     static func requested(in environment: [String: String]) -> Bool {
-        environment[environmentName] == "1"
+        #if DEBUG
+        environment["ANDARIUM_SPEECH_CHECK"] == "1"
+        #else
+        false
+        #endif
     }
 }
 
