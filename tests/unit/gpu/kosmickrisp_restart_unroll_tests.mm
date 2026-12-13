@@ -44,6 +44,8 @@
  *    was written just before the pass, by a transfer or by a shader of an
  *    earlier pass, and when the heap the unrolls share overflows;
  *  - an occlusion query spanning the pass counts the same samples;
+ *  - a barrier of addresses inside a render pass lets a later draw read what an
+ *    earlier one stored, as a memory barrier does;
  *  - a command buffer submitted again replays with the index data it finds;
  *  - Metal refusing a command buffer or an encoder fails the recording, the
  *    encoder that resumes a split pass included, and the next one succeeds.
@@ -178,6 +180,30 @@ struct Cost {
     uint64_t largest_heap = 0;
 };
 
+/* What Metal is asked for from here on, until the recording ends. */
+class Counting {
+public:
+    Counting() : buffers_(command_buffers), renders_(render_encoders), computes_(compute_encoders) {
+        largest_heap = 0;
+        std::lock_guard lock(allocator_mutex);
+        [recording_allocators removeAllObjects];
+    }
+    Cost cost() const {
+        Cost cost;
+        cost.command_buffers = command_buffers - buffers_;
+        cost.render_encoders = render_encoders - renders_;
+        cost.compute_encoders = compute_encoders - computes_;
+        cost.largest_heap = largest_heap;
+        std::lock_guard lock(allocator_mutex);
+        for (id<MTL4CommandAllocator> allocator in recording_allocators)
+            cost.allocator_bytes += [allocator allocatedSize];
+        return cost;
+    }
+
+private:
+    uint32_t buffers_, renders_, computes_;
+};
+
 /* ---- the scene --------------------------------------------------------- */
 
 struct Vertex {
@@ -214,6 +240,9 @@ struct Scene {
     bool upload = false;
     /* The same with a render pass whose fragment shader copies them. */
     bool shader_write = false;
+    /* The barrier behind the shader's copy names the index buffer's addresses
+     * (VK_KHR_device_address_commands). */
+    bool range_barrier = false;
     VkAccessFlags2 upload_access = VK_ACCESS_2_INDEX_READ_BIT;
     bool occlusion_query = false;
     /* A pass's draws as one multi-draw. */
@@ -304,6 +333,10 @@ public:
     /* Records the scene, with restart or as its expanded triangles, and runs
      * it, unless recording fails. */
     Result render(const Scene& scene, bool restart);
+    /* One render pass: a draw's fragments store the source words, and after a
+     * barrier, of the target's addresses or of all memory, a second draw shows
+     * each fragment the word of its position. */
+    Result render_stored(const std::vector<uint32_t>& words, bool addresses);
     /* Records the scene once and submits it twice, rewriting the index data
      * between; returns the two images. */
     std::pair<std::vector<uint8_t>, std::vector<uint8_t>> render_twice(
@@ -330,6 +363,20 @@ private:
     VkResult record(const Scene& scene, bool restart, VkCommandBuffer command, Recorded& data,
         VkCommandBufferUsageFlags usage);
     void submit(VkCommandBuffer command);
+    void memory_barrier(VkCommandBuffer command, VkPipelineStageFlags2 from,
+        VkAccessFlags2 from_access, VkPipelineStageFlags2 to, VkAccessFlags2 to_access,
+        VkDependencyFlags dependency = 0);
+    /* The color image's layout, behind and ahead of all other work. */
+    void transition(VkCommandBuffer command, VkImageLayout from, VkImageLayout to);
+    /* The image, in the readback buffer the host reads. */
+    void read_back(VkCommandBuffer command, const Buffer& readback);
+    /* A barrier of a storage buffer's addresses alone. */
+    void address_barrier(VkCommandBuffer command, const Buffer& buffer, VkPipelineStageFlags2 from,
+        VkAccessFlags2 from_access, VkPipelineStageFlags2 to, VkAccessFlags2 to_access,
+        VkDependencyFlags dependency);
+    /* The set of a shader's copy from one storage buffer to another, in a pool
+     * of its own. */
+    VkDescriptorSet make_copy_set(VkBuffer source, VkBuffer target, VkDescriptorPool& pool);
     std::vector<uint8_t> pixels_of(const Recorded& data) const;
     void release(Recorded& data);
 
@@ -349,13 +396,15 @@ private:
     VkDescriptorSetLayout copy_set_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout copy_layout_ = VK_NULL_HANDLE;
     VkPipeline copy_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline store_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline show_pipeline_ = VK_NULL_HANDLE;
 
     template <typename Function> Function device_function(const char* name) const {
         auto result = reinterpret_cast<Function>(get_device_(device_, name));
         require(result != nullptr, std::string("missing ") + name);
         return result;
     }
-    enum class Draws { restart, list, copy };
+    enum class Draws { restart, list, copy, store, show };
     VkPipeline make_pipeline(Draws draws);
     void make_copy_layout();
     void copy_by_shader(
@@ -404,15 +453,29 @@ Fixture::Fixture() {
     vulkan13.pNext = &restart;
     vulkan13.dynamicRendering = VK_TRUE;
     vulkan13.synchronization2 = VK_TRUE;
+    auto vulkan12 = structure<VkPhysicalDeviceVulkan12Features>(
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES);
+    vulkan12.bufferDeviceAddress = VK_TRUE;
+    auto address_commands = structure<VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR>(
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEVICE_ADDRESS_COMMANDS_FEATURES_KHR);
+    address_commands.pNext = &vulkan12;
+    address_commands.deviceAddressCommands = VK_TRUE;
+    auto local_read = structure<VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR>(
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR);
+    local_read.dynamicRenderingLocalRead = VK_TRUE;
+    vulkan12.pNext = &local_read;
     auto multi = structure<VkPhysicalDeviceMultiDrawFeaturesEXT>(
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTI_DRAW_FEATURES_EXT);
     multi.multiDraw = VK_TRUE;
+    multi.pNext = &address_commands;
     restart.pNext = &multi;
     VkPhysicalDeviceFeatures features{};
     features.occlusionQueryPrecise = VK_TRUE;
     features.fragmentStoresAndAtomics = VK_TRUE;
-    const std::array<const char*, 2> extensions{
-        VK_EXT_PRIMITIVE_TOPOLOGY_LIST_RESTART_EXTENSION_NAME, VK_EXT_MULTI_DRAW_EXTENSION_NAME};
+    const std::array<const char*, 4> extensions{
+        VK_EXT_PRIMITIVE_TOPOLOGY_LIST_RESTART_EXTENSION_NAME, VK_EXT_MULTI_DRAW_EXTENSION_NAME,
+        VK_KHR_DEVICE_ADDRESS_COMMANDS_EXTENSION_NAME,
+        VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME};
     auto device_info = structure<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
     device_info.pNext = &vulkan13;
     device_info.queueCreateInfoCount = 1;
@@ -461,6 +524,8 @@ Fixture::Fixture() {
     restart_pipeline_ = make_pipeline(Draws::restart);
     list_pipeline_ = make_pipeline(Draws::list);
     copy_pipeline_ = make_pipeline(Draws::copy);
+    store_pipeline_ = make_pipeline(Draws::store);
+    show_pipeline_ = make_pipeline(Draws::show);
 }
 
 void Fixture::make_copy_layout() {
@@ -489,6 +554,8 @@ Fixture::~Fixture() {
     DEVICE_CALL(vkDestroyPipeline)(device_, restart_pipeline_, nullptr);
     DEVICE_CALL(vkDestroyPipeline)(device_, list_pipeline_, nullptr);
     DEVICE_CALL(vkDestroyPipeline)(device_, copy_pipeline_, nullptr);
+    DEVICE_CALL(vkDestroyPipeline)(device_, store_pipeline_, nullptr);
+    DEVICE_CALL(vkDestroyPipeline)(device_, show_pipeline_, nullptr);
     DEVICE_CALL(vkDestroyPipelineLayout)(device_, copy_layout_, nullptr);
     DEVICE_CALL(vkDestroyDescriptorSetLayout)(device_, copy_set_layout_, nullptr);
     DEVICE_CALL(vkDestroyPipelineLayout)(device_, layout_, nullptr);
@@ -500,7 +567,10 @@ Fixture::~Fixture() {
 }
 
 VkPipeline Fixture::make_pipeline(Draws draws) {
-    const bool copy = draws == Draws::copy;
+    /* One triangle over the viewport, its vertices from no buffer; the draws
+     * that write a buffer write no color. */
+    const bool full = draws == Draws::copy || draws == Draws::store || draws == Draws::show;
+    const bool colored = draws != Draws::copy && draws != Draws::store;
     const auto module = [&](const auto& words) {
         auto info =
             structure<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
@@ -511,9 +581,11 @@ VkPipeline Fixture::make_pipeline(Draws draws) {
         return result;
     };
     const VkShaderModule vertex =
-        copy ? module(restart_unroll_copy_vertex) : module(restart_unroll_vertex);
-    const VkShaderModule fragment =
-        copy ? module(restart_unroll_copy_fragment) : module(restart_unroll_fragment);
+        full ? module(restart_unroll_copy_vertex) : module(restart_unroll_vertex);
+    const VkShaderModule fragment = draws == Draws::copy ? module(restart_unroll_copy_fragment)
+        : draws == Draws::store                          ? module(restart_unroll_store_fragment)
+        : draws == Draws::show                           ? module(restart_unroll_show_fragment)
+                                                         : module(restart_unroll_fragment);
     std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
     for (auto& stage : stages) {
         stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -528,9 +600,9 @@ VkPipeline Fixture::make_pipeline(Draws draws) {
         {{0, 0, VK_FORMAT_R32G32_SFLOAT, 0}, {1, 0, VK_FORMAT_R8G8B8A8_UNORM, 8}}};
     auto input = structure<VkPipelineVertexInputStateCreateInfo>(
         VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
-    input.vertexBindingDescriptionCount = copy ? 0 : 1;
+    input.vertexBindingDescriptionCount = full ? 0 : 1;
     input.pVertexBindingDescriptions = &binding;
-    input.vertexAttributeDescriptionCount = copy ? 0 : uint32_t(attributes.size());
+    input.vertexAttributeDescriptionCount = full ? 0 : uint32_t(attributes.size());
     input.pVertexAttributeDescriptions = attributes.data();
     auto assembly = structure<VkPipelineInputAssemblyStateCreateInfo>(
         VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO);
@@ -551,7 +623,7 @@ VkPipeline Fixture::make_pipeline(Draws draws) {
         VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
     multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     const VkPipelineColorBlendAttachmentState attachment{
-        VK_FALSE, {}, {}, {}, {}, {}, {}, copy ? 0u : 0xfu};
+        VK_FALSE, {}, {}, {}, {}, {}, {}, colored ? 0xfu : 0u};
     auto blend = structure<VkPipelineColorBlendStateCreateInfo>(
         VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO);
     blend.attachmentCount = 1;
@@ -572,7 +644,7 @@ VkPipeline Fixture::make_pipeline(Draws draws) {
     info.pRasterizationState = &raster;
     info.pMultisampleState = &multisample;
     info.pColorBlendState = &blend;
-    info.layout = copy ? copy_layout_ : layout_;
+    info.layout = full ? copy_layout_ : layout_;
     VkPipeline pipeline = VK_NULL_HANDLE;
     check(DEVICE_CALL(vkCreateGraphicsPipelines)(
               device_, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline),
@@ -598,6 +670,10 @@ Buffer Fixture::make_buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool de
     auto allocation = structure<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
     allocation.allocationSize = requirements.size;
     allocation.memoryTypeIndex = *type;
+    auto flags = structure<VkMemoryAllocateFlagsInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO);
+    flags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+    if (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT)
+        allocation.pNext = &flags;
     check(DEVICE_CALL(vkAllocateMemory)(device_, &allocation, nullptr, &result.memory), "memory");
     check(DEVICE_CALL(vkBindBufferMemory)(device_, result.buffer, result.memory, 0), "bind");
     if (!device_local)
@@ -612,6 +688,39 @@ void Fixture::drop(Buffer& buffer) {
         DEVICE_CALL(vkFreeMemory)(device_, buffer.memory, nullptr);
         buffer = {};
     }
+}
+
+VkDescriptorSet Fixture::make_copy_set(
+    VkBuffer source, VkBuffer target, VkDescriptorPool& descriptors) {
+    const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2};
+    auto pool =
+        structure<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
+    pool.maxSets = 1;
+    pool.poolSizeCount = 1;
+    pool.pPoolSizes = &size;
+    check(DEVICE_CALL(vkCreateDescriptorPool)(device_, &pool, nullptr, &descriptors),
+        "descriptor pool");
+    auto allocate =
+        structure<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
+    allocate.descriptorPool = descriptors;
+    allocate.descriptorSetCount = 1;
+    allocate.pSetLayouts = &copy_set_layout_;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    check(DEVICE_CALL(vkAllocateDescriptorSets)(device_, &allocate, &set), "set");
+    const std::array<VkDescriptorBufferInfo, 2> buffers{
+        {{source, 0, VK_WHOLE_SIZE}, {target, 0, VK_WHOLE_SIZE}}};
+    std::array<VkWriteDescriptorSet, 2> writes{};
+    for (uint32_t i = 0; i < writes.size(); ++i) {
+        writes[i] = structure<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+        writes[i].dstSet = set;
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[i].pBufferInfo = &buffers[i];
+    }
+    DEVICE_CALL(vkUpdateDescriptorSets)(
+        device_, uint32_t(writes.size()), writes.data(), 0, nullptr);
+    return set;
 }
 
 Fixture::Recorded Fixture::prepare(const Scene& scene, bool restart) {
@@ -638,40 +747,13 @@ Fixture::Recorded Fixture::prepare(const Scene& scene, bool restart) {
     data.vertices = make_buffer(vertex_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, false);
     data.indices = make_buffer(staged(scene) ? largest_pass : index_bytes,
         VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
         staged(scene));
     if (staged(scene))
         data.staging = make_buffer(index_bytes,
             VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
-    if (scene.shader_write) {
-        const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2};
-        auto pool =
-            structure<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
-        pool.maxSets = 1;
-        pool.poolSizeCount = 1;
-        pool.pPoolSizes = &size;
-        check(DEVICE_CALL(vkCreateDescriptorPool)(device_, &pool, nullptr, &data.descriptors),
-            "descriptor pool");
-        auto allocate =
-            structure<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
-        allocate.descriptorPool = data.descriptors;
-        allocate.descriptorSetCount = 1;
-        allocate.pSetLayouts = &copy_set_layout_;
-        check(DEVICE_CALL(vkAllocateDescriptorSets)(device_, &allocate, &data.copy), "set");
-        const std::array<VkDescriptorBufferInfo, 2> buffers{
-            {{data.staging.buffer, 0, VK_WHOLE_SIZE}, {data.indices.buffer, 0, VK_WHOLE_SIZE}}};
-        std::array<VkWriteDescriptorSet, 2> writes{};
-        for (uint32_t i = 0; i < writes.size(); ++i) {
-            writes[i] = structure<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
-            writes[i].dstSet = data.copy;
-            writes[i].dstBinding = i;
-            writes[i].descriptorCount = 1;
-            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            writes[i].pBufferInfo = &buffers[i];
-        }
-        DEVICE_CALL(vkUpdateDescriptorSets)(
-            device_, uint32_t(writes.size()), writes.data(), 0, nullptr);
-    }
+    if (scene.shader_write)
+        data.copy = make_copy_set(data.staging.buffer, data.indices.buffer, data.descriptors);
     data.readback = make_buffer(kExtent * kExtent * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
     size_t draw_count = 0;
     for (const Pass& pass : scene.passes)
@@ -732,36 +814,9 @@ VkResult Fixture::record(const Scene& scene, bool restart, VkCommandBuffer comma
     begin.flags = usage;
     check(DEVICE_CALL(vkBeginCommandBuffer)(command, &begin), "begin");
 
-    const auto barrier = [&](VkPipelineStageFlags2 from, VkAccessFlags2 from_access,
-                             VkPipelineStageFlags2 to, VkAccessFlags2 to_access) {
-        auto memory = structure<VkMemoryBarrier2>(VK_STRUCTURE_TYPE_MEMORY_BARRIER_2);
-        memory.srcStageMask = from;
-        memory.srcAccessMask = from_access;
-        memory.dstStageMask = to;
-        memory.dstAccessMask = to_access;
-        auto info = structure<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
-        info.memoryBarrierCount = 1;
-        info.pMemoryBarriers = &memory;
-        DEVICE_CALL(vkCmdPipelineBarrier2)(command, &info);
-    };
-    const auto transition = [&](VkImageLayout from, VkImageLayout to) {
-        auto image = structure<VkImageMemoryBarrier2>(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2);
-        image.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        image.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
-        image.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        image.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-        image.oldLayout = from;
-        image.newLayout = to;
-        image.image = image_;
-        image.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        auto info = structure<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
-        info.imageMemoryBarrierCount = 1;
-        info.pImageMemoryBarriers = &image;
-        DEVICE_CALL(vkCmdPipelineBarrier2)(command, &info);
-    };
     if (data.queries)
         DEVICE_CALL(vkCmdResetQueryPool)(command, data.queries, 0, 1);
-    transition(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    transition(command, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 
     VkDeviceSize done = 0;
     size_t drawn = 0;
@@ -779,7 +834,8 @@ VkResult Fixture::record(const Scene& scene, bool restart, VkCommandBuffer comma
             const VkAccessFlags2 write = scene.upload ? VK_ACCESS_2_TRANSFER_WRITE_BIT
                                                       : VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
             /* The pass before has read the buffer this writes. */
-            barrier(VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT, VK_ACCESS_2_INDEX_READ_BIT, writer, write);
+            memory_barrier(command, VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT, VK_ACCESS_2_INDEX_READ_BIT,
+                writer, write);
             if (bytes && scene.upload) {
                 const VkBufferCopy region{done, 0, bytes};
                 DEVICE_CALL(vkCmdCopyBuffer)(
@@ -788,7 +844,12 @@ VkResult Fixture::record(const Scene& scene, bool restart, VkCommandBuffer comma
                 copy_by_shader(command, data, uint32_t(done / 4), uint32_t(bytes / 4));
             }
             done += bytes;
-            barrier(writer, write, VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT, scene.upload_access);
+            if (scene.range_barrier)
+                address_barrier(command, data.indices, writer, write,
+                    VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT, scene.upload_access, 0);
+            else
+                memory_barrier(command, writer, write, VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT,
+                    scene.upload_access);
         }
         auto attachment =
             structure<VkRenderingAttachmentInfo>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
@@ -804,7 +865,7 @@ VkResult Fixture::record(const Scene& scene, bool restart, VkCommandBuffer comma
         rendering.pColorAttachments = &attachment;
         /* Behind the draws of the pass before, or of a shader's copy. */
         if (p != 0 || scene.shader_write)
-            barrier(VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            memory_barrier(command, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
@@ -842,14 +903,7 @@ VkResult Fixture::record(const Scene& scene, bool restart, VkCommandBuffer comma
         DEVICE_CALL(vkCmdEndRendering)(command);
     }
 
-    transition(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    VkBufferImageCopy region{};
-    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.imageExtent = {kExtent, kExtent, 1};
-    DEVICE_CALL(vkCmdCopyImageToBuffer)(
-        command, image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, data.readback.buffer, 1, &region);
-    barrier(VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-        VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+    read_back(command, data.readback);
     if (before_end)
         std::exchange(before_end, nullptr)();
     return DEVICE_CALL(vkEndCommandBuffer)(command);
@@ -886,6 +940,75 @@ VkCommandPool Fixture::make_pool() {
     VkCommandPool pool = VK_NULL_HANDLE;
     check(DEVICE_CALL(vkCreateCommandPool)(device_, &info, nullptr, &pool), "pool");
     return pool;
+}
+
+void Fixture::address_barrier(VkCommandBuffer command, const Buffer& buffer,
+    VkPipelineStageFlags2 from, VkAccessFlags2 from_access, VkPipelineStageFlags2 to,
+    VkAccessFlags2 to_access, VkDependencyFlags dependency) {
+    auto address =
+        structure<VkBufferDeviceAddressInfo>(VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO);
+    address.buffer = buffer.buffer;
+    auto range = structure<VkMemoryRangeBarrierKHR>(VK_STRUCTURE_TYPE_MEMORY_RANGE_BARRIER_KHR);
+    range.srcStageMask = from;
+    range.srcAccessMask = from_access;
+    range.dstStageMask = to;
+    range.dstAccessMask = to_access;
+    range.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    range.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    range.addressRange = {DEVICE_CALL(vkGetBufferDeviceAddress)(device_, &address), buffer.size};
+    range.addressFlags =
+        VK_ADDRESS_COMMAND_STORAGE_BUFFER_USAGE_BIT_KHR | VK_ADDRESS_COMMAND_FULLY_BOUND_BIT_KHR;
+    auto ranges =
+        structure<VkMemoryRangeBarriersInfoKHR>(VK_STRUCTURE_TYPE_MEMORY_RANGE_BARRIERS_INFO_KHR);
+    ranges.memoryRangeBarrierCount = 1;
+    ranges.pMemoryRangeBarriers = &range;
+    auto info = structure<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
+    info.pNext = &ranges;
+    info.dependencyFlags = dependency;
+    DEVICE_CALL(vkCmdPipelineBarrier2)(command, &info);
+}
+
+void Fixture::memory_barrier(VkCommandBuffer command, VkPipelineStageFlags2 from,
+    VkAccessFlags2 from_access, VkPipelineStageFlags2 to, VkAccessFlags2 to_access,
+    VkDependencyFlags dependency) {
+    auto memory = structure<VkMemoryBarrier2>(VK_STRUCTURE_TYPE_MEMORY_BARRIER_2);
+    memory.srcStageMask = from;
+    memory.srcAccessMask = from_access;
+    memory.dstStageMask = to;
+    memory.dstAccessMask = to_access;
+    auto info = structure<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
+    info.dependencyFlags = dependency;
+    info.memoryBarrierCount = 1;
+    info.pMemoryBarriers = &memory;
+    DEVICE_CALL(vkCmdPipelineBarrier2)(command, &info);
+}
+
+void Fixture::transition(VkCommandBuffer command, VkImageLayout from, VkImageLayout to) {
+    auto image = structure<VkImageMemoryBarrier2>(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2);
+    image.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    image.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+    image.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    image.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    image.oldLayout = from;
+    image.newLayout = to;
+    image.image = image_;
+    image.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    auto info = structure<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
+    info.imageMemoryBarrierCount = 1;
+    info.pImageMemoryBarriers = &image;
+    DEVICE_CALL(vkCmdPipelineBarrier2)(command, &info);
+}
+
+void Fixture::read_back(VkCommandBuffer command, const Buffer& readback) {
+    transition(
+        command, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageExtent = {kExtent, kExtent, 1};
+    DEVICE_CALL(vkCmdCopyImageToBuffer)(
+        command, image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer, 1, &region);
+    memory_barrier(command, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
 }
 
 void Fixture::submit(VkCommandBuffer command) {
@@ -931,24 +1054,10 @@ Fixture::Result Fixture::render(const Scene& scene, bool restart) {
     check(DEVICE_CALL(vkAllocateCommandBuffers)(device_, &allocate, &command), "command buffer");
 
     Result result;
-    {
-        std::lock_guard lock(allocator_mutex);
-        [recording_allocators removeAllObjects];
-    }
-    const uint32_t buffers = command_buffers, renders = render_encoders,
-                   computes = compute_encoders;
-    largest_heap = 0;
+    const Counting counting;
     result.record =
         record(scene, restart, command, data, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
-    result.cost.command_buffers = command_buffers - buffers;
-    result.cost.render_encoders = render_encoders - renders;
-    result.cost.compute_encoders = compute_encoders - computes;
-    result.cost.largest_heap = largest_heap;
-    {
-        std::lock_guard lock(allocator_mutex);
-        for (id<MTL4CommandAllocator> allocator in recording_allocators)
-            result.cost.allocator_bytes += [allocator allocatedSize];
-    }
+    result.cost = counting.cost();
     if (result.record == VK_SUCCESS) {
         submit(command);
         result.pixels = pixels_of(data);
@@ -960,6 +1069,79 @@ Fixture::Result Fixture::render(const Scene& scene, bool restart) {
     }
     DEVICE_CALL(vkDestroyCommandPool)(device_, pool, nullptr);
     release(data);
+    return result;
+}
+
+Fixture::Result Fixture::render_stored(const std::vector<uint32_t>& words, bool addresses) {
+    const VkDeviceSize bytes = words.size() * sizeof(uint32_t);
+    Buffer source = make_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
+    /* The words, and behind them room for what the second draw read. */
+    Buffer target = make_buffer(2 * bytes,
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, false);
+    Buffer readback = make_buffer(kExtent * kExtent * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
+    std::memcpy(source.mapped, words.data(), size_t(bytes));
+    /* Every word the second draw could read too early is another one. */
+    for (size_t i = 0; i < words.size(); ++i)
+        static_cast<uint32_t*>(target.mapped)[i] = ~words[i];
+    VkDescriptorPool descriptors = VK_NULL_HANDLE;
+    const VkDescriptorSet set = make_copy_set(source.buffer, target.buffer, descriptors);
+    VkCommandPool pool = make_pool();
+    auto allocate =
+        structure<VkCommandBufferAllocateInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO);
+    allocate.commandPool = pool;
+    allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocate.commandBufferCount = 1;
+    VkCommandBuffer command = VK_NULL_HANDLE;
+    check(DEVICE_CALL(vkAllocateCommandBuffers)(device_, &allocate, &command), "command buffer");
+
+    const Counting counting;
+    auto begin = structure<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    check(DEVICE_CALL(vkBeginCommandBuffer)(command, &begin), "begin");
+    transition(command, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    auto attachment =
+        structure<VkRenderingAttachmentInfo>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
+    attachment.imageView = view_;
+    attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    auto rendering = structure<VkRenderingInfo>(VK_STRUCTURE_TYPE_RENDERING_INFO);
+    rendering.renderArea = {{0, 0}, {kExtent, kExtent}};
+    rendering.layerCount = 1;
+    rendering.colorAttachmentCount = 1;
+    rendering.pColorAttachments = &attachment;
+    DEVICE_CALL(vkCmdBeginRendering)(command, &rendering);
+    DEVICE_CALL(vkCmdBindPipeline)(command, VK_PIPELINE_BIND_POINT_GRAPHICS, store_pipeline_);
+    DEVICE_CALL(vkCmdBindDescriptorSets)(
+        command, VK_PIPELINE_BIND_POINT_GRAPHICS, copy_layout_, 0, 1, &set, 0, nullptr);
+    DEVICE_CALL(vkCmdDraw)(command, 3, 1, 0, 0);
+    /* By region: each fragment reads the word its own position stored. */
+    if (addresses)
+        address_barrier(command, target, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_READ_BIT, VK_DEPENDENCY_BY_REGION_BIT);
+    else
+        memory_barrier(command, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_READ_BIT, VK_DEPENDENCY_BY_REGION_BIT);
+    DEVICE_CALL(vkCmdBindPipeline)(command, VK_PIPELINE_BIND_POINT_GRAPHICS, show_pipeline_);
+    DEVICE_CALL(vkCmdDraw)(command, 3, 1, 0, 0);
+    DEVICE_CALL(vkCmdEndRendering)(command);
+    read_back(command, readback);
+
+    Result result;
+    result.record = DEVICE_CALL(vkEndCommandBuffer)(command);
+    result.cost = counting.cost();
+    if (result.record == VK_SUCCESS) {
+        submit(command);
+        const auto* shown = static_cast<const uint8_t*>(readback.mapped);
+        result.pixels.assign(shown, shown + size_t(kExtent) * kExtent * 4);
+    }
+    DEVICE_CALL(vkDestroyCommandPool)(device_, pool, nullptr);
+    DEVICE_CALL(vkDestroyDescriptorPool)(device_, descriptors, nullptr);
+    drop(source);
+    drop(target);
+    drop(readback);
     return result;
 }
 
@@ -1241,6 +1423,34 @@ int main(int argc, char** argv) {
         Scene scene = single_pass(200, true);
         scene.shader_write = true;
         compare(fixture, "shader-write", scene);
+    }
+    /* So is it behind a barrier of the buffer's addresses. */
+    if (selected("range-barrier")) {
+        Scene scene = single_pass(200, true);
+        scene.shader_write = true;
+        scene.range_barrier = true;
+        compare(fixture, "range-barrier", scene);
+    }
+    /* Inside a render pass, a barrier lets a draw read what an earlier one's
+     * fragments stored: Metal orders none of it in one encoder, so the pass
+     * takes a second, for a barrier of addresses as for one of all memory. */
+    for (const auto& [name, addresses] :
+        {std::pair{"in-pass-memory", false}, std::pair{"in-pass-addresses", true}}) {
+        if (!selected(name))
+            continue;
+        std::vector<uint32_t> words(size_t(kExtent) * kExtent);
+        std::vector<uint8_t> stored(words.size() * 4);
+        for (uint32_t i = 0; i < words.size(); ++i)
+            words[i] = i * 2654435761u | 0xff000000u;
+        std::memcpy(stored.data(), words.data(), stored.size());
+        const auto result = fixture.render_stored(words, addresses);
+        require(result.record == VK_SUCCESS, std::string(name) + ": the recording failed");
+        report(name, result);
+        expect(result.pixels == stored,
+            std::string(name) + ": " + std::to_string(differing(result.pixels, stored)) +
+                " pixels show a word read before it was stored");
+        expect(result.cost.render_encoders == 2,
+            std::string(name) + ": the pass did not split at the barrier");
     }
     /* The unrolls ahead of a pass share the heap while they fit it: it does
      * not grow to hold a whole pass. */

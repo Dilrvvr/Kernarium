@@ -500,7 +500,7 @@ index d26746f34ae1b8bb66b7ba37f922c531addf4bc5..66d52a1027508a073fa986cae0ff53a3
     dev->vk.command_dispatch_table = &dev->vk.dispatch_table;
     dev->vk.get_timestamp = kk_get_timestamp;
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index c5d5ce9ee23ebbc7a86103c12e993f58091a64af..5d45b71219516d7423c391d5f332b18b12f1c4e0 100644
+index dbb394b6171415c020027e064d3bc4dd6587ebd1..d546370e5004852858bee65a2163f1d5f5fda088 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
 @@ -8,6 +8,7 @@
@@ -511,7 +511,7 @@ index c5d5ce9ee23ebbc7a86103c12e993f58091a64af..5d45b71219516d7423c391d5f332b18b
  #include "kk_msl_library_cache.h"
  #include "kk_private.h"
  
-@@ -180,22 +181,45 @@ struct kk_device {
+@@ -182,22 +183,45 @@ struct kk_device {
      * fields after it. */
     simple_mtx_t heap_lock;
     struct kk_geometry_heap *heap;

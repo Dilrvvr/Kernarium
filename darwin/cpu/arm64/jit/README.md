@@ -196,10 +196,12 @@ A fused FEAT_MOPS triple ends its unit at the epilogue. In a linked,
 non-streaming dispatch a shared thunk checks the live operands before
 entering the memory bridge. Zero length needs no translation. Other lengths
 require untagged operands contained in one guest page each and cached read
-and write permissions. The memory bridge uses the terminal helper's store
-serialization and resumes at the unit's ordinary outgoing link. A declined
-triple runs from its prologue through the terminal helper. An independently
-entered epilogue uses the operands and flags left by prior execution.
+and write permissions. The memory bridge stores the chunk as the unit's native
+stores run, without the lock the terminal helper takes, and only while the
+dispatch's store publication is direct; it then resumes at the unit's
+ordinary outgoing link. A declined triple runs from its prologue through the
+terminal helper. An independently entered epilogue uses the operands and flags
+left by prior execution.
 
 **Floating-point environment.** The refill is C++ and runs under the host's FP
 environment, so its bridge saves what the unit has live and no more: the whole

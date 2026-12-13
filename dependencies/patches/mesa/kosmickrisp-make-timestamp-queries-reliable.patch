@@ -144,7 +144,7 @@ index 2fe1e3b767da532ae6f902c2b80836d9ffd69dde..0b8eb6175dff87c80e0faf91cec06fc8
  }
  
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 234d67374b02fc9dc0fee1427eb561bccf1fcbf0..538dd16a218a7891035c8a222b63f0b64e88fd45 100644
+index 18bd74eb6bc25b5139f2d7fa32d268893956e2fd..d623ee63b026d7ba2eed6d0208314bff39112d04 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -38,6 +38,32 @@ kk_descriptor_state_fini(struct kk_cmd_buffer *cmd,

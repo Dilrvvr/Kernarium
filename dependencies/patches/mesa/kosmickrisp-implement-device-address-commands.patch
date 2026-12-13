@@ -22,7 +22,7 @@ validating address commands separately.
  src/kosmickrisp/bridge/mtl_encoder.h          |   3 +
  src/kosmickrisp/bridge/mtl_encoder.m          |  11 +
  src/kosmickrisp/bridge/stubs/mtl_encoder.c    |   6 +
- src/kosmickrisp/vulkan/kk_cmd_buffer.c        |  13 +
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c        |  21 ++
  src/kosmickrisp/vulkan/kk_cmd_buffer.h        |   5 +
  src/kosmickrisp/vulkan/kk_cmd_copy.c          | 225 ++++++++++++++++++
  src/kosmickrisp/vulkan/kk_cmd_meta.c          |  32 ---
@@ -36,7 +36,7 @@ validating address commands separately.
  src/kosmickrisp/vulkan/kk_query_pool.c        |  52 +++-
  src/kosmickrisp/vulkan/meson.build            |  12 +
  .../vulkan/tests/test_device_address.c        |  48 ++++
- 17 files changed, 469 insertions(+), 43 deletions(-)
+ 17 files changed, 477 insertions(+), 43 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_device_address.h
  create mode 100644 src/kosmickrisp/vulkan/tests/test_device_address.c
 
@@ -94,7 +94,7 @@ index 38995b506bcc308f98cd5eaa012267b767e4ebde..418f6d4bb45c5887593b8e0058ec8afc
  mtl_copy_from_buffer_to_texture(mtl_compute_encoder *encoder,
                                  struct mtl_buffer_image_copy *data)
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 22f4bf7f3f15880512ee85912f9c3638ce2993a2..234d67374b02fc9dc0fee1427eb561bccf1fcbf0 100644
+index 22f4bf7f3f15880512ee85912f9c3638ce2993a2..18bd74eb6bc25b5139f2d7fa32d268893956e2fd 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -10,6 +10,7 @@
@@ -105,7 +105,22 @@ index 22f4bf7f3f15880512ee85912f9c3638ce2993a2..234d67374b02fc9dc0fee1427eb561bc
  #include "kk_entrypoints.h"
  #include "kk_format.h"
  #include "kk_image_view.h"
-@@ -455,6 +456,18 @@ kk_barrier_requires_encoder_split(struct kk_cmd_buffer *cmd,
+@@ -440,6 +441,14 @@ kk_barrier_requires_encoder_split(struct kk_cmd_buffer *cmd,
+       src |= dep->pImageMemoryBarriers[i].srcAccessMask;
+       dst |= dep->pImageMemoryBarriers[i].dstAccessMask;
+    }
++   const VkMemoryRangeBarriersInfoKHR *ranges =
++      vk_find_struct_const(dep->pNext, MEMORY_RANGE_BARRIERS_INFO_KHR);
++   if (ranges != NULL) {
++      for (uint32_t i = 0; i < ranges->memoryRangeBarrierCount; i++) {
++         src |= ranges->pMemoryRangeBarriers[i].srcAccessMask;
++         dst |= ranges->pMemoryRangeBarriers[i].dstAccessMask;
++      }
++   }
+ 
+    if (src & any_write_access)
+       render->write_available = true;
+@@ -455,6 +464,18 @@ kk_barrier_requires_encoder_split(struct kk_cmd_buffer *cmd,
            (dst & VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT);
  }
  

@@ -390,7 +390,7 @@ index c4a9cae2cd0ee7c72a2531e00f33439e55d5f6f2..99d45406c229c98c3bb3b30be87b1781
  
     size_t draw_stride = 5 * sizeof(uint32_t);
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 7f916dec695c2d15f34a7bc21f63c2570638a553..a16a28f3621e6c4d4ee8b6d818f8b14bd8089d21 100644
+index 4968e8ef13bb0b8bcc4198f56ea7c9604a8e8e98..1398d10e71bd4874219317bc43948392f27ae496 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -74,6 +74,8 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)

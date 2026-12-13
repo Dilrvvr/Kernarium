@@ -25,16 +25,16 @@ encoder were dropped in silence.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 267 +++++++++++++++---
- src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  83 +++++-
- src/kosmickrisp/vulkan/kk_cmd_draw.c          | 142 ++++++++--
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 273 +++++++++++++++---
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  87 +++++-
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          | 142 +++++++--
  src/kosmickrisp/vulkan/kk_queue.c             |  19 +-
  .../tests/test_command_buffer_consolidation.c |   2 +-
  .../vulkan/tests/test_commit_accounting.m     |  14 +-
- 6 files changed, 443 insertions(+), 84 deletions(-)
+ 6 files changed, 452 insertions(+), 85 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 091d0357d53845c8bd7178f6971ff54a6e19b9a3..8d216de873ba5e1c78cf4d51c2894743f7596424 100644
+index f54689ce41c20054c2d5b3e8759127477eca41e8..8be788f87ea0995ffd3a97ec0f30820d088658aa 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -94,18 +94,129 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
@@ -348,7 +348,7 @@ index 091d0357d53845c8bd7178f6971ff54a6e19b9a3..8d216de873ba5e1c78cf4d51c2894743
        if (!publish) {
           vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
        } else {
-@@ -806,12 +947,32 @@ kk_cmd_resolve_address(struct kk_cmd_buffer *cmd, VkDeviceAddressRangeKHR range,
+@@ -814,12 +955,38 @@ kk_cmd_resolve_address(struct kk_cmd_buffer *cmd, VkDeviceAddressRangeKHR range,
     return false;
  }
  
@@ -362,6 +362,12 @@ index 091d0357d53845c8bd7178f6971ff54a6e19b9a3..8d216de873ba5e1c78cf4d51c2894743
 +      dst |= dep->pMemoryBarriers[i].dstAccessMask;
 +   for (uint32_t i = 0; i < dep->bufferMemoryBarrierCount; i++)
 +      dst |= dep->pBufferMemoryBarriers[i].dstAccessMask;
++   const VkMemoryRangeBarriersInfoKHR *ranges =
++      vk_find_struct_const(dep->pNext, MEMORY_RANGE_BARRIERS_INFO_KHR);
++   if (ranges != NULL) {
++      for (uint32_t i = 0; i < ranges->memoryRangeBarrierCount; i++)
++         dst |= ranges->pMemoryRangeBarriers[i].dstAccessMask;
++   }
 +
 +   return dst & (VK_ACCESS_2_INDEX_READ_BIT |
 +                 VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT |
@@ -381,7 +387,7 @@ index 091d0357d53845c8bd7178f6971ff54a6e19b9a3..8d216de873ba5e1c78cf4d51c2894743
     /* TODO_KOSMICKRISP Lighten barriers according to the actual requested
      * barrier. To take advantage of this we need to remove the chaining of
      * encoders. */
-@@ -1157,6 +1318,32 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
+@@ -1165,6 +1332,32 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
     struct kk_device *dev = kk_cmd_buffer_device(cmd);
     struct kk_precompiled_shader *prog = &dev->precompiled_cache.shaders[idx];
  
@@ -414,7 +420,7 @@ index 091d0357d53845c8bd7178f6971ff54a6e19b9a3..8d216de873ba5e1c78cf4d51c2894743
     mtl_compute_encoder *encoder = cs_get_compute(cmd);
     if (!encoder)
        return;
-@@ -1170,12 +1357,6 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
+@@ -1178,12 +1371,6 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
     mtl_set_address(cmd->argument_table, data_gpu.gpu, 0u);
     mtl_compute_set_pipeline_state(encoder, prog->pipeline);
  
@@ -428,7 +434,7 @@ index 091d0357d53845c8bd7178f6971ff54a6e19b9a3..8d216de873ba5e1c78cf4d51c2894743
        mtl_dispatch_threads(encoder, grid.size, local_size);
     else
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index c3652ac94cd5d978f5b109a79b83bf0c392c2979..d4599497de92fd82af4e01aa93b03b31e3a88723 100644
+index c3652ac94cd5d978f5b109a79b83bf0c392c2979..88fcefd2bcfcf8c36b3ae6c402c0e56c900d0a1a 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -365,6 +365,36 @@ struct kk_ts_stage_entry {
@@ -493,9 +499,14 @@ index c3652ac94cd5d978f5b109a79b83bf0c392c2979..d4599497de92fd82af4e01aa93b03b31
     struct {
        mtl_command_allocator *allocator;
        /* The primary Metal command buffer. Only open, commit, reset and
-@@ -393,11 +429,31 @@ struct kk_cmd_buffer {
+@@ -391,13 +427,35 @@ struct kk_cmd_buffer {
+       /* Whether current has had an encoder opened on it. */
+       bool current_has_encoder;
        /* The primary begins a layered or multiview encoder, so the queue
-        * orders it behind everything committed before. Every extra does. */
+-       * orders it behind everything committed before. Every extra does. */
++       * orders it behind everything committed before. An extra says so for
++       * itself: one begun for such an encoder does, one split off or added
++       * for pre-render compute does not. */
        bool primary_ordered;
 -      /* The command buffers after the primary (mtl_command_buffer *), owned
 +      /* The command buffers after the primary (struct kk_metal_extra), owned
@@ -526,7 +537,7 @@ index c3652ac94cd5d978f5b109a79b83bf0c392c2979..d4599497de92fd82af4e01aa93b03b31
     } metal;
     /* The most recent commit of this command buffer, which a replay waits for
      * (the commit record is reference counted). */
-@@ -521,6 +577,19 @@ void kk_cmd_buffer_set_vertex_amplification(struct kk_cmd_buffer *cmd,
+@@ -521,6 +579,19 @@ void kk_cmd_buffer_set_vertex_amplification(struct kk_cmd_buffer *cmd,
                                              uint32_t count);
  mtl_compute_encoder *cs_get_compute(struct kk_cmd_buffer *cmd);
  void cs_end(struct kk_cmd_buffer *cmd);

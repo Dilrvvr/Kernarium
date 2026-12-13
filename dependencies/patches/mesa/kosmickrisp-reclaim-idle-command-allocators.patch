@@ -205,11 +205,11 @@ index 66d52a1027508a073fa986cae0ff53a37b9dedfc..a7e80a9ebba043428843714bcd248880
  
  VKAPI_ATTR VkResult VKAPI_CALL
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index 7c97b4de82da346f10cdfc2c15555baae780b7ef..25e1c90d8f7d5cea2c24a6fe889e596c697a9a2d 100644
+index 6b6ab280a89e5d6cb0a3c9e3bd44362756e8ad43..7bb8ebe609d109cd034f38c4bd885e7c0c19c468 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -113,13 +113,27 @@ struct kk_precompiled_cache {
- #define KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B (16ull << 20)
+@@ -115,13 +115,27 @@ struct kk_precompiled_cache {
+ #define KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B (32ull << 20)
  #define KK_COMMAND_ALLOCATOR_RETAIN_MAX_B (64ull << 20)
  
 +/* A take returns the newest allocator, so a workload that records fewer
@@ -236,7 +236,7 @@ index 7c97b4de82da346f10cdfc2c15555baae780b7ef..25e1c90d8f7d5cea2c24a6fe889e596c
  };
  
  struct kk_command_allocator_cache *kk_command_allocator_cache_create(void);
-@@ -134,6 +148,13 @@ kk_command_allocator_cache_take(struct kk_command_allocator_cache *cache);
+@@ -136,6 +150,13 @@ kk_command_allocator_cache_take(struct kk_command_allocator_cache *cache);
   * thread. */
  void kk_command_allocator_cache_give(struct kk_command_allocator_cache *cache,
                                       mtl_command_allocator *allocator);

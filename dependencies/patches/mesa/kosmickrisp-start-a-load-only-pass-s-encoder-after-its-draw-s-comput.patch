@@ -116,7 +116,7 @@ index 95613f9ed011999678297b4ab97ff09ed1686747..428a48c58635f88594547904d308b3b5
  least once in 600 iterations with about 93 percent probability at that rate,
  so 600 clean iterations qualify the removal for that combination and one
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 308d76d465622c6916eecfac64ad9fe43bead4b4..7f916dec695c2d15f34a7bc21f63c2570638a553 100644
+index 491682600b5846807680976060968e53e07c9201..4968e8ef13bb0b8bcc4198f56ea7c9604a8e8e98 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -386,10 +386,18 @@ cs_get_render(struct kk_cmd_buffer *cmd)

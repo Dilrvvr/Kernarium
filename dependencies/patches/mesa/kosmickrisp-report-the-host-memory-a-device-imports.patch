@@ -38,10 +38,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/test_imported_host_memory.m
 
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index 5d45b71219516d7423c391d5f332b18b12f1c4e0..a242cd3a9f7f5861efab262be734825e2154d844 100644
+index d546370e5004852858bee65a2163f1d5f5fda088..4d35dfb458f3e98c19f84f5c3db8e46d8c4cd7c7 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -219,6 +219,12 @@ bool kk_device_pooled(const struct kk_device *dev);
+@@ -221,6 +221,12 @@ bool kk_device_pooled(const struct kk_device *dev);
  bool kk_device_pool_reserve(const struct kk_device *dev, VkDeviceSize size);
  void kk_device_pool_release(const struct kk_device *dev, VkDeviceSize size);
  VkDeviceSize kk_device_pool_headroom(const struct kk_device *dev);
