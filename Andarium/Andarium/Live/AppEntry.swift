@@ -213,9 +213,12 @@ struct AppEntry {
     /// `freeSpace` is the space a run watches: the application's own reading
     /// (`freeStorageBytes`) unless a test supplies another.
     /// `environment` is the launch's unless a test supplies another.
+    /// `packagedKernel` is the release of the kernel the application carries
+    /// unless a test states another.
     func makeModel(
         freeSpace: @escaping @Sendable () -> UInt64 = { AppEntry.freeStorageBytes() },
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        packagedKernel: String? = AppEntry.packagedKernel
     ) -> AppModel {
         let launch = overrides
         let bundle = Bundle.main
@@ -238,7 +241,7 @@ struct AppEntry {
         if let systemFolder {
             do {
                 let manifest = try Data(contentsOf: systemFolder.appendingPathComponent(SystemFolder.manifest))
-                system = try SystemInfo(manifest: manifest, appVersion: version)
+                system = try SystemInfo(manifest: manifest, appVersion: version, packagedKernel: packagedKernel)
                 carried = try SystemFolder.release(in: systemFolder)
             } catch {
                 problem = String(localized: "This copy of Andarium does not carry a usable system: \(error.localizedDescription)")
@@ -610,6 +613,10 @@ struct AppEntry {
     static func bundleBuild(_ bundle: Bundle = .main) -> Int? {
         (bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String).flatMap { Int($0) }
     }
+
+    /// The release of the kernel inside the runtime framework this build
+    /// embeds, read once: nil where it cannot be read.
+    nonisolated static let packagedKernel = PackagedKernel.release(inFrameworks: Bundle.main.privateFrameworksURL)
 
     private static func appVersion(_ bundle: Bundle) -> String {
         let short = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"

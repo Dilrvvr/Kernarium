@@ -359,6 +359,22 @@ struct SystemInfoTests {
         #expect(info.abis.isEmpty)
     }
 
+    /// The manifest records the kernel the image was qualified with; the
+    /// application can carry a newer one, which is the one it runs.
+    @Test func theKernelNamedIsTheOneTheApplicationCarries() throws {
+        let info = try SystemInfo(
+            manifest: Data(manifest.utf8), appVersion: "1.0 (1)", packagedKernel: "6.18.99-gfeedface0000",
+            locale: britishEnglish)
+        #expect(info.kernel == "Linux 6.18.99")
+        // Every other field is the manifest's.
+        var expected = try SystemInfo(manifest: Data(manifest.utf8), appVersion: "1.0 (1)", locale: britishEnglish)
+        expected.kernel = "Linux 6.18.99"
+        #expect(info == expected)
+        let report = RunEnd(result: 0).report(appVersion: "1", system: info, guest: nil, uptimeSeconds: nil)
+        #expect(report.contains("Linux 6.18.99 \u{b7} "), "\(report)")
+        #expect(!report.contains("6.18.54"), "\(report)")
+    }
+
     @Test func hostSpeechNeedsAVersionOneOffer() throws {
         let missing = try SystemInfo(manifest: Data(manifest.utf8), appVersion: "1")
         #expect(!missing.supportsHostSpeech)
