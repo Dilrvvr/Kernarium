@@ -572,7 +572,6 @@ final class LiveRuntime: RuntimeDriver {
             }
             try await storage.erase(progress: progress)
             partials.diskErased()
-            speechDefaultWriter?.reset()
             // The next guest is a new one: it boots with a key of its own.
             keyStore.delete()
             adbIdentity = nil
@@ -2191,24 +2190,24 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     private func writeSpeechDefaultIfEligible() {
-        guard SpeechDefaultWrite.enabled, speechOffered, speechCheck?.passed == true,
+        guard speechOffered, speechCheck?.passed == true,
               normalRun, runActive, reachedBootCompleted, pause.guestCanBeAsked,
               speechDefaultWriteTask == nil else { return }
         let boot = runMark
         speechDefaultWriteTask = Task { [weak self] in
             guard let self, !Task.isCancelled, self.runMark == boot else { return }
             defer { if self.runMark == boot { self.speechDefaultWriteTask = nil } }
-            await self.applySpeechDefault(passed: true, enabled: SpeechDefaultWrite.enabled)
+            await self.applySpeechDefault(passed: true)
         }
     }
 
-    func applySpeechDefault(passed: Bool, enabled: Bool) async {
-        guard speechOffered, enabled, passed, normalRun, runActive, reachedBootCompleted else { return }
+    func applySpeechDefault(passed: Bool) async {
+        guard speechOffered, passed, normalRun, runActive, reachedBootCompleted else { return }
         let writer = speechDefaultWriter ?? SpeechDefaultWriter()
         speechDefaultWriter = writer
         let boot = runMark
         await writer.apply(
-            in: storage.locations.directory, offered: speechOffered, passed: passed, enabled: enabled,
+            in: InstanceFiles(directory: storage.locations.directory), offered: speechOffered, passed: passed,
             canAskGuest: {
                 self.runMark == boot && self.runActive && self.pause.guestCanBeAsked
                     && !self.androidIsGoingDown && !self.holdsGuestStill

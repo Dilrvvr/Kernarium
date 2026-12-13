@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+/// The device's voices as Android's default speech engine in a guest this
+/// application made (`InstanceFiles.speechDefaultMarker`), once. An unset
+/// setting leaves the choice to Android; any value in it is someone's choice.
 public enum SpeechDefaultWrite {
-    // Before enabling, make the unset check atomic with the guest setting
-    // mutation and require a successful instance marker write.
-    public static let enabled = false
-    public static let read = "settings get secure tts_default_synth"
-    public static let write = "settings put secure tts_default_synth android.kernarium.speech"
+    public static let read = "settings --user 0 get secure tts_default_synth"
+    /// The test and the write are one command, so that a choice made in
+    /// Android's settings after the read is kept.
+    public static let write =
+        "[ \"$(\(read))\" != null ] || "
+        + "settings --user 0 put secure tts_default_synth android.kernarium.speech"
 
-    public static func shouldRead(
-        offered: Bool, passed: Bool, alreadyWrote: Bool, enabled: Bool = Self.enabled
-    ) -> Bool {
-        enabled && offered && passed && !alreadyWrote
+    public static func shouldRead(offered: Bool, passed: Bool, pending: Bool) -> Bool {
+        offered && passed && pending
     }
 
     public static func settingIsUnset(_ shellOutput: String) -> Bool {

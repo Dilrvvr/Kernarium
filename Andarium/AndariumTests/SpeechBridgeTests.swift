@@ -373,12 +373,19 @@ final class SpeechBridgeTests {
         do {
             try await until { run.started }
             #expect(factories == (offered ? 1 : 0))
-            await runtime.applySpeechDefault(passed: true, enabled: true)
+            let instance = InstanceFiles(directory: directory)
+            try Data().write(to: instance.speechDefault)
+            await runtime.applySpeechDefault(passed: true)
             #expect(shellCommands.isEmpty)
             runtime.reached([], bootCompleted: true, recoveryStarted: false)
-            await runtime.applySpeechDefault(passed: true, enabled: false)
+            await runtime.applySpeechDefault(passed: false)
             #expect(shellCommands.isEmpty)
-            await runtime.applySpeechDefault(passed: true, enabled: true)
+            // A guest an earlier version made has no marker and is not asked.
+            try FileManager.default.removeItem(at: instance.speechDefault)
+            await runtime.applySpeechDefault(passed: true)
+            #expect(shellCommands.isEmpty)
+            try Data().write(to: instance.speechDefault)
+            await runtime.applySpeechDefault(passed: true)
             #expect(shellCommands == (offered ? [SpeechDefaultWrite.read, SpeechDefaultWrite.write] : []))
             if offered {
                 let first = try await pair(connect(guest))

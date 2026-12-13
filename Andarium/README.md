@@ -413,9 +413,11 @@ show the end screen and require reopening the app.
   Android's own autosuspend raises no signal and is not covered.
 - **Speech.** An Android release that offers speech protocol version 1 can
   render speech with installed host voices over vsock 5564. The app sends the
-  synthesized samples back to Android for playback. Speech has no app
-  controls, and speech text is kept in memory for its chunk and absent from
-  logs and records.
+  synthesized samples back to Android for playback. A virtual machine the
+  app creates gets that engine as Android's default, once, after the
+  device's speech check passed and while Android's choice is unset; one made
+  earlier keeps its engine. Speech has no app controls, and speech text is
+  kept in memory for its chunk and absent from logs and records.
 - **Heat and 120 Hz.** Reports only iOS `critical` thermal state over vsock
   5559 (`ThermalProtocol`, hysteresis in `ThermalPolicy`) to cap guest frame
   rate unless Settings' "When hot" is set to Full frame rate

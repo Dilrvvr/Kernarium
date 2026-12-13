@@ -538,6 +538,10 @@ public struct InstanceFiles: Sendable {
     /// that ended before the kernel ran, is still the first when the guest
     /// starts again. A guest an earlier version made has none, and is past it.
     public static let firstBootMarker = "first-boot-pending"
+    /// Present from the guest's creation until its default speech engine was
+    /// dealt with (`SpeechDefaultWrite`). A guest an earlier version made has
+    /// none, and keeps the engine it has.
+    public static let speechDefaultMarker = "speech-default-pending"
     /// The installation's serial number and eth0 address, which the runtime
     /// makes beside the data disk (`darwin/device/block/android_identity.hpp`
     /// owns the file). It belongs to the data disk's life: an update, a resize,
@@ -575,6 +579,15 @@ public struct InstanceFiles: Sendable {
     public var firstBoot: URL { directory.appendingPathComponent(Self.firstBootMarker) }
     /// Whether the guest's first Android boot has not been seen to complete.
     public var firstBootPending: Bool { FileManager.default.fileExists(atPath: firstBoot.path) }
+    public var speechDefault: URL { directory.appendingPathComponent(Self.speechDefaultMarker) }
+    /// Whether this guest is still to get its default speech engine.
+    public var speechDefaultPending: Bool { FileManager.default.fileExists(atPath: speechDefault.path) }
+    /// Removes the marker so that it stays removed. What it is removed for is
+    /// done only after this returns: a failure means never, not twice.
+    public func takeSpeechDefault() throws {
+        try io.remove(speechDefault)
+        try io.flush(directory)
+    }
     public var identity: URL { directory.appendingPathComponent(Self.identityFile) }
     public var bluetooth: URL { directory.appendingPathComponent(Self.bluetoothFile) }
     /// The user's snapshots of the data (`SnapshotStore`), which an erase
@@ -700,6 +713,7 @@ public struct InstanceFiles: Sendable {
         // disk's: a guest made after this one starts with a record of its own.
         doomed.append(PartialSweepLedger.url(in: directory))
         doomed.append(firstBoot)
+        doomed.append(speechDefault)
         doomed.append(directory.appendingPathComponent(Self.textMessageNotice))
         try removeAbsentOrFail(doomed)
     }
@@ -809,6 +823,8 @@ public struct InstanceFiles: Sendable {
             // Before the record: a guest whose record exists has the marker,
             // and one without a record is created again.
             try Data().write(to: firstBoot, options: .atomic)
+            // Without this marker the guest only keeps Android's own engine.
+            try? io.write(Data(), speechDefault)
             try write(created)
             return created
         }

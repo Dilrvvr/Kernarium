@@ -994,6 +994,94 @@ struct UnsignedProofInstanceTests {
     }
 }
 
+/// The marker of a guest that is still to get its default speech engine
+/// (`SpeechDefaultWrite`): a new guest has it, one an earlier version made
+/// never does, and taking it is what allows the write.
+struct SpeechDefaultMarkerTests {
+    private struct Refused: Error {}
+
+    @Test func aNewGuestOwesItsDefaultUntilTheMarkerIsTaken() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root)
+        let first = release()
+        #expect(!files.speechDefaultPending)
+        try files.apply(files.decide(for: first), release: first)
+        #expect(files.speechDefaultPending)
+        // Starts, the first boot and a clean end leave it: the engine can be set at a later start.
+        try Data("data".utf8).write(to: files.data)
+        try files.apply(files.decide(for: first), release: first)
+        try files.booted(release: first)
+        try files.complete(release: first)
+        #expect(files.speechDefaultPending)
+        try files.takeSpeechDefault()
+        #expect(!files.speechDefaultPending)
+        try files.apply(files.decide(for: first), release: first)
+        #expect(!files.speechDefaultPending)
+        #expect(throws: (any Error).self) { try files.takeSpeechDefault() }
+    }
+
+    @Test func aGuestAnEarlierVersionMadeNeverOwesOne() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root)
+        let first = release("rel-a", build: 100, sha: String(repeating: "c", count: 64))
+        try files.apply(files.decide(for: first), release: first)
+        try FileManager.default.removeItem(at: files.speechDefault)
+        try Data("data".utf8).write(to: files.data)
+        try files.apply(files.decide(for: first), release: first)
+        #expect(!files.speechDefaultPending)
+        // Nor does an update of its system.
+        let newer = release()
+        try files.apply(files.decide(for: newer), release: newer)
+        #expect(!files.speechDefaultPending)
+    }
+
+    @Test func eraseTakesTheMarkerAndTheNextGuestOwesItsOwn() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root)
+        let first = release()
+        try files.apply(files.decide(for: first), release: first)
+        try Data("data".utf8).write(to: files.data)
+        try files.takeSpeechDefault()
+        try files.apply(files.decide(for: first, flags: InstanceFlags(reset: true)), release: first)
+        #expect(files.speechDefaultPending)
+        try files.removeAll()
+        #expect(!files.speechDefaultPending)
+    }
+
+    @Test func aMarkerThatIsNotSurelyGoneIsNotTaken() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = release()
+        try InstanceFiles(directory: root).apply(InstanceFiles(directory: root).decide(for: first), release: first)
+        var refusing = SnapshotFileOperations.live
+        refusing.remove = { _ in throw Refused() }
+        #expect(throws: Refused.self) { try InstanceFiles(directory: root, io: refusing).takeSpeechDefault() }
+        #expect(InstanceFiles(directory: root).speechDefaultPending)
+        var unflushed = SnapshotFileOperations.live
+        unflushed.flush = { _ in throw Refused() }
+        #expect(throws: Refused.self) { try InstanceFiles(directory: root, io: unflushed).takeSpeechDefault() }
+    }
+
+    @Test func aMarkerThatCannotBeWrittenStillMakesTheGuest() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var full = SnapshotFileOperations.live
+        let write = full.write
+        full.write = { data, file in
+            if file.lastPathComponent == InstanceFiles.speechDefaultMarker { throw Refused() }
+            try write(data, file)
+        }
+        let files = InstanceFiles(directory: root, io: full)
+        let first = release()
+        try files.apply(files.decide(for: first), release: first)
+        #expect(try files.readState() != nil)
+        #expect(files.firstBootPending && !files.speechDefaultPending)
+    }
+}
+
 /// Whether a guest's first Android boot has been seen to complete, which the
 /// slow-start notice reads to give a first boot its longer time: a persisted
 /// fact, since the plan from the files says only that the data disk exists.
