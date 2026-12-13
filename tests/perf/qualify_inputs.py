@@ -80,13 +80,17 @@ read. "host" is the memory line of the application's session record, "at" being
 that line's time; "meminfo" is the guest's /proc/meminfo; "dumpsys" holds the
 physical ZRAM and the Lost RAM of dumpsys meminfo, which are recorded and not
 judged. A unit is B, kB or K (KiB, as meminfo and dumpsys write it), KiB or
-MiB. A capture is taken in its point's window after its event, its record's
-line within "maxRecordAgeSeconds" of it, and a steady one before the workload
-closed. A run that passes every gate holds each point its memory rows use, and
-only such a run gives memory values; a screen asks for no point that only rows
-it leaves out ("none") use. The terms, in MiB, are the host's "footprint" and
-"peak", "guest-used" (MemTotal less MemAvailable) and "guest-available"
-(MemAvailable).
+MiB. A capture is taken in its point's window after its event. The line it reads
+must itself be stamped inside that window and within "maxRecordAgeSeconds" of the
+read, so the runner waits for such a line; a steady capture and its line precede
+the workload's close. A run that passes every gate holds each point its memory
+rows use, and only such a run gives memory values; a screen asks for no point
+that only rows it leaves out ("none") use. No two such runs of one workload,
+engine and arm hold the same capture. The terms, in MiB, are the host's
+"footprint" and "peak", "guest-used" (MemTotal less MemAvailable) and
+"guest-available" (MemAvailable). "peak" is a row of the point "end" and is the
+session's: the largest "peak" of any capture of a counted run at the same engine,
+arm, block and run, which is one boot of the guest.
 
 The baseline file, the published package and what it measured::
 
@@ -420,6 +424,8 @@ def _memory_place(value, where, rule, direction):
         raise InputError(f"{where}: a memory row names its point and its term")
     point = _choice(value["point"], f"{where}.point", MEMORY_POINTS)
     term = _choice(value["term"], f"{where}.term", MEMORY_TERMS)
+    if term == "peak" and point != "end":
+        raise InputError(f"{where}: the peak is the session's, a row of the point end")
     better = "higher" if term == "guest-available" else "lower"
     if direction != better:
         raise InputError(f"{where}: of {term}, {better} is better")
@@ -767,8 +773,14 @@ def _check_captures(captures, where, memory: Memory):
             raise InputError(
                 f"{where}: stale record: the {point} capture's session record is {age:g} s from it"
             )
+        written = capture.record_at - capture.anchor_at
+        if not low <= written <= high:
+            raise InputError(
+                f"{where}: the {point} capture's session record was written {written:g} s after"
+                f" its event, outside its window of {low:g} to {high:g} s"
+            )
     steady, closed = captures.get("steady"), captures.get("closed")
-    if steady and closed and steady.taken_at > closed.anchor_at:
+    if steady and closed and max(steady.taken_at, steady.record_at) > closed.anchor_at:
         raise InputError(f"{where}: the steady capture was taken after the workload closed")
 
 
@@ -820,6 +832,7 @@ class Run:
     build: Build
     void: str | None
     captures: dict
+    counted: bool
 
     def place(self) -> str:
         return f"arm {self.arm} block {self.block} run {self.run}"
@@ -914,7 +927,26 @@ def _run(value, where, manifest, product, tier):
         build=build,
         void=_text(value["void"], f"{where}.void") if "void" in value else None,
         captures=captures,
+        counted=counts,
     )
+
+
+def _score_session_peaks(runs, manifest, product):
+    """Sets each peak value to the largest peak any capture of its session saw.
+    The application's peak never falls, so the run's own capture could only
+    under-read a later one."""
+    scored = (m for m in manifest.metrics if m.product == product and m.term == "peak")
+    rows = {(m.workload, m.id) for m in scored}
+    peaks = {}
+    for run in runs:
+        if run.counted:
+            session = (run.engine, run.arm, run.block, run.run)
+            seen = [capture.mib["peak"] for capture in run.captures.values()]
+            peaks[session] = max([peaks.get(session, 0.0), *seen])
+    for run in runs:
+        for name in run.values:
+            if (run.workload, name) in rows:
+                run.values[name] = peaks[(run.engine, run.arm, run.block, run.run)]
 
 
 def _decision(value, where, manifest, product):
@@ -936,6 +968,7 @@ def _decision(value, where, manifest, product):
 
 def load_results(paths: list[Path], manifest: Manifest) -> Results:
     header, runs, decisions, digests, places = None, [], {}, [], set()
+    moments = set()
     for path in paths:
         value, digest = _load(path)
         where = path.name
@@ -976,6 +1009,13 @@ def load_results(paths: list[Path], manifest: Manifest) -> Results:
                 if place in places:
                     raise InputError(f"{at}: {run.place()} is recorded twice; void the earlier run")
                 places.add(place)
+            if run.counted:
+                for point, capture in run.captures.items():
+                    moment = (run.workload, run.engine, run.arm, point)
+                    moment += (capture.taken_at, capture.record_at)
+                    if moment in moments:
+                        raise InputError(f"{at}: the {point} capture is another run's")
+                    moments.add(moment)
             runs.append(run)
         for index, record in enumerate(
             _list(value.get("modelDecisions", []), f"{where}.modelDecisions", empty=True)
@@ -987,6 +1027,7 @@ def load_results(paths: list[Path], manifest: Manifest) -> Results:
             decisions[key] = decision
     if header is None:
         raise InputError("no results file")
+    _score_session_peaks(runs, manifest, header[1])
     return Results(*header, tuple(runs), decisions, tuple(digests))
 
 

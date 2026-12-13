@@ -8,7 +8,7 @@
   "memory": {
     "worseAtLeastMiB": 8,
     "maxRecordAgeSeconds": 10,
-    "points": {"boot": [60, 90], "steady": [0, 600], "closed": [60, 90], "end": [0, 600]}
+    "points": {"boot": [60, 90], "steady": [0, 600], "closed": [60, 90], "end": [60, 600]}
   },
   "profiles": {
     "deviceClass": ["iphone-15-pro-max", "apple-silicon-mac"],

@@ -19,10 +19,10 @@ MIB = 1 << 20
 MEMORY = {
     "worseAtLeastMiB": 8,
     "maxRecordAgeSeconds": 10,
-    "points": {"boot": [60, 90], "steady": [0, 600], "closed": [60, 90], "end": [0, 600]},
+    "points": {"boot": [60, 90], "steady": [0, 600], "closed": [60, 90], "end": [60, 600]},
 }
 ANCHORS = {"boot": 1000, "steady": 2000, "closed": 3000, "end": 4000}
-AFTER = {"boot": 70, "steady": 100, "closed": 70, "end": 5}
+AFTER = {"boot": 70, "steady": 100, "closed": 70, "end": 70}
 TIGHT = (1.047, 1.048, 1.049, 1.048)
 
 
@@ -88,8 +88,25 @@ def capture(
     return value
 
 
-def record(arm, block, run, captures, engine="gadgets", built=None, **extra):
-    value = fx.record("session", arm, block, run, {}, engine=engine, built=built, **extra)
+def read_at(value, anchor, taken, line=None):
+    """value, its event at anchor, read at taken from a line written at line."""
+    value.update(anchorAt=anchor, takenAt=taken)
+    value["host"]["at"] = taken if line is None else line
+    return value
+
+
+def record(arm, block, run, captures, engine="gadgets", built=None, name="session", **extra):
+    value = fx.record(name, arm, block, run, {}, engine=engine, built=built, **extra)
+    captures = copy.deepcopy(captures)
+    # Each run reads at moments of its own.
+    shift = 10000 * (2 * (2 * (2 * block + run) + (arm == "B")) + (engine == "jit"))
+    for entry in captures:
+        read_at(
+            entry,
+            entry["anchorAt"] + shift,
+            entry["takenAt"] + shift,
+            entry["host"]["at"] + shift,
+        )
     value["memory"] = {"build": copy.deepcopy(value["build"]), "captures": captures}
     return value
 
@@ -224,6 +241,74 @@ class BarTests(Fixture):
         self.assertEqual(cell.outcome, "WORSE")
         self.assertAlmostEqual(cell.values[0][1], 2400)
 
+    def test_a_peak_read_after_the_end_capture_counts(self):
+        end = read_at(capture("end", peak=2400), 5000, 5061)
+        runs = [
+            record(
+                arm,
+                number,
+                run,
+                [end, read_at(capture("closed", peak=peak), 5000, 5065)],
+            )
+            for number in range(1, 5)
+            for arm, peak in (("A", 2400), ("B", 2520))
+            for run in (1, 2)
+        ]
+        report = self.judged(runs, row("closed", "footprint"), row("end", "peak"))
+        cell = self.cell(report, "end-peak")
+        self.assertEqual(cell.outcome, "WORSE")
+        self.assertEqual(cell.decided.excess, 120)
+        self.assertTrue(report.held)
+
+    def test_the_peak_is_the_largest_of_the_session_alone(self):
+        metrics = [row("end", "peak", engines=["gadgets", "jit"])]
+        other = row("closed", "footprint", engines=["gadgets", "jit"])
+        value = memory_manifest(*metrics, extra=(fx.workload("scroll", 2, [other]),))
+
+        def session(arm, block, run, peak, engine="gadgets", later=None, **extra):
+            yield record(arm, block, run, [capture("end", peak=2400)], engine=engine)
+            yield record(
+                arm,
+                block,
+                run,
+                [capture("closed", peak=peak)],
+                engine=engine,
+                name="scroll",
+                **(later or {}),
+                **extra,
+            )
+
+        gates = {gate: True for gate in fx.GATES}
+        runs = [
+            *session("B", 1, 1, 2520),
+            *session("B", 1, 2, 2410),
+            *session("B", 2, 1, 2420),
+            *session("B", 2, 2, 2300),
+            *session("A", 1, 1, 2430),
+            *session("B", 1, 1, 2440, engine="jit"),
+            *session("A", 1, 2, 9000, later={"void": "disturbed"}),
+            *session("A", 2, 1, 9000, later={"gates": {**gates, "scene": False}}),
+        ]
+        path = fx.write(self.directory, "results.json", fx.results(runs))
+        found = inputs.load_results([path], self.manifest(value))
+        self.assertEqual(
+            {
+                (run.engine, run.arm, run.block, run.run): run.values["end-peak"]
+                for run in found.runs
+                if run.workload == "session"
+            },
+            {
+                ("gadgets", "B", 1, 1): 2520,
+                ("gadgets", "B", 1, 2): 2410,
+                ("gadgets", "B", 2, 1): 2420,
+                ("gadgets", "B", 2, 2): 2400,
+                ("gadgets", "A", 1, 1): 2430,
+                ("jit", "B", 1, 1): 2440,
+                ("gadgets", "A", 1, 2): 2400,
+                ("gadgets", "A", 2, 1): 2400,
+            },
+        )
+
     def test_each_unit_means_the_same_size(self):
         value = capture("boot", footprint=2000, used=600)
         value["host"].update(unit="MiB", footprint=2000, peak=2000)
@@ -289,8 +374,10 @@ class CaptureTests(Fixture):
             with self.subTest(after=after):
 
                 def move(value, after=after):
-                    value["takenAt"] = value["anchorAt"] + after
-                    value["host"]["at"] = value["takenAt"]
+                    anchor = value["anchorAt"]
+                    # The line stays inside the window; the read does not.
+                    line = anchor + min(max(after, 60), 90)
+                    read_at(value, anchor, anchor + after, line)
 
                 if outside:
                     self.assert_refused(self.one(move), "outside its window")
@@ -308,6 +395,66 @@ class CaptureTests(Fixture):
             row("steady", "footprint"),
             row("closed", "footprint"),
         )
+
+    def test_a_line_written_outside_the_window_is_refused(self):
+        for point, taken, line, outside in (
+            ("steady", 0, -1, True),
+            ("steady", 2, 1, False),
+            ("steady", 0, 0, False),
+            ("boot", 60, 59, True),
+            ("boot", 60, 60, False),
+            ("closed", 60, 59, True),
+            ("end", 60, 59, True),
+            ("closed", 90, 91, True),
+        ):
+            with self.subTest(point=point, taken=taken, line=line):
+                value = read_at(capture(point), 5000, 5000 + taken, 5000 + line)
+                runs = [record("B", 1, 1, [value])]
+                if outside:
+                    self.assert_refused(runs, "session record was written", row(point, "footprint"))
+                else:
+                    self.load(runs, row(point, "footprint"))
+
+    def test_a_steady_line_precedes_the_close(self):
+        closed = capture("closed")
+        steady = read_at(
+            capture("steady"),
+            closed["anchorAt"] - 100,
+            closed["anchorAt"] - 0.5,
+            closed["anchorAt"] + 1,
+        )
+        self.assert_refused(
+            [record("B", 1, 1, [steady, closed])],
+            "steady capture was taken after the workload closed",
+            row("steady", "footprint"),
+            row("closed", "footprint"),
+        )
+
+    def test_the_same_capture_is_not_read_twice(self):
+        metric = row("boot", "footprint", engines=["gadgets", "jit"])
+        for arm, block, run, engine, changes, refused in (
+            ("B", 2, 1, "gadgets", {}, True),
+            ("B", 1, 2, "gadgets", {}, True),
+            ("A", 1, 1, "gadgets", {}, False),
+            ("B", 1, 1, "jit", {}, False),
+            ("B", 2, 1, "gadgets", {"void": "disturbed"}, False),
+        ):
+            with self.subTest(arm=arm, block=block, run=run, engine=engine, changes=changes):
+                first = record("B", 1, 1, [capture("boot")])
+                again = record(arm, block, run, [capture("boot")], engine=engine, **changes)
+                again["memory"]["captures"] = copy.deepcopy(first["memory"]["captures"])
+                if refused:
+                    self.assert_refused([first, again], "boot capture is another run's", metric)
+                else:
+                    self.load([first, again], metric)
+        for field in ("takenAt", "at"):
+            with self.subTest(differs=field):
+                first = record("B", 1, 1, [capture("boot")])
+                again = record("B", 2, 1, [capture("boot")])
+                again["memory"]["captures"] = copy.deepcopy(first["memory"]["captures"])
+                entry = again["memory"]["captures"][0]
+                (entry if field == "takenAt" else entry["host"])[field] += 1
+                self.load([first, again], metric)
 
     def test_another_build_is_refused(self):
         runs = self.one()
@@ -419,6 +566,7 @@ class ManifestTests(Fixture):
                 memory_manifest(row("boot", "footprint", direction="higher")),
                 "of footprint, lower is better",
             ),
+            (memory_manifest(row("boot", "peak")), "a row of the point end"),
             (memory_manifest(ratio), "only a memory row has a point and a term"),
             (
                 memory_manifest(fx.metric("x", rule="memory", point="boot")),
@@ -442,19 +590,49 @@ class ManifestTests(Fixture):
             with self.subTest(reason=reason), self.assertRaisesRegex(inputs.InputError, reason):
                 self.manifest(value)
 
-    def test_every_product_and_engine_holds_memory_at_every_point(self):
+    def test_the_tracked_memory_rows(self):
         manifest = inputs.load_manifest(fx.PERF / "qualification.json")
-        for product, engine in {(m.product, e) for m in manifest.metrics for e in m.engines}:
-            rows = {
-                (m.point, m.term)
-                for m in manifest.metrics
-                if m.rule == "memory" and m.product == product and engine in m.engines
-            }
-            with self.subTest(product=product, engine=engine):
-                for point in ("boot", "steady", "closed"):
-                    for term in ("footprint", "guest-used"):
-                        self.assertIn((point, term), rows)
-                self.assertIn(("end", "peak"), rows)
+        sizes = ("footprint", "guest-used")
+        at = {point: [(point, term) for term in sizes] for point in ("boot", "steady", "closed")}
+        measured = at["steady"] + at["closed"]
+        andarium = dict.fromkeys(
+            (
+                "aquarium",
+                "scene-vulkan",
+                "scene-gles",
+                "settings-scroll",
+                "video-playback",
+                "cold-launch",
+                "dex2oat",
+                "cpu-a64-1",
+                "cpu-a64-6",
+                "cpu-a32-1",
+                "cpu-a32-6",
+            ),
+            measured,
+        )
+        andarium["idle-wakeups"] = at["steady"]
+        andarium["session-memory"] = at["boot"] + [("end", "peak")]
+        deckarium = {"x86-steam": at["boot"] + measured + [("end", "peak")]}
+        rows = [m for m in manifest.metrics if m.rule == "memory"]
+        found = {}
+        for metric in rows:
+            for engine in metric.engines:
+                key = (metric.product, metric.workload, engine)
+                found.setdefault(key, []).append((metric.point, metric.term))
+        self.assertEqual(
+            {key: sorted(places) for key, places in found.items()},
+            {
+                (product, workload, engine): sorted(places)
+                for product, workloads in (("andarium", andarium), ("deckarium", deckarium))
+                for workload, places in workloads.items()
+                for engine in inputs.ENGINES
+            },
+        )
+        self.assertEqual({metric.margin for metric in rows}, {0.01})
+        # The session's last read is as late as any read after a close.
+        windows = manifest.memory.windows
+        self.assertGreaterEqual(windows["end"][0], windows["closed"][0])
 
 
 class ReceiptTests(CommitFixture):
@@ -522,6 +700,10 @@ class ReceiptTests(CommitFixture):
         for changes, reason in (
             ({"excessMiB": 50.0}, f"{self.NAME}: the interval does not give LEVEL"),
             ({"excessMiB": None}, f"{self.NAME} is LEVEL without its excess in MiB"),
+            (
+                {"excessMiB": None, "modelInvalid": "skew", "outcome": "UNDECIDED"},
+                f"{self.NAME} is UNDECIDED without its excess in MiB",
+            ),
             ({"outcome": "WORSE"}, f"{self.NAME} is WORSE"),
         ):
             with self.subTest(changes=changes):

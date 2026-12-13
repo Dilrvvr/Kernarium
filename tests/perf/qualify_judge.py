@@ -823,11 +823,11 @@ def verdict_problems(manifest, product: str, verdicts: list) -> list:
             problems.append(f"{name} is {outcome}")
         elif row["blocks"] not in inputs.LOOK_SIZES or row["interval"] is None:
             problems.append(f"{name} is {outcome} without a completed look")
+        elif memory and row["excessMiB"] is None:
+            problems.append(f"{name} is {outcome} without its excess in MiB")
         elif row["modelInvalid"] is not None:
             if outcome != "UNDECIDED":
                 problems.append(f"{name} is {outcome} from a look with no valid model")
-        elif memory and row["excessMiB"] is None:
-            problems.append(f"{name} is {outcome} without its excess in MiB")
         elif (
             verdict_of(
                 *row["interval"],
