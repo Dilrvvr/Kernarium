@@ -133,11 +133,22 @@ private:
   using Isa = aarch32::Isa;
 
   struct Decoded final {
+    /* Decodes into the element: an Instruction is large, and a block holds
+     * them all. */
+    Decoded(std::uint32_t word, std::uint32_t address, aarch32::ItState state,
+            const aarch32::Profile &profile, bool thumb) noexcept
+        : inst{thumb ? aarch32::decode_thumb(word, state, profile)
+                     : aarch32::decode_a32(word, profile)},
+          pc{address}, it{state.bits()} {}
+
     Instruction inst;
     /* The instruction's AArch32 address. */
     std::uint32_t pc{};
     /* ITSTATE before it. */
     std::uint8_t it{};
+    /* continues_through() held when the block was decoded, so when the block
+     * goes on past it, it leaves by a side exit when taken. */
+    bool side_exit{};
   };
 
   enum class Flow : std::uint8_t {
@@ -349,6 +360,10 @@ private:
    * since this run's translations were validated, as the A64 compiler's
    * check does (JitCompiler::emit_code_change_check). */
   void emit_code_change_check();
+
+  /* Hides JitCompilerFamilies::emit(), which reaches the emitter through two
+   * calls that cannot be inlined across translation units. */
+  void emit(std::uint32_t word) { emitter_.append_word(word); }
 
   // Registers and constants (a32_compiler_alu.cpp).
   [[nodiscard]] const Decoded &cur() const noexcept { return block_[count_]; }

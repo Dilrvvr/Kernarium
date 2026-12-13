@@ -79,6 +79,9 @@ public:
   [[nodiscard]] Label make_label();
   void bind(Label label);
   void emit(std::uint32_t instruction);
+  /* emit() in the caller's translation unit, for one that appends a word at
+   * every turn. */
+  void append_word(std::uint32_t word) { words_.push_back(word); }
   void attach_exit_flush(void *context, ExitFlush flush) noexcept;
   void attach_flag_clobber(void *context, FlagClobber clobber) noexcept;
   [[nodiscard]] std::size_t size() const noexcept;

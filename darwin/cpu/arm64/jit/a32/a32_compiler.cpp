@@ -106,27 +106,27 @@ void A32Compiler::decode_block(const Request &request) {
       break;
     if (offset + unit > bytes.size())
       break;
-    Decoded d;
-    d.pc = pc;
-    d.it = it.bits();
+    std::uint32_t word = 0;
     if (thumb_) {
       const auto hw1 = load16(bytes, offset);
       const auto length = aarch32::thumb_length(static_cast<std::uint16_t>(hw1));
       if (offset + length > bytes.size())
         break;
-      const auto word =
-          length == 4U ? (hw1 << 16) | load16(bytes, offset + 2U) : hw1 << 16;
-      d.inst = aarch32::decode_thumb(word, it, profile_);
+      word = length == 4U ? (hw1 << 16) | load16(bytes, offset + 2U)
+                          : hw1 << 16;
     } else {
-      d.inst = aarch32::decode_a32(load32(bytes, offset), profile_);
+      word = load32(bytes, offset);
     }
+    auto &d = block_.emplace_back(word, pc, it, profile_, thumb_);
     it = d.inst.next_it;
-    const auto length = d.inst.length;
-    block_.push_back(d);
-    offset += length;
-    pc += length;
-    if (ends_block(d.inst) && !continues_through(d))
-      break;
+    offset += d.inst.length;
+    pc += d.inst.length;
+    /* Only an instruction that ends a block can be continued through. */
+    if (ends_block(d.inst)) {
+      if (!continues_through(d))
+        break;
+      d.side_exit = true;
+    }
   }
 }
 
@@ -274,12 +274,11 @@ bool A32Compiler::loop_candidate(const Request &request) {
   if (single_ || track_direct_stores_ || request.itstate.bits() != 0U ||
       block_.size() < 2U)
     return false;
-  for (const auto &d : block_)
-    if (d.inst.status != Status::ok || is_exclusive_op(op_info(d.inst.form).op))
-      return false;
+  /* Few blocks end in a branch back to their start, so the tail is tested
+   * before the walk of the block. */
   const auto &last = block_.back();
-  if (last.it != 0U || last.inst.next_it.bits() != 0U ||
-      op_info(last.inst.form).op != Op::b ||
+  if (last.inst.status != Status::ok || last.it != 0U ||
+      last.inst.next_it.bits() != 0U || op_info(last.inst.form).op != Op::b ||
       static_cast<std::int32_t>(last.inst.operands.imm32) >= 0)
     return false;
   const auto saved = count_;
@@ -287,8 +286,13 @@ bool A32Compiler::loop_candidate(const Request &request) {
   const std::uint32_t target =
       pc_read() + static_cast<std::uint32_t>(last.inst.operands.imm32);
   count_ = saved;
-  return (thumb_ ? aarch32::t32_key(target & ~1U)
-                 : aarch32::a32_key(target & ~3U)) == request.key;
+  if ((thumb_ ? aarch32::t32_key(target & ~1U)
+              : aarch32::a32_key(target & ~3U)) != request.key)
+    return false;
+  for (const auto &d : block_)
+    if (d.inst.status != Status::ok || is_exclusive_op(op_info(d.inst.form).op))
+      return false;
+  return true;
 }
 
 void A32Compiler::record_loop_plan() {
@@ -402,17 +406,18 @@ void A32Compiler::emit_block() {
       break;
     }
   }
-  /* count_ is the number of instructions the translation holds. */
-  units_consumed_ = 0;
-  for (std::size_t index = 0; index < count_; ++index)
-    units_consumed_ += block_[index].inst.length / (thumb_ ? 2U : 4U);
+  /* count_ is the number of instructions the translation holds: at least one
+   * (a split never comes before the first) and contiguous, so the end of the
+   * last one gives their guest units. The difference is modulo 2^32, as the
+   * PC is. */
+  const auto &last = block_[count_ - 1U];
+  const std::uint32_t end = last.pc + last.inst.length;
+  units_consumed_ = (end - block_.front().pc) / (thumb_ ? 2U : 4U);
   if (!terminated_) {
     /* The fetch window cut the block short. Its successor is as static as a
      * branch target, so the exit asks for a link as a branch's does; an
      * unlinked one returns to the executor after every full window. */
-    const auto &last = block_[count_ - 1U];
-    exit_direct(key_at(last.pc + last.inst.length), last.inst.next_it.bits(),
-                count_);
+    exit_direct(key_at(end), last.inst.next_it.bits(), count_);
   }
 }
 
@@ -448,7 +453,7 @@ A32Compiler::Flow A32Compiler::emit_instruction() {
     }
   }
   const unsigned condition = inst.cond;
-  if (count_ + 1U < block_.size() && continues_through(d))
+  if (count_ + 1U < block_.size() && d.side_exit)
     return emit_side_exit_branch();
   if (inst.status == Status::nop || condition >= 14U)
     return emit_operation();

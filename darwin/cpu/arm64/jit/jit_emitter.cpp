@@ -25,7 +25,7 @@ Arm64Emitter::Arm64Emitter(std::size_t literal_range_words,
 
 void Arm64Emitter::bind(Label label) { labels_.at(label) = words_.size(); }
 
-void Arm64Emitter::emit(std::uint32_t instruction) { words_.push_back(instruction); }
+void Arm64Emitter::emit(std::uint32_t instruction) { append_word(instruction); }
 
 void Arm64Emitter::attach_exit_flush(void *context, ExitFlush flush) noexcept {
     exit_context_ = context;

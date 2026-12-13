@@ -9,6 +9,7 @@
 #include "cpu/arm64/jit/jit_compile_arena.hpp"
 #include "cpu/arm64/jit/jit_linking.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -40,6 +41,9 @@ namespace uml::cpu::arm64::jit::a32 {
  * loop makes of itself, to see what that nested compile counts. */
 struct A32CompilerProbeAccess final {
   static void make_probe(A32Compiler &compiler) noexcept { compiler.probing_ = true; }
+  [[nodiscard]] static bool looping(const A32Compiler &compiler) noexcept {
+    return compiler.looping_;
+  }
 };
 } // namespace uml::cpu::arm64::jit::a32
 
@@ -260,6 +264,111 @@ void the_loop_probe_counts_no_exits() {
           "the loop probe counts no exit");
 }
 
+struct Shape final {
+  std::size_t instructions{};
+  std::size_t units{};
+  bool loop{};
+};
+
+/* The linked translation of `code`, as the executor makes it. */
+template <typename Unit, std::size_t N>
+Shape shape(std::uint64_t key, const std::array<Unit, N> &code,
+            std::size_t fetched = N * sizeof(Unit)) {
+  A32Compiler compiler{nullptr, direct_record, false, indirect_record};
+  const auto result = compiler.compile(
+      {.key = key, .bytes = std::as_bytes(std::span{code}).first(fetched)});
+  return {result.translation.guest_instructions, result.guest_units,
+          A32CompilerProbeAccess::looping(compiler)};
+}
+
+void require_shape(Shape actual, std::size_t instructions, std::size_t units,
+                   bool loop, const char *what) {
+  require(actual.instructions == instructions && actual.units == units &&
+              actual.loop == loop,
+          what);
+}
+
+/* Where a block ends, what it consumed and whether it is a host loop. */
+void block_shapes() {
+  using aarch32::a32_key;
+  using aarch32::t32_key;
+  // ADD r0, r1, r2 (each #1); SVC.
+  constexpr std::array<std::uint32_t, 4> adds{0xe280'0001U, 0xe281'1001U,
+                                              0xe282'2001U, 0xef00'0000U};
+  require_shape(shape(a32_key(0x1000), adds), 4, 4, false, "a straight block");
+  require_shape(shape(a32_key(0xffff'fff8U), adds), 4, 4, false,
+                "a block whose PC wraps");
+  require_shape(shape(a32_key(0x1000), adds, 8), 2, 2, false,
+                "the fetch window cuts the block");
+  // ADDS; ADD.W; ADDS; MOVW; SVC: halfwords and words.
+  constexpr std::array<std::uint16_t, 7> mixed{0x3001, 0xf101, 0x0101, 0x3201,
+                                               0xf240, 0x0300, 0xdf00};
+  require_shape(shape(t32_key(0x1000), mixed), 5, 7, false,
+                "a T32 block of both widths");
+  // The ADD.W starts two bytes before the wrap; its second halfword is at zero.
+  require_shape(shape(t32_key(0xffff'fffcU), mixed), 5, 7, false,
+                "a T32 block whose PC wraps inside an instruction");
+  require_shape(shape(t32_key(0x1000), mixed, 4), 1, 1, false,
+                "the fetch window ends inside a T32 instruction");
+  // ITTE EQ; ADDEQ; ADDEQ; ADDNE; SVC.
+  constexpr std::array<std::uint16_t, 5> it_block{0xbf06, 0x1c40, 0x1c49,
+                                                  0x1c52, 0xdf00};
+  require_shape(shape(t32_key(0x1000), it_block), 5, 5, false, "an IT block");
+  require_shape(shape(t32_key(0x1000), it_block, 4), 2, 2, false,
+                "the fetch window ends inside an IT block");
+  // 59 ADDS, then ITTTE with its four moves, then SVC: the IT block opened by
+  // the sixtieth instruction carries the block past the T32 limit, and it ends
+  // with that block, not before.
+  std::array<std::uint16_t, 65> past_limit{};
+  past_limit.fill(0x3001);
+  const std::array<std::uint16_t, 6> tail{0xbf03, 0x2001, 0x2102,
+                                          0x2203, 0x2304, 0xdf00};
+  std::copy(tail.begin(), tail.end(), past_limit.begin() + 59);
+  require_shape(shape(t32_key(0x1000), past_limit), 64, 64, false,
+                "an IT block that runs past the T32 limit");
+  // ADD; ADD; LDREX r2, [r1]; ADD; STREX r3, r2, [r1]; SVC: the exclusive
+  // opens a block of its own, so the block before it consumes two.
+  constexpr std::array<std::uint32_t, 6> split{
+      0xe280'0001U, 0xe281'1001U, 0xe191'2f9fU,
+      0xe282'2001U, 0xe181'3f92U, 0xef00'0000U};
+  require_shape(shape(a32_key(0x1000), split), 2, 2, false,
+                "a block split before an exclusive");
+  // ADDS; LDREX r2, [r1].
+  constexpr std::array<std::uint16_t, 3> t32_split{0x3001, 0xe851, 0x2f00};
+  require_shape(shape(t32_key(0x1000), t32_split), 1, 1, false,
+                "a T32 block split before an exclusive");
+  // CMP r0, #0; BEQ over the ADD; ADD; SVC, and a CBZ: side exits.
+  constexpr std::array<std::uint32_t, 4> forward{0xe350'0000U, 0x0a00'0000U,
+                                                 0xe281'1001U, 0xef00'0000U};
+  require_shape(shape(a32_key(0x1000), forward), 4, 4, false,
+                "a forward side exit");
+  constexpr std::array<std::uint16_t, 3> compare_branch{0xb100, 0x3101, 0xdf00};
+  require_shape(shape(t32_key(0x1000), compare_branch), 3, 3, false,
+                "a CBZ side exit");
+  // ADD; ADD; BNE back to the second ADD; SVC: a side exit that loops nowhere.
+  constexpr std::array<std::uint32_t, 4> inner{0xe280'0001U, 0xe281'1001U,
+                                               0x1aff'fffdU, 0xef00'0000U};
+  require_shape(shape(a32_key(0x1000), inner), 4, 4, false,
+                "a backward side exit");
+  // SUBS r0, #1; BNE to the SUBS, in A32 and T32: host loops.
+  constexpr std::array<std::uint32_t, 2> counted{0xe250'0001U, 0x1aff'fffdU};
+  require_shape(shape(a32_key(0x1000), counted), 2, 2, true, "a counted loop");
+  constexpr std::array<std::uint16_t, 2> t32_counted{0x3801, 0xd1fd};
+  require_shape(shape(t32_key(0x1000), t32_counted), 2, 2, true,
+                "a T32 counted loop");
+  // ADD; ADD; B back to the second ADD: the tail goes elsewhere.
+  constexpr std::array<std::uint32_t, 3> elsewhere{0xe280'0001U, 0xe281'1001U,
+                                                   0xeaff'fffdU};
+  require_shape(shape(a32_key(0x1000), elsewhere), 3, 3, false,
+                "a backward branch past the start");
+  // LDREX; ADD; STREX; SUBS; BNE to the LDREX: a loop with an exclusive is
+  // not a host loop.
+  constexpr std::array<std::uint32_t, 5> exclusive_loop{
+      0xe191'2f9fU, 0xe282'2001U, 0xe181'3f92U, 0xe250'0001U, 0x1aff'fffaU};
+  require_shape(shape(a32_key(0x1000), exclusive_loop), 5, 5, false,
+                "a loop with an exclusive");
+}
+
 void pool_padding() {
   constexpr auto nop = 0xd503'201fU;
   arm64::Arm64Emitter odd;
@@ -341,6 +450,7 @@ int main(int argc, char **argv) {
   ordinary_block_in_the_product_arena();
   eligibility_and_exits();
   the_loop_probe_counts_no_exits();
+  block_shapes();
   pool_padding();
   placement_padding();
   const auto pack = read_pack(read_file(argv[1]));

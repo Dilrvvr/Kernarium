@@ -173,6 +173,28 @@ protected:
   void commit_native_gpr(NativeGpr value, unsigned guest,
                          bool stack_pointer);
 
+  /* The host register of `guest` when it is bound and loaded in the slot of
+   * its own number, as every core register of an AArch32 translation that
+   * keeps them across links is: what read_native_gpr() answers there, without
+   * the search. write_own_slot() marks the binding written, as
+   * write_native_gpr() does. */
+  [[nodiscard]] std::optional<unsigned>
+  read_own_slot(unsigned guest) const noexcept {
+    if (!gpr_cache_enabled_ || guest >= gpr_slots_.size())
+      return std::nullopt;
+    const auto &slot = gpr_slots_[guest];
+    if (slot.guest != guest || slot.stack_pointer || !slot.loaded)
+      return std::nullopt;
+    return gpr_host(guest);
+  }
+  [[nodiscard]] std::optional<unsigned>
+  write_own_slot(unsigned guest) noexcept {
+    const auto host = read_own_slot(guest);
+    if (host)
+      gpr_slots_[guest].dirty = true;
+    return host;
+  }
+
   struct NativeVector final {
     unsigned host{};
     bool resident{};

@@ -73,6 +73,8 @@ unsigned A32Compiler::use(unsigned r, unsigned fallback) {
   }
   if (probing_)
     ++uses_[r];
+  if (const auto host = read_own_slot(r))
+    return *host;
   return read_native_gpr(r, false, fallback).host;
 }
 
@@ -84,6 +86,8 @@ A32Compiler::Dest A32Compiler::def(unsigned r, bool reads_old,
     ++uses_[r];
   if (predicated_)
     return {{predicated_result, false}, r};
+  if (const auto host = write_own_slot(r))
+    return {{*host, true}, r};
   return {write_native_gpr(r, false, reads_old, fallback), r};
 }
 
@@ -95,7 +99,8 @@ void A32Compiler::done(const Dest &dest) {
     commit_native_gpr(old, dest.guest, false);
     return;
   }
-  if (dest.guest != 15U)
+  /* A resident result is already where it lives. */
+  if (dest.guest != 15U && !dest.native.resident)
     commit_native_gpr(dest.native, dest.guest, false);
 }
 
