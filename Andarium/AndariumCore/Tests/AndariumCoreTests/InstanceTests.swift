@@ -1000,15 +1000,17 @@ struct UnsignedProofInstanceTests {
 struct SpeechDefaultMarkerTests {
     private struct Refused: Error {}
 
-    @Test func aNewGuestOwesItsDefaultUntilTheMarkerIsTaken() throws {
+    @Test func aGuestOwesItsDefaultFromSetUpUntilTheMarkerIsTaken() throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let files = InstanceFiles(directory: root)
         let first = release()
-        #expect(!files.speechDefaultPending)
+        try files.apply(files.decide(for: first), release: first)
+        try files.oweSpeechDefault()
+        // The first start makes the data disk by the decision Set Up took: the marker stays.
         try files.apply(files.decide(for: first), release: first)
         #expect(files.speechDefaultPending)
-        // Starts, the first boot and a clean end leave it: the engine can be set at a later start.
+        // Nor do a boot and a clean end take it: the engine can be set at a later start.
         try Data("data".utf8).write(to: files.data)
         try files.apply(files.decide(for: first), release: first)
         try files.booted(release: first)
@@ -1021,41 +1023,40 @@ struct SpeechDefaultMarkerTests {
         #expect(throws: (any Error).self) { try files.takeSpeechDefault() }
     }
 
-    @Test func aGuestAnEarlierVersionMadeNeverOwesOne() throws {
+    @Test func noStartMakesAGuestOweOne() throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let files = InstanceFiles(directory: root)
         let first = release("rel-a", build: 100, sha: String(repeating: "c", count: 64))
+        // A guest an earlier version set up, at its first start and after.
         try files.apply(files.decide(for: first), release: first)
-        try FileManager.default.removeItem(at: files.speechDefault)
+        #expect(!files.speechDefaultPending)
         try Data("data".utf8).write(to: files.data)
         try files.apply(files.decide(for: first), release: first)
         #expect(!files.speechDefaultPending)
-        // Nor does an update of its system.
+        // Nor does an update of its system, or a disk made anew.
         let newer = release()
         try files.apply(files.decide(for: newer), release: newer)
         #expect(!files.speechDefaultPending)
+        try files.apply(files.decide(for: newer, flags: InstanceFlags(reset: true)), release: newer)
+        #expect(!files.speechDefaultPending)
     }
 
-    @Test func eraseTakesTheMarkerAndTheNextGuestOwesItsOwn() throws {
+    @Test func everyVersionsEraseTakesTheMarker() throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let files = InstanceFiles(directory: root)
-        let first = release()
-        try files.apply(files.decide(for: first), release: first)
-        try Data("data".utf8).write(to: files.data)
-        try files.takeSpeechDefault()
-        try files.apply(files.decide(for: first, flags: InstanceFlags(reset: true)), release: first)
-        #expect(files.speechDefaultPending)
+        try files.oweSpeechDefault()
         try files.removeAll()
         #expect(!files.speechDefaultPending)
+        // An earlier version's erase and new data disk delete what starts like the identity file.
+        #expect(InstanceFiles.speechDefaultMarker.hasPrefix(InstanceFiles.identityFile))
     }
 
     @Test func aMarkerThatIsNotSurelyGoneIsNotTaken() throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let first = release()
-        try InstanceFiles(directory: root).apply(InstanceFiles(directory: root).decide(for: first), release: first)
+        try InstanceFiles(directory: root).oweSpeechDefault()
         var refusing = SnapshotFileOperations.live
         refusing.remove = { _ in throw Refused() }
         #expect(throws: Refused.self) { try InstanceFiles(directory: root, io: refusing).takeSpeechDefault() }
@@ -1063,22 +1064,6 @@ struct SpeechDefaultMarkerTests {
         var unflushed = SnapshotFileOperations.live
         unflushed.flush = { _ in throw Refused() }
         #expect(throws: Refused.self) { try InstanceFiles(directory: root, io: unflushed).takeSpeechDefault() }
-    }
-
-    @Test func aMarkerThatCannotBeWrittenStillMakesTheGuest() throws {
-        let root = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        var full = SnapshotFileOperations.live
-        let write = full.write
-        full.write = { data, file in
-            if file.lastPathComponent == InstanceFiles.speechDefaultMarker { throw Refused() }
-            try write(data, file)
-        }
-        let files = InstanceFiles(directory: root, io: full)
-        let first = release()
-        try files.apply(files.decide(for: first), release: first)
-        #expect(try files.readState() != nil)
-        #expect(files.firstBootPending && !files.speechDefaultPending)
     }
 }
 

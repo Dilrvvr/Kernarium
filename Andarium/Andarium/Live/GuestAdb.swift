@@ -308,10 +308,15 @@ nonisolated struct AdbGuestOperations: Sendable {
     }
 
     /// Runs a command in the guest's shell and returns what it printed.
-    func shell(_ command: String, limit: Duration = .seconds(60)) async throws -> ShellResult {
+    /// `beforeSend` runs once the guest is connected, and the command is not
+    /// sent where it throws.
+    func shell(
+        _ command: String, limit: Duration = .seconds(60), beforeSend: (@Sendable () throws -> Void)? = nil
+    ) async throws -> ShellResult {
         guard let identity else { throw AdbFailure(.keyRejected, activity: .bugReport) }
         return try await AdbOperationRunner.run(identity: identity, clock: clock, connector: connector) { session in
             try session.run { connection in
+                try beforeSend?()
                 session.watchdog.arm(idle: limit, overall: limit)
                 return try connection.runShell(command)
             }

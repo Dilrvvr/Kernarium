@@ -326,7 +326,7 @@ final class LiveRuntime: RuntimeDriver {
     /// The screen over the session says the space is short, whether Android
     /// is paused or still runs behind it: the space is not watched, and the
     /// guest is asked nothing, until the person answers it.
-    private var spaceAlertOpen = false
+    private var spaceAlertOpen = false { didSet { if !spaceAlertOpen { writeSpeechDefaultIfEligible() } } }
     private var observers: [NSObjectProtocol] = []
     /// Writes what the person sets, for the next launch.
     private let preferences: PreferenceKeeper
@@ -385,6 +385,8 @@ final class LiveRuntime: RuntimeDriver {
     /// test can hold in flight.
     var jitAttachedOverride: (@Sendable () -> Bool)?
     var prepareJitOverride: (@Sendable (Bool, JitShape) async -> JitAnswer)?
+    /// A test's stand-in for the result of the silent speech check.
+    var speechCheckPassedOverride: Bool?
     #endif
     /// The person stopped this start (`stopGuest`); the run's end says so.
     var userStopped = false
@@ -485,6 +487,7 @@ final class LiveRuntime: RuntimeDriver {
         pause.onGuestCanBeAskedChanged = { [weak self] canBeAsked in
             self?.clipboard?.setGuestPaused(!canBeAsked)
             self?.speech?.setAskable(canBeAsked)
+            if canBeAsked { self?.writeSpeechDefaultIfEligible() }
         }
         media.effects = mediaEffects
         // A listener that was lost while the guest slept is opened again once
@@ -1348,12 +1351,17 @@ final class LiveRuntime: RuntimeDriver {
     // MARK: Android operations
 
     /// One command in the guest's shell, for what the runtime itself asks of Android (the screen's shape and the
-    /// display's rotation).
-    private func runtimeShell(_ command: String, limit: Duration) async throws -> ShellResult {
+    /// display's rotation). `beforeSend` as in `AdbGuestOperations.shell`.
+    private func runtimeShell(
+        _ command: String, limit: Duration, beforeSend: (@Sendable () throws -> Void)? = nil
+    ) async throws -> ShellResult {
         #if DEBUG
-        if let runtimeShellOverride { return try await runtimeShellOverride(command, limit) }
+        if let runtimeShellOverride {
+            try beforeSend?()
+            return try await runtimeShellOverride(command, limit)
+        }
         #endif
-        return try await operations.shell(command, limit: limit)
+        return try await operations.shell(command, limit: limit, beforeSend: beforeSend)
     }
 
     #if DEBUG
@@ -2189,8 +2197,17 @@ final class LiveRuntime: RuntimeDriver {
                            foreground: active, thermal: ThermalSource.current())
     }
 
+    private var speechCheckPassed: Bool {
+        #if DEBUG
+        if let speechCheckPassedOverride { return speechCheckPassedOverride }
+        #endif
+        return speechCheck?.passed == true
+    }
+
+    /// Sends the default speech engine where it is owed and Android can be asked: at a boot's end, and again at a
+    /// return to the front, when the guest can be asked again and when the screen about space goes.
     private func writeSpeechDefaultIfEligible() {
-        guard speechOffered, speechCheck?.passed == true,
+        guard speechOffered, speechCheckPassed,
               normalRun, runActive, reachedBootCompleted, pause.guestCanBeAsked,
               speechDefaultWriteTask == nil else { return }
         let boot = runMark
@@ -2211,7 +2228,7 @@ final class LiveRuntime: RuntimeDriver {
             canAskGuest: {
                 self.runMark == boot && self.runActive && self.pause.guestCanBeAsked
                     && !self.androidIsGoingDown && !self.holdsGuestStill
-            }, shell: { try await self.runtimeShell($0, limit: $1) })
+            }, shell: { try await self.runtimeShell($0, limit: $1, beforeSend: $2) })
     }
 
     private func cancelSpeechDefaultWrite() {

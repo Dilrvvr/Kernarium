@@ -31,11 +31,47 @@ private let host = HostDevice(
 )
 
 struct SpeechDefaultSetUpTests {
-    @Test func aGuestThatIsSetUpOwesItsDefaultSpeechEngine() async throws {
+    private struct Refused: Error {}
+
+    /// The guest `storage` set up, taken to the start that makes its data disk.
+    private func start(_ guest: Guest, _ storage: TwoDiskStorage) async throws -> InstanceFiles {
+        try await storage.prepareStart(guest, progress: { _ in })
+        return InstanceFiles(directory: storage.locations.directory)
+    }
+
+    @Test func aGuestThatIsSetUpOwesItsDefaultSpeechEngineAtItsFirstStart() async throws {
         let (storage, root) = try makeStorage()
         defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await storage.create(Guest.fresh(on: host))
+        let guest = try await storage.create(Guest.fresh(on: host))
         #expect(InstanceFiles(directory: storage.locations.directory).speechDefaultPending)
+        #expect(try await start(guest, storage).speechDefaultPending)
+    }
+
+    @Test func aGuestAnEarlierVersionSetUpOwesNoneAtItsFirstStart() async throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let guest = try await storage.create(Guest.fresh(on: host))
+        // As an earlier version's Set Up leaves it.
+        let files = InstanceFiles(directory: storage.locations.directory)
+        try FileManager.default.removeItem(at: files.speechDefault)
+        #expect(try await !start(guest, storage).speechDefaultPending)
+    }
+
+    @Test func aMarkerThatCannotBeWrittenAtSetUpIsNotTriedAgain() async throws {
+        let (made, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var full = SnapshotFileOperations.live
+        let write = full.write
+        full.write = { data, file in
+            if file.lastPathComponent == InstanceFiles.speechDefaultMarker { throw Refused() }
+            try write(data, file)
+        }
+        let storage = TwoDiskStorage(
+            locations: made.locations, release: releaseIdentity(), releaseDirectory: made.releaseDirectory,
+            snapshotIO: full)
+        let guest = try await storage.create(Guest.fresh(on: host))
+        #expect(!InstanceFiles(directory: storage.locations.directory).speechDefaultPending)
+        #expect(try await !start(guest, storage).speechDefaultPending)
     }
 }
 

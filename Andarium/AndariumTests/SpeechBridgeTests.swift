@@ -6,6 +6,7 @@ import AndariumCoreTestSupport
 import AVFoundation
 import Darwin
 import Foundation
+import os
 import OSLog
 import Synchronization
 import Testing
@@ -358,9 +359,7 @@ final class SpeechBridgeTests {
         runtime.makeClipboard = { clipboard.adopt(receivesAndroidCopies: $0, forward: $1) }
         var shellCommands: [String] = []
         runtime.runtimeShellOverride = { command, _ in
-            if command == SpeechDefaultWrite.read || command == SpeechDefaultWrite.write {
-                shellCommands.append(command)
-            }
+            if command == SpeechDefaultWrite.command { shellCommands.append(command) }
             return ShellResult(stdout: Data("null\n".utf8), exitCode: 0)
         }
         let run = StandInRun()
@@ -386,7 +385,7 @@ final class SpeechBridgeTests {
             #expect(shellCommands.isEmpty)
             try Data().write(to: instance.speechDefault)
             await runtime.applySpeechDefault(passed: true)
-            #expect(shellCommands == (offered ? [SpeechDefaultWrite.read, SpeechDefaultWrite.write] : []))
+            #expect(shellCommands == (offered ? [SpeechDefaultWrite.command] : []))
             if offered {
                 let first = try await pair(connect(guest))
                 runtime.guestRestarted(.began(restart: 1))
@@ -411,6 +410,90 @@ final class SpeechBridgeTests {
         run.finish()
         try await until { !runtime.runActive }
         #expect(runtime.speech == nil)
+    }
+
+    /// What keeps a boot's end from sending a new guest its default speech engine.
+    enum Hold: CaseIterable { case guestNotAskable, spaceAlert }
+
+    @Test(arguments: Hold.allCases)
+    func theDefaultEngineKeptAtTheBootsEndIsSentOnceAndroidCanBeAsked(hold: Hold) async throws {
+        let system = try #require(Bundle.main.resourceURL).appendingPathComponent(SystemFolder.name)
+        let release = try SystemFolder.release(in: system)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let storage = TwoDiskStorage(
+            locations: GuestLocations(directory: directory), release: release.identity, releaseDirectory: system)
+        let host = HostDevice(
+            name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
+            freeStorageBytes: 41_000_000_000)
+        let model = AppModel(
+            guest: Guest.fresh(on: host), host: host,
+            system: SystemInfo(
+                version: "17", release: "fixture", kernel: "Linux", architecture: "arm64",
+                speech: 1, appVersion: "1"),
+            capabilities: .device, createRequirementBytes: 1)
+        model.launchApplied = true
+        let free = OSAllocatedUnfairLock(initialState: UInt64(41_000_000_000))
+        let runtime = LiveRuntime(
+            model: model, storage: storage, marker: PauseMarker(url: directory.appendingPathComponent("pause.json")),
+            freeSpace: { free.withLock { $0 } })
+        model.driver = runtime
+        model.snapshotDriver = runtime
+        runtime.speechOffered = true
+        runtime.speechCheckPassedOverride = false
+        runtime.prepareFilesOverride = { _ in }
+        var sent = 0
+        runtime.runtimeShellOverride = { command, _ in
+            if command == SpeechDefaultWrite.command { sent += 1 }
+            return ShellResult(stdout: Data(), exitCode: 0)
+        }
+        let run = StandInRun()
+        runtime.guestRunOverride = { run.enter() }
+        runtime.makeSpeech = {
+            SpeechBridge(
+                opener: FakeSpeechGuest(), renderer: FakeSpeechRenderer(), recording: { false },
+                voiceList: { [FakeSpeechVoices.english] })
+        }
+        let view = GuestMetalView(frame: .zero, device: nil)
+        model.start(.normal)
+        runtime.viewDidLayout(view, GuestDisplayGeometry(pixelSize: CGSize(width: 100, height: 100), dotsPerInch: 160))
+        do {
+            try await until { run.started }
+            let instance = InstanceFiles(directory: directory)
+            try Data().write(to: instance.speechDefault)
+            switch hold {
+            case .guestNotAskable:
+                runtime.speechCheckPassedOverride = true
+                runtime.pause.guestDidEnd()
+                runtime.reached([], bootCompleted: true, recoveryStarted: false)
+                try await Task.sleep(for: .milliseconds(200))
+                #expect(sent == 0 && instance.speechDefaultPending)
+                runtime.pause.guestDidStart()
+            case .spaceAlert:
+                free.withLock { $0 = 0 }
+                runtime.reached([], bootCompleted: true, recoveryStarted: false)
+                try await until { model.spacePause.map { $0.stage != .pausing } == true }
+                // Speech passes while the alert holds the guest: nothing is sent to it.
+                runtime.speechCheckPassedOverride = true
+                await runtime.applySpeechDefault(passed: true)
+                #expect(sent == 0 && instance.speechDefaultPending)
+                free.withLock { $0 = 41_000_000_000 }
+                if model.spacePause?.stage == .paused {
+                    #expect(await runtime.resumeAfterSpacePause())
+                } else {
+                    #expect(await runtime.checkSpaceAfterPauseFailed())
+                }
+            }
+            try await until { sent > 0 }
+            #expect(sent == 1 && !instance.speechDefaultPending)
+        } catch {
+            run.finish()
+            try? await until { !runtime.runActive }
+            throw error
+        }
+        run.finish()
+        try await until { !runtime.runActive }
     }
 
     private func connect(_ guest: FakeSpeechGuest) async throws -> Peer {

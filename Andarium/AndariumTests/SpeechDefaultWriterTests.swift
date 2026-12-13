@@ -2,37 +2,44 @@
 
 import AndariumCore
 import Foundation
+import os
 import Testing
 @testable import Andarium
 
-/// The one write of a new guest's default speech engine
+/// The one command that gives a new guest its default speech engine
 /// (`SpeechDefaultWriter`), with a closure's stand-in for the guest's shell.
 @MainActor
 struct SpeechDefaultWriterTests {
     private struct Lost: Error {}
 
-    /// The guest's shell: what it was asked, and what it answers.
+    /// The guest's shell: what it was sent, and what comes of it.
     @MainActor
     private final class FakeShell {
         var commands: [String] = []
-        var setting = "null\n"
-        var status = 0
-        /// The commands whose answer never comes.
-        var lost: Set<String> = []
-        var onRead: @MainActor () async -> Void = {}
+        /// Where the guest is not reached, nothing is sent and `beforeSend` does not run.
+        var reached = true
+        /// The answer of what was sent never comes.
+        var lost = false
+        var beforeSending: @MainActor () async -> Void = {}
+        var onSent: @MainActor () -> Void = {}
 
-        func run(_ command: String, _: Duration) async throws -> ShellResult {
+        func run(
+            _ command: String, _: Duration, _ beforeSend: @escaping @Sendable () throws -> Void
+        ) async throws -> ShellResult {
+            await beforeSending()
+            guard reached else { throw Lost() }
+            try beforeSend()
             commands.append(command)
-            if command == SpeechDefaultWrite.read { await onRead() }
-            if lost.contains(command) { throw Lost() }
-            return ShellResult(stdout: Data(setting.utf8), exitCode: status)
+            onSent()
+            if lost { throw Lost() }
+            return ShellResult(stdout: Data(), exitCode: 0)
         }
     }
 
     private let shell = FakeShell()
-    private let asked = [SpeechDefaultWrite.read, SpeechDefaultWrite.write]
+    private let sent = [SpeechDefaultWrite.command]
 
-    /// An instance's directory: of a new guest with its marker, or of one an earlier version made.
+    /// An instance's directory: of a guest set up with its marker, or of one an earlier version set up.
     private func instance(new: Bool = true) throws -> InstanceFiles {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("speech-default-\(UUID().uuidString)")
@@ -50,38 +57,32 @@ struct SpeechDefaultWriterTests {
             in: files, offered: offered, passed: passed, canAskGuest: canAskGuest, shell: shell.run)
     }
 
-    @Test func aNewGuestGetsItsDefaultOnce() async throws {
+    @Test func aNewGuestIsSentItsDefaultOnce() async throws {
         let files = try instance()
         defer { try? FileManager.default.removeItem(at: files.directory) }
         let writer = SpeechDefaultWriter()
         await apply(files, writer)
-        #expect(shell.commands == asked)
+        #expect(shell.commands == sent)
         #expect(!files.speechDefaultPending)
         await apply(files, writer)
         await apply(files)
-        #expect(shell.commands == asked)
+        #expect(shell.commands == sent)
     }
 
-    @Test func aGuestAnEarlierVersionMadeIsNeverAsked() async throws {
+    @Test func aGuestAnEarlierVersionSetUpIsNeverSentOne() async throws {
         let files = try instance(new: false)
         defer { try? FileManager.default.removeItem(at: files.directory) }
         await apply(files)
         #expect(shell.commands.isEmpty)
     }
 
-    @Test func aSettingSomeoneChoseClosesTheGuestWithoutAWrite() async throws {
-        for chosen in ["com.reecedunn.espeak\n", "other.engine\n", ""] {
-            let files = try instance()
-            defer { try? FileManager.default.removeItem(at: files.directory) }
-            shell.commands = []
-            shell.setting = chosen
-            await apply(files)
-            #expect(shell.commands == [SpeechDefaultWrite.read], "\(chosen)")
-            #expect(!files.speechDefaultPending, "\(chosen)")
-            shell.setting = "null\n"
-            await apply(files)
-            #expect(shell.commands == [SpeechDefaultWrite.read], "\(chosen)")
-        }
+    @Test func theMarkerIsGoneWhenTheCommandGoesOut() async throws {
+        let files = try instance()
+        defer { try? FileManager.default.removeItem(at: files.directory) }
+        var pendingAsSent: [Bool] = []
+        shell.onSent = { pendingAsSent.append(files.speechDefaultPending) }
+        await apply(files)
+        #expect(pendingAsSent == [false])
     }
 
     @Test func aMarkerThatCannotBeRemovedMeansNothingIsSent() async throws {
@@ -90,40 +91,35 @@ struct SpeechDefaultWriterTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: files.directory.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: files.directory.path) }
         await apply(files)
-        #expect(shell.commands == [SpeechDefaultWrite.read])
+        #expect(shell.commands.isEmpty)
         #expect(files.speechDefaultPending)
     }
 
-    @Test func aWriteWhoseAnswerIsLostIsNotSentAgain() async throws {
+    @Test func aCommandWhoseAnswerIsLostIsNotSentAgain() async throws {
         let files = try instance()
         defer { try? FileManager.default.removeItem(at: files.directory) }
-        shell.lost = [SpeechDefaultWrite.write]
+        shell.lost = true
         await apply(files)
-        #expect(shell.commands == asked)
+        #expect(shell.commands == sent)
         #expect(!files.speechDefaultPending)
-        shell.lost = []
+        shell.lost = false
         await apply(files)
-        #expect(shell.commands == asked)
+        #expect(shell.commands == sent)
     }
 
-    @Test func aShellThatDoesNotAnswerSpendsNothing() async throws {
+    @Test func aGuestThatIsNotReachedIsStillOwed() async throws {
         let files = try instance()
         defer { try? FileManager.default.removeItem(at: files.directory) }
-        shell.lost = [SpeechDefaultWrite.read]
+        shell.reached = false
         await apply(files)
+        #expect(shell.commands.isEmpty)
         #expect(files.speechDefaultPending)
-        shell.lost = []
-        shell.status = 1
+        shell.reached = true
         await apply(files)
-        #expect(files.speechDefaultPending)
-        #expect(shell.commands == [SpeechDefaultWrite.read, SpeechDefaultWrite.read])
-        shell.status = 0
-        shell.commands = []
-        await apply(files)
-        #expect(shell.commands == asked)
+        #expect(shell.commands == sent)
     }
 
-    @Test func nothingIsWrittenUntilSpeechIsOfferedAndItsCheckPassed() async throws {
+    @Test func nothingIsSentUntilSpeechIsOfferedAndItsCheckPassed() async throws {
         let files = try instance()
         defer { try? FileManager.default.removeItem(at: files.directory) }
         await apply(files, offered: false)
@@ -132,38 +128,24 @@ struct SpeechDefaultWriterTests {
         #expect(files.speechDefaultPending)
         // A later start of the same guest, the check passed.
         await apply(files)
-        #expect(shell.commands == asked)
+        #expect(shell.commands == sent)
     }
 
-    @Test func theGuestMadeAfterAnEraseGetsItsOwn() async throws {
+    @Test func theGuestSetUpAfterAnEraseIsSentItsOwn() async throws {
         let files = try instance()
         defer { try? FileManager.default.removeItem(at: files.directory) }
         await apply(files)
         try files.removeAll()
         try Data().write(to: files.speechDefault)
         await apply(files)
-        #expect(shell.commands == asked + asked)
+        #expect(shell.commands == sent + sent)
     }
 
-    @Test func aGuestThatCannotBeAskedIsNotAsked() async throws {
+    @Test func aGuestThatCannotBeAskedIsNotSentOne() async throws {
         let files = try instance()
         defer { try? FileManager.default.removeItem(at: files.directory) }
         await apply(files, canAskGuest: { false })
         #expect(shell.commands.isEmpty)
-        // It stops being askable between the read and the write.
-        var askable = true
-        shell.onRead = { askable = false }
-        await apply(files, canAskGuest: { askable })
-        #expect(shell.commands == [SpeechDefaultWrite.read])
-        #expect(files.speechDefaultPending)
-    }
-
-    @Test func aCancelledAttemptSpendsNothing() async throws {
-        let files = try instance()
-        defer { try? FileManager.default.removeItem(at: files.directory) }
-        shell.onRead = { withUnsafeCurrentTask { $0?.cancel() } }
-        await Task { await apply(files) }.value
-        #expect(shell.commands == [SpeechDefaultWrite.read])
         #expect(files.speechDefaultPending)
     }
 
@@ -172,16 +154,77 @@ struct SpeechDefaultWriterTests {
         defer { try? FileManager.default.removeItem(at: files.directory) }
         let writer = SpeechDefaultWriter()
         var held: CheckedContinuation<Void, Never>?
-        shell.onRead = { await withCheckedContinuation { held = $0 } }
+        var reachings = 0
+        shell.beforeSending = {
+            reachings += 1
+            if reachings == 1 { await withCheckedContinuation { held = $0 } }
+        }
         let first = Task { await apply(files, writer) }
         let deadline = ContinuousClock.now + .seconds(5)
         while held == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         let release = try #require(held)
-        shell.onRead = {}
         await apply(files, writer)
-        #expect(shell.commands == [SpeechDefaultWrite.read])
+        #expect(reachings == 1)
         release.resume()
         await first.value
-        #expect(shell.commands == asked)
+        #expect(shell.commands == sent)
+    }
+
+    // MARK: Over adb
+
+    /// A guest that is not there to connect to.
+    private nonisolated struct NoGuest: AdbConnector {
+        func connect() throws -> any AdbTransport { throw AdbError.guestGone }
+    }
+
+    private func operations(_ connector: any AdbConnector) throws -> AdbGuestOperations {
+        AdbGuestOperations(
+            identity: try throwawayIdentity(), clock: GuestRunClock(), device: "iPad", connector: connector,
+            hostFree: { .max }, run: GuestRunMark.random())
+    }
+
+    /// The writer over the app's own shell, `atSend` running as the command is about to go out.
+    private func send(
+        _ files: InstanceFiles, over operations: AdbGuestOperations, atSend: @escaping @Sendable () -> Void = {}
+    ) async {
+        await SpeechDefaultWriter().apply(
+            in: files, offered: true, passed: true, canAskGuest: { true },
+            shell: { command, limit, beforeSend in
+                try await operations.shell(command, limit: limit) {
+                    atSend()
+                    try beforeSend()
+                }
+            })
+    }
+
+    @Test func theDefaultGoesToAndroidInOneCommandOnOneConnection() async throws {
+        let files = try instance()
+        defer { try? FileManager.default.removeItem(at: files.directory) }
+        let adbd = DiscardingAdbd()
+        defer { adbd.shutdown() }
+        let alreadyThere = OSAllocatedUnfairLock(initialState: [[String]]())
+        await send(files, over: try operations(adbd)) { alreadyThere.withLock { $0.append(adbd.shellCommands) } }
+        // Asked once, with nothing of the writer's at the guest before it.
+        #expect(alreadyThere.withLock { $0 } == [[]])
+        #expect(adbd.shellCommands == sent)
+        #expect(adbd.connectionCount == 1)
+        #expect(!files.speechDefaultPending)
+    }
+
+    @Test func aCommandThatMayNotGoOutNeverReachesAndroid() async throws {
+        let adbd = DiscardingAdbd()
+        defer { adbd.shutdown() }
+        let operations = try operations(adbd)
+        await #expect(throws: (any Error).self) {
+            _ = try await operations.shell(SpeechDefaultWrite.command) { throw CocoaError(.fileWriteNoPermission) }
+        }
+        #expect(adbd.shellCommands.isEmpty)
+    }
+
+    @Test func anAndroidThatIsNotReachedIsStillOwedItsDefault() async throws {
+        let files = try instance()
+        defer { try? FileManager.default.removeItem(at: files.directory) }
+        await send(files, over: try operations(NoGuest()))
+        #expect(files.speechDefaultPending)
     }
 }

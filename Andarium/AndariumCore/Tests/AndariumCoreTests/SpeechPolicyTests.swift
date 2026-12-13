@@ -184,13 +184,10 @@ struct SpeechPolicyTests {
         #expect(!SpeechSilentCheck.canStart(
             home: true, runActive: true, foreground: true, thermal: .nominal,
             triedThisLaunch: false, previous: nil))
-        #expect(SpeechDefaultWrite.shouldRead(offered: true, passed: true, pending: true))
-        #expect(!SpeechDefaultWrite.shouldRead(offered: false, passed: true, pending: true))
-        #expect(!SpeechDefaultWrite.shouldRead(offered: true, passed: false, pending: true))
-        #expect(!SpeechDefaultWrite.shouldRead(offered: true, passed: true, pending: false))
-        #expect(SpeechDefaultWrite.settingIsUnset("null\n"))
-        #expect(!SpeechDefaultWrite.settingIsUnset("android.kernarium.speech\n"))
-        #expect(!SpeechDefaultWrite.settingIsUnset(""))
+        #expect(SpeechDefaultWrite.shouldSend(offered: true, passed: true, pending: true))
+        #expect(!SpeechDefaultWrite.shouldSend(offered: false, passed: true, pending: true))
+        #expect(!SpeechDefaultWrite.shouldSend(offered: true, passed: false, pending: true))
+        #expect(!SpeechDefaultWrite.shouldSend(offered: true, passed: true, pending: false))
     }
 }
 
@@ -201,7 +198,7 @@ struct SpeechDefaultCommandTests {
         #!/bin/sh
         [ "$1 $2 $4 $5" = "--user 0 secure tts_default_synth" ] || exit 9
         if [ "$3" = get ]; then
-            if [ -f "$FAKE/fail-get" ]; then echo failed >&2; exit 1; fi
+            if [ -f "$FAKE/fail-get" ]; then cat "$FAKE/fail-get"; echo failed >&2; exit 1; fi
             if [ -f "$FAKE/value" ]; then cat "$FAKE/value"; else echo null; fi
         else
             printf '%s\\n' "$6" > "$FAKE/value"
@@ -209,10 +206,9 @@ struct SpeechDefaultCommandTests {
 
         """
 
-    /// Runs `command` with the setting at `value` (nil for unset) and returns what it then is.
-    private func run(
-        _ command: String, value: String?, failingGet: Bool = false
-    ) throws -> (status: Int32, output: String, value: String?) {
+    /// Runs the command with the setting at `value` (nil for unset) and returns what it then is. A read that fails
+    /// prints `failingGet` first.
+    private func run(value: String?, failingGet: String? = nil) throws -> String? {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("speech-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -221,38 +217,27 @@ struct SpeechDefaultCommandTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: settings.path)
         let stored = directory.appendingPathComponent("value")
         if let value { try Data("\(value)\n".utf8).write(to: stored) }
-        if failingGet { try Data().write(to: directory.appendingPathComponent("fail-get")) }
+        if let failingGet { try Data(failingGet.utf8).write(to: directory.appendingPathComponent("fail-get")) }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", command]
+        process.arguments = ["-c", SpeechDefaultWrite.command]
         process.environment = ["PATH": "\(directory.path):/usr/bin:/bin", "FAKE": directory.path]
-        let pipe = Pipe()
-        process.standardOutput = pipe
+        process.standardOutput = Pipe()
         process.standardError = Pipe()
         try process.run()
-        let output = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        let now = try? String(contentsOf: stored, encoding: .utf8).trimmingCharacters(in: .newlines)
-        return (process.terminationStatus, String(decoding: output, as: UTF8.self), now)
+        return try? String(contentsOf: stored, encoding: .utf8).trimmingCharacters(in: .newlines)
     }
 
-    @Test func theReadTellsAnUnsetSetting() throws {
-        #expect(SpeechDefaultWrite.settingIsUnset(try run(SpeechDefaultWrite.read, value: nil).output))
-        #expect(
-            !SpeechDefaultWrite.settingIsUnset(try run(SpeechDefaultWrite.read, value: "com.reecedunn.espeak").output))
-    }
-
-    @Test func theWriteSetsOnlyAnUnsetSetting() throws {
-        let unset = try run(SpeechDefaultWrite.write, value: nil)
-        #expect(unset.status == 0 && unset.value == "android.kernarium.speech")
-        // A choice made after the read, or in an earlier write, is kept.
-        for chosen in ["com.reecedunn.espeak", "other.engine", "android.kernarium.speech", ""] {
-            let kept = try run(SpeechDefaultWrite.write, value: chosen)
-            #expect(kept.status == 0 && kept.value == chosen, "\(chosen)")
+    @Test func theCommandSetsOnlyAnUnsetSetting() throws {
+        #expect(try run(value: nil) == "android.kernarium.speech")
+        for chosen in ["com.reecedunn.espeak", "other.engine", "android.kernarium.speech", "", "null and more"] {
+            #expect(try run(value: chosen) == chosen, "\(chosen)")
         }
     }
 
-    @Test func theWriteDoesNothingWhenTheSettingCannotBeRead() throws {
-        #expect(try run(SpeechDefaultWrite.write, value: nil, failingGet: true).value == nil)
+    @Test func aReadThatFailsSetsNothingWhateverItPrints() throws {
+        #expect(try run(value: nil, failingGet: "") == nil)
+        #expect(try run(value: nil, failingGet: "null\n") == nil)
     }
 }
