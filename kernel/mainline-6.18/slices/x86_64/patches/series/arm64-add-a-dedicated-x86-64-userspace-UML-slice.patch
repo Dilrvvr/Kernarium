@@ -3122,7 +3122,7 @@ index a8358f6c2dd8c635b2dde04aa2be1a2cf03a508b..fff132a5e0c76dcba8ee67229f0c047a
  	       sizeof(current_pt_regs()->regs.compat_tls));
  	current_pt_regs()->regs.tpidrro = 0;
 diff --git a/arch/um/kernel/skas/syscall.c b/arch/um/kernel/skas/syscall.c
-index 99cad951786d0aba68089f899382af1aa9434975..1309cdaa33ac42c16fc89916d61d7cb64690347e 100644
+index f6e3d7280fd6476bd4f9c4f6c97652ca8b058fad..a3f6798dfc469e038e4f01fa301a3159371106bb 100644
 --- a/arch/um/kernel/skas/syscall.c
 +++ b/arch/um/kernel/skas/syscall.c
 @@ -65,6 +65,7 @@ void handle_syscall(struct uml_pt_regs *r)
@@ -3155,7 +3155,7 @@ index 99cad951786d0aba68089f899382af1aa9434975..1309cdaa33ac42c16fc89916d61d7cb6
  
  	/*
  	 * If no time passes, then sched_yield may not actually yield, causing
-@@ -103,6 +119,9 @@ void handle_syscall(struct uml_pt_regs *r)
+@@ -104,6 +120,9 @@ void handle_syscall(struct uml_pt_regs *r)
  					UPT_SYSCALL_ARG4(&regs->regs),
  					UPT_SYSCALL_ARG5(&regs->regs),
  					UPT_SYSCALL_ARG6(&regs->regs));
@@ -3364,10 +3364,10 @@ index b5c8b342ddd0d7ba690ea57ae5cf82599696c149..ded61771c1902f4f8a797d202952bab8
  			unblock_signals_trace();
  			registers->is_user = 0;
 diff --git a/fs/eventpoll.c b/fs/eventpoll.c
-index 1c31ee84dbe5926c8e0a46e3b244bd997abeee69..d0eb6bb80c8e44a696c333a28623603352407af8 100644
+index 25eaddff35700c7a66c6d3fea9bb4a181cd4fa03..5e6a02a25f105eefb383e6aa33d56d84e67820fa 100644
 --- a/fs/eventpoll.c
 +++ b/fs/eventpoll.c
-@@ -2675,7 +2675,7 @@ static int ep_check_params(struct file *file, struct epoll_event __user *evs,
+@@ -2690,7 +2690,7 @@ static int ep_check_params(struct file *file, struct epoll_event __user *evs,
  		return -EINVAL;
  
  	/* Verify that the area passed by the user is writeable */
@@ -3377,10 +3377,10 @@ index 1c31ee84dbe5926c8e0a46e3b244bd997abeee69..d0eb6bb80c8e44a696c333a286236033
  
  	/*
 diff --git a/fs/open.c b/fs/open.c
-index 3d64372ecc675e4795eb0a0deda10f8f67b95640..177008de5fc5f3c1f8d10beb6ec4e2dbfdf90268 100644
+index 3d5ff8f58d5c915fe9d10f60a10ae4744b67eab0..bcac68bcb49b09c7d76002186b7f7a044774e77f 100644
 --- a/fs/open.c
 +++ b/fs/open.c
-@@ -1417,8 +1417,8 @@ struct file *file_open_root(const struct path *root,
+@@ -1418,8 +1418,8 @@ struct file *file_open_root(const struct path *root,
  }
  EXPORT_SYMBOL(file_open_root);
  
@@ -3433,10 +3433,10 @@ index ccb478eb174bc2e4454cee59f805f10cfd5bb5fb..806560152b8bf754375a705a0854504c
  
  #endif /* #ifndef _LINUX_EVENTPOLL_H */
 diff --git a/include/linux/fs.h b/include/linux/fs.h
-index 55ecd9d26b4fbb8a1db61c86ad86b68b15d525a7..ac14df2cac73f8b84b20054b1c056846b43d8733 100644
+index e5e36d0bc9c48318e6949be04cc4b3862d2aa4ed..d3a21856c5f1513f17d9079f33379fa652214cef 100644
 --- a/include/linux/fs.h
 +++ b/include/linux/fs.h
-@@ -2878,6 +2878,8 @@ extern int vfs_fallocate(struct file *file, int mode, loff_t offset,
+@@ -2962,6 +2962,8 @@ extern int vfs_fallocate(struct file *file, int mode, loff_t offset,
  			loff_t len);
  int do_sys_open(int dfd, const char __user *filename, int flags,
  		umode_t mode);

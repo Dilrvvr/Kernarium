@@ -69,7 +69,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  4 files changed, 48 insertions(+), 6 deletions(-)
 
 diff --git a/include/linux/ipv6.h b/include/linux/ipv6.h
-index c5541096a2867c6e065622043c1f38714c91e87e..4cb7e9dfd36099fe50facebdd3e46a0f0f598c8c 100644
+index 3a58998bccfea53efcbca31c92b8ffe141856bbc..64121068082d9b83924dd44fc7861c26614ffc26 100644
 --- a/include/linux/ipv6.h
 +++ b/include/linux/ipv6.h
 @@ -54,6 +54,7 @@ struct ipv6_devconf {
@@ -81,10 +81,10 @@ index c5541096a2867c6e065622043c1f38714c91e87e..4cb7e9dfd36099fe50facebdd3e46a0f
  	__s32		accept_ra_from_local;
  #ifdef CONFIG_IPV6_OPTIMISTIC_DAD
 diff --git a/include/net/addrconf.h b/include/net/addrconf.h
-index b353dea9aedc8f2cd99ec1057cca0748fed71168..ded2c7bc9a75337b0b2211b703139c0b6e3e6ae6 100644
+index 03d6543a51890c71d9e3b817403565373fd39460..d637aebdecf2fff2909ba9cd44756ea87c7b79f1 100644
 --- a/include/net/addrconf.h
 +++ b/include/net/addrconf.h
-@@ -303,6 +303,18 @@ static inline bool ipv6_is_mld(struct sk_buff *skb, int nexthdr, int offset)
+@@ -306,6 +306,18 @@ static inline bool ipv6_is_mld(struct sk_buff *skb, int nexthdr, int offset)
  void addrconf_prefix_rcv(struct net_device *dev,
  			 u8 *opt, int len, bool sllao);
  
@@ -104,7 +104,7 @@ index b353dea9aedc8f2cd99ec1057cca0748fed71168..ded2c7bc9a75337b0b2211b703139c0b
   *	anycast prototypes (anycast.c)
   */
 diff --git a/net/ipv6/addrconf.c b/net/ipv6/addrconf.c
-index 81f5bda2a89fc8ee200fff450da9ea25dee64e76..e5ff92ef5a9ac7beac38a41fe23e2bf632a7d389 100644
+index 8f651cafcb2a58cce3ee2e3079c3746e1cde02af..f8214d6dea762a5a3eba5b97bd52d6252551d869 100644
 --- a/net/ipv6/addrconf.c
 +++ b/net/ipv6/addrconf.c
 @@ -213,6 +213,7 @@ static struct ipv6_devconf ipv6_devconf __read_mostly = {
@@ -123,7 +123,7 @@ index 81f5bda2a89fc8ee200fff450da9ea25dee64e76..e5ff92ef5a9ac7beac38a41fe23e2bf6
  	.proxy_ndp		= 0,
  	.accept_source_route	= 0,	/* we do not accept RH0 by default. */
  	.disable_ipv6		= 0,
-@@ -2469,6 +2471,26 @@ static void ipv6_gen_rnd_iid(struct in6_addr *addr)
+@@ -2484,6 +2486,26 @@ static void ipv6_gen_rnd_iid(struct in6_addr *addr)
  		goto regen;
  }
  
@@ -150,7 +150,7 @@ index 81f5bda2a89fc8ee200fff450da9ea25dee64e76..e5ff92ef5a9ac7beac38a41fe23e2bf6
  /*
   *	Add prefix route.
   */
-@@ -2479,7 +2501,7 @@ addrconf_prefix_route(struct in6_addr *pfx, int plen, u32 metric,
+@@ -2494,7 +2516,7 @@ addrconf_prefix_route(struct in6_addr *pfx, int plen, u32 metric,
  		      u32 flags, gfp_t gfp_flags)
  {
  	struct fib6_config cfg = {
@@ -159,7 +159,7 @@ index 81f5bda2a89fc8ee200fff450da9ea25dee64e76..e5ff92ef5a9ac7beac38a41fe23e2bf6
  		.fc_metric = metric ? : IP6_RT_PRIO_ADDRCONF,
  		.fc_ifindex = dev->ifindex,
  		.fc_expires = expires,
-@@ -2514,7 +2536,7 @@ static struct fib6_info *addrconf_get_prefix_route(const struct in6_addr *pfx,
+@@ -2529,7 +2551,7 @@ static struct fib6_info *addrconf_get_prefix_route(const struct in6_addr *pfx,
  	struct fib6_node *fn;
  	struct fib6_info *rt = NULL;
  	struct fib6_table *table;
@@ -168,7 +168,7 @@ index 81f5bda2a89fc8ee200fff450da9ea25dee64e76..e5ff92ef5a9ac7beac38a41fe23e2bf6
  
  	table = fib6_get_table(dev_net(dev), tb_id);
  	if (!table)
-@@ -7087,6 +7109,13 @@ static const struct ctl_table addrconf_sysctl[] = {
+@@ -7108,6 +7130,13 @@ static const struct ctl_table addrconf_sysctl[] = {
  	},
  #endif
  #endif
@@ -183,10 +183,10 @@ index 81f5bda2a89fc8ee200fff450da9ea25dee64e76..e5ff92ef5a9ac7beac38a41fe23e2bf6
  		.procname	= "proxy_ndp",
  		.data		= &ipv6_devconf.proxy_ndp,
 diff --git a/net/ipv6/route.c b/net/ipv6/route.c
-index ce60fe53b822b259d997adeaf6ee01fe3aa6ea80..9fc6a24b90b5684f4df7b6928235cea05a615136 100644
+index f5917775009af063e8cfd34365d5b40b8d55a6e5..53ce97e0f8140d1bc3d2ef67056cbd75bac4ff2f 100644
 --- a/net/ipv6/route.c
 +++ b/net/ipv6/route.c
-@@ -4379,7 +4379,7 @@ static struct fib6_info *rt6_get_route_info(struct net *net,
+@@ -4351,7 +4351,7 @@ static struct fib6_info *rt6_get_route_info(struct net *net,
  					   const struct in6_addr *gwaddr,
  					   struct net_device *dev)
  {
@@ -195,7 +195,7 @@ index ce60fe53b822b259d997adeaf6ee01fe3aa6ea80..9fc6a24b90b5684f4df7b6928235cea0
  	int ifindex = dev->ifindex;
  	struct fib6_node *fn;
  	struct fib6_info *rt = NULL;
-@@ -4433,7 +4433,7 @@ static struct fib6_info *rt6_add_route_info(struct net *net,
+@@ -4405,7 +4405,7 @@ static struct fib6_info *rt6_add_route_info(struct net *net,
  		.fc_nlinfo.nl_net = net,
  	};
  
@@ -204,7 +204,7 @@ index ce60fe53b822b259d997adeaf6ee01fe3aa6ea80..9fc6a24b90b5684f4df7b6928235cea0
  	cfg.fc_dst = *prefix;
  	cfg.fc_gateway = *gwaddr;
  
-@@ -4451,7 +4451,7 @@ struct fib6_info *rt6_get_dflt_router(struct net *net,
+@@ -4423,7 +4423,7 @@ struct fib6_info *rt6_get_dflt_router(struct net *net,
  				     const struct in6_addr *addr,
  				     struct net_device *dev)
  {
@@ -213,7 +213,7 @@ index ce60fe53b822b259d997adeaf6ee01fe3aa6ea80..9fc6a24b90b5684f4df7b6928235cea0
  	struct fib6_info *rt;
  	struct fib6_table *table;
  
-@@ -4487,7 +4487,7 @@ struct fib6_info *rt6_add_dflt_router(struct net *net,
+@@ -4459,7 +4459,7 @@ struct fib6_info *rt6_add_dflt_router(struct net *net,
  				     int lifetime)
  {
  	struct fib6_config cfg = {

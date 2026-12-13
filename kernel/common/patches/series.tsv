@@ -96,7 +96,6 @@ patch	ext4-do-not-warn-when-the-extent-status-cache-cannot-grow.patch
 patch	drm-virtio-fail-a-resource-creation-the-host-refuses.patch
 patch	um-submit-Darwin-UBD-requests-without-allocating-memory.patch
 patch	um-allocate-and-drain-the-line-output-ring.patch
-patch	ALSA-virtio-reset-I-O-message-fill-level-on-prepare.patch
 patch	ALSA-virtio-prepare-substreams-with-clean-PCM-state.patch
 patch	ALSA-virtio-report-elapsed-periods-one-at-a-time.patch
 patch	ALSA-virtio-pad-the-last-period-of-a-drain-with-silence.patch

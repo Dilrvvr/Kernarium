@@ -134,3 +134,5 @@ controllers	cgroup_fj_stress_hugetlb_10_3_each	Requires CONFIG_HUGETLBFS, which 
 controllers	cgroup_fj_stress_hugetlb_1_200_each	Requires CONFIG_HUGETLBFS, which is intentionally disabled for Darwin UML
 controllers	cgroup_fj_stress_hugetlb_200_1_each	Requires CONFIG_HUGETLBFS, which is intentionally disabled for Darwin UML
 hugetlb	hugemmap32	Requires CONFIG_HUGETLBFS, which is intentionally disabled for Darwin UML
+syscalls	connect02	Requires the IPV6_ADDRFORM socket option, which Linux 6.18.67 removed
+cve	cve-2018-9568	Requires the IPV6_ADDRFORM socket option, which Linux 6.18.67 removed

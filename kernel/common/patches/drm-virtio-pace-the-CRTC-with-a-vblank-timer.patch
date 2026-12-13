@@ -29,8 +29,10 @@ gap. Keep the grid across the gap instead:
 
  - a timer that starts again with the frame duration it last ran at
    expires first at its old expiry plus the fewest whole frames that
-   put it in the future, whether that expiry fired or was cancelled
-   pending;
+   put it in the future, whether that expiry fired, was cancelled
+   pending or is queued and overdue. The instant is computed from the
+   old expiry and armed, not forwarded on a timer that may be queued or
+   running;
  - the first start of a CRTC, a change of the frame duration, and a
    modeset or resume start a new grid. The last two pass through
    drm_crtc_vblank_off() and drm_crtc_vblank_on(), which store the
@@ -47,6 +49,9 @@ A vblank wait or a flip event after an idle gap thus reports a count
 that advanced by the frames that elapsed and a timestamp on the grid it
 had before, as a display that kept refreshing would.
 
+The timer's interval lock is initialised with the vblank: a modeset's
+first timestamp query takes it before any timer started.
+
 The commit tail waits for the commit's own flip event rather than
 counting a vblank, as the default tail does. The default wait warns when
 it sees no vblank within 100 ms, which a loaded host can cause by
@@ -60,13 +65,13 @@ that a client queues next is refused with -EBUSY for up to a tick.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- drivers/gpu/drm/drm_vblank.c             | 60 +++++++++++++++++++++---
- drivers/gpu/drm/virtio/virtgpu_display.c | 54 +++++++++++++++++++++
+ drivers/gpu/drm/drm_vblank.c             | 79 +++++++++++++++++++++---
+ drivers/gpu/drm/virtio/virtgpu_display.c | 54 ++++++++++++++++
  include/drm/drm_vblank.h                 |  7 +++
- 3 files changed, 114 insertions(+), 7 deletions(-)
+ 3 files changed, 132 insertions(+), 8 deletions(-)
 
 diff --git a/drivers/gpu/drm/drm_vblank.c b/drivers/gpu/drm/drm_vblank.c
-index 451ec96202266e7c345219d35b1c5983660f68aa..b4a172dee4431e1536f8fd07aaf0646dcc541489 100644
+index 3efa39355fccf53aa2a8ab4db48b9af8d8ef36b7..9fa9401d0c144f32a626a8f4d4298912b4a5c671 100644
 --- a/drivers/gpu/drm/drm_vblank.c
 +++ b/drivers/gpu/drm/drm_vblank.c
 @@ -247,6 +247,7 @@ static u32 __get_vblank_counter(struct drm_device *dev, unsigned int pipe)
@@ -90,7 +95,19 @@ index 451ec96202266e7c345219d35b1c5983660f68aa..b4a172dee4431e1536f8fd07aaf0646d
  	/*
  	 * sample the current counter to avoid random jumps
  	 * when drm_vblank_enable() applies the diff
-@@ -2216,8 +2223,18 @@ static enum hrtimer_restart drm_vblank_timer_function(struct hrtimer *timer)
+@@ -558,6 +565,11 @@ int drm_vblank_init(struct drm_device *dev, unsigned int num_crtcs)
+ 		init_waitqueue_head(&vblank->queue);
+ 		timer_setup(&vblank->disable_timer, vblank_disable_fn, 0);
+ 		seqlock_init(&vblank->seqlock);
++		/*
++		 * A modeset's first timestamp query takes the lock before any
++		 * timer was started.
++		 */
++		spin_lock_init(&vblank->vblank_timer.interval_lock);
+ 
+ 		ret = drmm_add_action_or_reset(dev, drm_vblank_init_release,
+ 					       vblank);
+@@ -2215,8 +2227,18 @@ static enum hrtimer_restart drm_vblank_timer_function(struct hrtimer *timer)
   * @crtc: the CRTC
   *
   * Drivers should call this function from their CRTC's enable_vblank
@@ -111,44 +128,60 @@ index 451ec96202266e7c345219d35b1c5983660f68aa..b4a172dee4431e1536f8fd07aaf0646d
   *
   * Returns:
   * 0 on success, or a negative errno code otherwise.
-@@ -2227,6 +2244,9 @@ int drm_crtc_vblank_start_timer(struct drm_crtc *crtc)
+@@ -2225,22 +2247,49 @@ int drm_crtc_vblank_start_timer(struct drm_crtc *crtc)
+ {
  	struct drm_vblank_crtc *vblank = drm_crtc_vblank_crtc(crtc);
  	struct drm_vblank_crtc_timer *vtimer = &vblank->vblank_timer;
- 	unsigned long flags;
 +	ktime_t interval;
 +
 +	assert_spin_locked(&crtc->dev->vblank_time_lock);
  
  	if (!vtimer->crtc) {
  		/*
-@@ -2246,12 +2266,24 @@ int drm_crtc_vblank_start_timer(struct drm_crtc *crtc)
+ 		 * Set up the data structures on the first invocation.
+ 		 */
+ 		vtimer->crtc = crtc;
+-		spin_lock_init(&vtimer->interval_lock);
+ 		hrtimer_setup(&vtimer->timer, drm_vblank_timer_function,
+ 			      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
  	}
  
  	drm_calc_timestamping_constants(crtc, &crtc->mode);
 +	interval = ns_to_ktime(vblank->framedur_ns);
  
- 	spin_lock_irqsave(&vtimer->interval_lock, flags);
--	vtimer->interval = ns_to_ktime(vblank->framedur_ns);
-+	vtimer->interval = interval;
- 	spin_unlock_irqrestore(&vtimer->interval_lock, flags);
- 
--	hrtimer_start(&vtimer->timer, vtimer->interval, HRTIMER_MODE_REL);
-+	if (vtimer->grid_interval && vtimer->grid_interval == interval) {
-+		/*
-+		 * The expiry the timer last had lies on its grid, whether it
-+		 * fired or was cancelled while pending. Move it on by whole
-+		 * frames to the first one after now.
-+		 */
-+		hrtimer_forward_now(&vtimer->timer, interval);
-+		hrtimer_start_expires(&vtimer->timer, HRTIMER_MODE_ABS);
-+	} else {
-+		hrtimer_start(&vtimer->timer, interval, HRTIMER_MODE_REL);
-+	}
-+	vtimer->grid_interval = interval;
+ 	scoped_guard(spinlock_irqsave, &vtimer->interval_lock) {
+-		vtimer->interval = ns_to_ktime(vblank->framedur_ns);
+-		hrtimer_start(&vtimer->timer, vtimer->interval, HRTIMER_MODE_REL);
++		vtimer->interval = interval;
++
++		if (vtimer->grid_interval && vtimer->grid_interval == interval) {
++			/*
++			 * The expiry the timer last had lies on its grid,
++			 * whether it fired, was cancelled while pending, or is
++			 * queued and overdue. Arm the first instant of that grid
++			 * after now. It is computed here rather than forwarded
++			 * on the timer, which may be queued, or running a
++			 * callback that a cancel did not wait for.
++			 */
++			ktime_t expires = hrtimer_get_expires(&vtimer->timer);
++			ktime_t now = ktime_get();
++
++			if (!ktime_after(expires, now)) {
++				s64 behind = ktime_to_ns(ktime_sub(now, expires));
++
++				expires = ktime_add_ns(expires,
++						       (ktime_divns(behind, interval) + 1) *
++							       ktime_to_ns(interval));
++			}
++			hrtimer_start(&vtimer->timer, expires, HRTIMER_MODE_ABS);
++		} else {
++			hrtimer_start(&vtimer->timer, interval, HRTIMER_MODE_REL);
++		}
++		vtimer->grid_interval = interval;
+ 	}
  
  	return 0;
- }
-@@ -2292,7 +2324,8 @@ EXPORT_SYMBOL(drm_crtc_vblank_cancel_timer);
+@@ -2282,7 +2331,8 @@ EXPORT_SYMBOL(drm_crtc_vblank_cancel_timer);
   *
   * The helper drm_crtc_vblank_get_vblank_timeout() returns the next vblank
   * timestamp of the CRTC's vblank timer according to the timer's expiry
@@ -158,7 +191,7 @@ index 451ec96202266e7c345219d35b1c5983660f68aa..b4a172dee4431e1536f8fd07aaf0646d
   */
  void drm_crtc_vblank_get_vblank_timeout(struct drm_crtc *crtc, ktime_t *vblank_time)
  {
-@@ -2300,8 +2333,21 @@ void drm_crtc_vblank_get_vblank_timeout(struct drm_crtc *crtc, ktime_t *vblank_t
+@@ -2290,8 +2340,21 @@ void drm_crtc_vblank_get_vblank_timeout(struct drm_crtc *crtc, ktime_t *vblank_t
  	struct drm_vblank_crtc_timer *vtimer = &vblank->vblank_timer;
  	u64 cur_count;
  	ktime_t cur_time;
@@ -181,7 +214,7 @@ index 451ec96202266e7c345219d35b1c5983660f68aa..b4a172dee4431e1536f8fd07aaf0646d
  		*vblank_time = ktime_get();
  		return;
  	}
-@@ -2327,6 +2373,6 @@ void drm_crtc_vblank_get_vblank_timeout(struct drm_crtc *crtc, ktime_t *vblank_t
+@@ -2317,6 +2380,6 @@ void drm_crtc_vblank_get_vblank_timeout(struct drm_crtc *crtc, ktime_t *vblank_t
  	 * and what the vblank core expects. Therefore we need to always
  	 * correct the timestamp by one frame.
  	 */

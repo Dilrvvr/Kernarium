@@ -521,10 +521,10 @@ index 7bb638df5db933880077c139fb4f7ab486a9d304..005f18c932a3df4b06d2b53eece605f9
  			/*
  			 * Defer proactive compaction if the fragmentation
 diff --git a/mm/internal.h b/mm/internal.h
-index ef42eee87c7bed06a7250469fb90ab86d773a18d..cd940a968c36c4f892a9e4273a8a1843d7ab4098 100644
+index 998057064acc8dcdcfe0445fb93f7e03e7b0ea59..a6ef9dcbb54e68a06379172f75d7b5160955230d 100644
 --- a/mm/internal.h
 +++ b/mm/internal.h
-@@ -901,6 +901,7 @@ struct compact_control {
+@@ -952,6 +952,7 @@ struct compact_control {
  					 * ensure forward progress.
  					 */
  	bool alloc_contig;		/* alloc_contig_range allocation */

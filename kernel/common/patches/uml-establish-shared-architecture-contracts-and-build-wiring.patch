@@ -1413,7 +1413,7 @@ index fdbb37b5c3996188d92cf307d31eeaeca1f0acce..3507bf10ecd8dbaf7b7cd4f039153794
  			    UPT_SYSCALL_ARG3(&regs->regs),
  			    UPT_SYSCALL_ARG4(&regs->regs));
 diff --git a/arch/um/kernel/skas/syscall.c b/arch/um/kernel/skas/syscall.c
-index ba7494f9bfe41254a0c5987fe50c1d073668130d..99205d38d4299263f2f77288fd1ed12495cbd1c5 100644
+index 8914ca587ce9801375dba9c806065838f6bce130..8067b9dbe53f49e5ef354244a2e3f91fd0e6a003 100644
 --- a/arch/um/kernel/skas/syscall.c
 +++ b/arch/um/kernel/skas/syscall.c
 @@ -14,6 +14,29 @@
@@ -1456,7 +1456,7 @@ index ba7494f9bfe41254a0c5987fe50c1d073668130d..99205d38d4299263f2f77288fd1ed124
  
  	if (syscall_trace_enter(regs))
  		goto out;
-@@ -67,6 +91,8 @@ void handle_syscall(struct uml_pt_regs *r)
+@@ -68,6 +92,8 @@ void handle_syscall(struct uml_pt_regs *r)
  			um_udelay(1);
  			schedule();
  		}

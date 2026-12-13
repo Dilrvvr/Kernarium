@@ -272,7 +272,7 @@ index a35a5a4dcb5e790a81c572ad6965605cefddf9a8..ad4667cb05383559e781fac47306b9a5
  
  int darwin_ipi_idle_fd(void)
 diff --git a/kernel/sched/core.c b/kernel/sched/core.c
-index dbd871c6235f42e0462090bc2ccb5d66f0a45d5e..fb32001c2f1af9f0b39e68c374c0530456a101bb 100644
+index d11274908ffc219d5c78db29e220554d8554902f..26610942356b31417269c848014b2e3bbfba1b3b 100644
 --- a/kernel/sched/core.c
 +++ b/kernel/sched/core.c
 @@ -82,6 +82,10 @@
@@ -286,7 +286,7 @@ index dbd871c6235f42e0462090bc2ccb5d66f0a45d5e..fb32001c2f1af9f0b39e68c374c05304
  #define CREATE_TRACE_POINTS
  #include <linux/sched/rseq_api.h>
  #include <trace/events/sched.h>
-@@ -7032,6 +7036,18 @@ asmlinkage __visible void __sched schedule(void)
+@@ -7008,6 +7012,18 @@ asmlinkage __visible void __sched schedule(void)
  
  	if (!task_is_running(tsk))
  		sched_submit_work(tsk);
@@ -305,7 +305,7 @@ index dbd871c6235f42e0462090bc2ccb5d66f0a45d5e..fb32001c2f1af9f0b39e68c374c05304
  	__schedule_loop(SM_NONE);
  	sched_update_worker(tsk);
  }
-@@ -7469,6 +7485,19 @@ void rt_mutex_setprio(struct task_struct *p, struct task_struct *pi_task)
+@@ -7447,6 +7463,19 @@ void rt_mutex_setprio(struct task_struct *p, struct task_struct *pi_task)
  #if !defined(CONFIG_PREEMPTION) || defined(CONFIG_PREEMPT_DYNAMIC)
  int __sched __cond_resched(void)
  {

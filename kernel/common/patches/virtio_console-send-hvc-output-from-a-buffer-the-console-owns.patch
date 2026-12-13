@@ -13,7 +13,7 @@ attached, let queue teardown free it and reject further writes.
  1 file changed, 70 insertions(+), 37 deletions(-)
 
 diff --git a/drivers/char/virtio_console.c b/drivers/char/virtio_console.c
-index 76f934b5d84bea74277313f7e7fd584129bb6777..62c70db44dc6b6c43a4f4dfa05fd8cd0405aaf14 100644
+index 750c15966d00e31d718c192efa3cf80748809e69..ee3086d94e25254837e4043e7e00dadfc43390cf 100644
 --- a/drivers/char/virtio_console.c
 +++ b/drivers/char/virtio_console.c
 @@ -79,6 +79,13 @@ struct console {
@@ -30,7 +30,7 @@ index 76f934b5d84bea74277313f7e7fd584129bb6777..62c70db44dc6b6c43a4f4dfa05fd8cd0
  };
  
  static DEFINE_IDA(vtermno_ida);
-@@ -594,13 +601,11 @@ static void reclaim_consumed_buffers(struct port *port)
+@@ -602,13 +609,11 @@ static void reclaim_consumed_buffers(struct port *port)
  }
  
  static ssize_t __send_to_port(struct port *port, struct scatterlist *sg,
@@ -45,7 +45,7 @@ index 76f934b5d84bea74277313f7e7fd584129bb6777..62c70db44dc6b6c43a4f4dfa05fd8cd0
  
  	out_vq = port->out_vq;
  
-@@ -621,21 +626,6 @@ static ssize_t __send_to_port(struct port *port, struct scatterlist *sg,
+@@ -629,21 +634,6 @@ static ssize_t __send_to_port(struct port *port, struct scatterlist *sg,
  	if (out_vq->num_free == 0)
  		port->outvq_full = true;
  
@@ -67,7 +67,7 @@ index 76f934b5d84bea74277313f7e7fd584129bb6777..62c70db44dc6b6c43a4f4dfa05fd8cd0
  done:
  	spin_unlock_irqrestore(&port->outvq_lock, flags);
  
-@@ -827,17 +817,13 @@ static ssize_t port_fops_write(struct file *filp, const char __user *ubuf,
+@@ -835,17 +825,13 @@ static ssize_t port_fops_write(struct file *filp, const char __user *ubuf,
  	}
  
  	/*
@@ -89,7 +89,7 @@ index 76f934b5d84bea74277313f7e7fd584129bb6777..62c70db44dc6b6c43a4f4dfa05fd8cd0
  		goto out;
  
  free_buf:
-@@ -947,7 +933,7 @@ static ssize_t port_fops_splice_write(struct pipe_inode_info *pipe,
+@@ -955,7 +941,7 @@ static ssize_t port_fops_splice_write(struct pipe_inode_info *pipe,
  	ret = __splice_from_pipe(pipe, &sd, pipe_to_sg);
  	pipe_unlock(pipe);
  	if (likely(ret > 0))
@@ -98,7 +98,7 @@ index 76f934b5d84bea74277313f7e7fd584129bb6777..62c70db44dc6b6c43a4f4dfa05fd8cd0
  
  	if (unlikely(ret <= 0))
  		free_buf(buf, true);
-@@ -1108,20 +1094,55 @@ static ssize_t put_chars(u32 vtermno, const u8 *buf, size_t count)
+@@ -1116,20 +1102,55 @@ static ssize_t put_chars(u32 vtermno, const u8 *buf, size_t count)
  {
  	struct port *port;
  	struct scatterlist sg[1];
@@ -162,7 +162,7 @@ index 76f934b5d84bea74277313f7e7fd584129bb6777..62c70db44dc6b6c43a4f4dfa05fd8cd0
  	return ret;
  }
  
-@@ -1212,9 +1233,13 @@ static int init_port_console(struct port *port)
+@@ -1220,9 +1241,13 @@ static int init_port_console(struct port *port)
  	 * pointers.  The final argument is the output buffer size: we
  	 * can do any size, so we put PAGE_SIZE here.
  	 */
@@ -177,7 +177,7 @@ index 76f934b5d84bea74277313f7e7fd584129bb6777..62c70db44dc6b6c43a4f4dfa05fd8cd0
  
  	port->cons.vtermno = ret;
  	port->cons.hvc = hvc_alloc(port->cons.vtermno, 0, &hv_ops, PAGE_SIZE);
-@@ -1224,7 +1249,7 @@ static int init_port_console(struct port *port)
+@@ -1232,7 +1257,7 @@ static int init_port_console(struct port *port)
  			"error %d allocating hvc for port\n", ret);
  		port->cons.hvc = NULL;
  		ida_free(&vtermno_ida, port->cons.vtermno);
@@ -186,7 +186,7 @@ index 76f934b5d84bea74277313f7e7fd584129bb6777..62c70db44dc6b6c43a4f4dfa05fd8cd0
  	}
  	spin_lock_irq(&pdrvdata_lock);
  	list_add_tail(&port->cons.list, &pdrvdata.consoles);
-@@ -1235,6 +1260,11 @@ static int init_port_console(struct port *port)
+@@ -1243,6 +1268,11 @@ static int init_port_console(struct port *port)
  	send_control_msg(port, VIRTIO_CONSOLE_PORT_OPEN, 1);
  
  	return 0;
@@ -198,7 +198,7 @@ index 76f934b5d84bea74277313f7e7fd584129bb6777..62c70db44dc6b6c43a4f4dfa05fd8cd0
  }
  
  static ssize_t show_port_name(struct device *dev,
-@@ -1338,6 +1368,7 @@ static int add_port(struct ports_device *portdev, u32 id)
+@@ -1346,6 +1376,7 @@ static int add_port(struct ports_device *portdev, u32 id)
  	port->name = NULL;
  	port->inbuf = NULL;
  	port->cons.hvc = NULL;
@@ -206,7 +206,7 @@ index 76f934b5d84bea74277313f7e7fd584129bb6777..62c70db44dc6b6c43a4f4dfa05fd8cd0
  	port->async_queue = NULL;
  
  	port->cons.ws.ws_row = port->cons.ws.ws_col = 0;
-@@ -1448,6 +1479,8 @@ static void remove_port(struct kref *kref)
+@@ -1456,6 +1487,8 @@ static void remove_port(struct kref *kref)
  
  	port = container_of(kref, struct port, kref);
  

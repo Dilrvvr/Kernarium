@@ -9,10 +9,10 @@ Apply the reviewed final-state topic without intermediate churn.
  1 file changed, 14 insertions(+), 3 deletions(-)
 
 diff --git a/mm/filemap.c b/mm/filemap.c
-index 1a035881060906d46ff279e8c55944d97742aa64..1c47783bda99b2d6cad06a78e291f70ffa3f799b 100644
+index bce22528ff6b70a64b9e5bf3c01ee9c2b0177621..784001b92a6ceb1514bf4d59c174548cf94584df 100644
 --- a/mm/filemap.c
 +++ b/mm/filemap.c
-@@ -4692,13 +4692,24 @@ SYSCALL_DEFINE4(cachestat, unsigned int, fd,
+@@ -4707,13 +4707,24 @@ SYSCALL_DEFINE4(cachestat, unsigned int, fd,
  	if (flags != 0)
  		return -EINVAL;
  

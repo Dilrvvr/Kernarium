@@ -1835,6 +1835,52 @@ uml_add_integration_test(
     RESOURCE_GROUPS cpus:4
 )
 
+# Faults of the Virtio-GPU's host, on an in-process device: a backend lost
+# while resources are being created fails every creation at once with no
+# handle and no reference kept, and a vCPU held back while it runs a CRTC's
+# vblank timer leaves a restart from another vCPU on the current vblank.
+uml_add_freestanding_cxx_payload(
+    UML_GUEST_VIRTGPU_HOST_FAULT_INIT
+    guest-virtgpu-host-fault-init
+    kernel/virtgpu_host_fault_init.cpp
+    COMMENT "Building the freestanding arm64 init of the virtio-gpu host-fault tests"
+    ARCH_OPTIONS -march=armv8-a
+)
+add_executable(uml_virtgpu_host_fault_tests kernel/virtgpu_host_fault_tests.cpp)
+target_include_directories(
+    uml_virtgpu_host_fault_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/emulator/src
+)
+target_link_libraries(
+    uml_virtgpu_host_fault_tests
+    PRIVATE UML::BootInitramfs UML::Emulator UML::VhostUserTransport
+)
+target_link_options(
+    uml_virtgpu_host_fault_tests
+    PRIVATE "LINKER:-export_dynamic" "LINKER:-force_load,$<TARGET_FILE:uml_emulator>"
+)
+add_dependencies(uml_virtgpu_host_fault_tests "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
+add_dependencies(integration-test-binaries uml_virtgpu_host_fault_tests)
+foreach(_uml_case IN ITEMS backend-loss vblank-restart)
+    if(_uml_case STREQUAL "backend-loss")
+        set(_uml_case_argument loss)
+    else()
+        set(_uml_case_argument vblank)
+    endif()
+    uml_add_integration_test(
+        NAME guest-virtgpu-${_uml_case}
+        COMMAND uml_virtgpu_host_fault_tests
+            ${_uml_case_argument}
+            ${_uml_vhost_user_round_trips_kernel}
+            ${UML_GUEST_VIRTGPU_HOST_FAULT_INIT}
+            ${CMAKE_CURRENT_BINARY_DIR}/virtgpu-host-fault
+        LABELS guest;kernel
+        TIMEOUT 300
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4
+    )
+endforeach()
+
 # A suspend that takes a vhost-user backend request inside a ring disable's
 # reply wait still ends at its RTC alarm: the irq_work that delivers the
 # request runs inside the suspend and must find the request socket still

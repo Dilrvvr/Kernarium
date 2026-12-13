@@ -77,7 +77,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  2 files changed, 149 insertions(+), 3 deletions(-)
 
 diff --git a/fs/ext4/ext4.h b/fs/ext4/ext4.h
-index dae7fb8bc598e32311f4c64524709923805d94d1..1c1ccadc49a130baae9356448116e8869e1ea34c 100644
+index dc7232e8e8315fe2dcdc7d897fc3cbfd9c7e1aeb..95c3b76392a72375f651a28249718375c1dfaa8e 100644
 --- a/fs/ext4/ext4.h
 +++ b/fs/ext4/ext4.h
 @@ -3542,6 +3542,18 @@ struct ext4_group_info {

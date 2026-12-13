@@ -390,10 +390,10 @@ index fc13ce83dcf8fbd119e4915d4a904089cd677c8e..da7d5a81db003f8572aafbaccc580c29
  
  #endif
 diff --git a/include/linux/io_uring_types.h b/include/linux/io_uring_types.h
-index bdfc3cf7d989d01076870117081947112f646af5..b46b7c20704b89ef67da23ca7f680588c81e6d49 100644
+index 5d00cc2d396a24ab7caebfe2c1a06de04f7e9a3e..8974d4a60f0113d12482c5d6fcf472082722ea90 100644
 --- a/include/linux/io_uring_types.h
 +++ b/include/linux/io_uring_types.h
-@@ -91,6 +91,10 @@ struct io_mapped_region {
+@@ -90,6 +90,10 @@ struct io_mapped_region {
  	void			*ptr;
  	unsigned		nr_pages;
  	unsigned		flags;
@@ -511,10 +511,10 @@ index 76001e9ba04f1c116c92b3b76f43d45464a00f36..909561b73db0ee6d391c6e9a965bcd75
  # whether the data caches are aliased (VIVT or VIPT with dcache
  # aliasing) need to select this.
 diff --git a/mm/vma.c b/mm/vma.c
-index d1627a8ef32b128af71db3450f94af919c7c2cef..f8b709c027c6fe957d090554faf1d194e4ce8abf 100644
+index 759a963c7b12b4868edf9d3b4efba15ecfa40035..cc1f4c21737ad8b2b8f43a7b8f0a68dff113fce3 100644
 --- a/mm/vma.c
 +++ b/mm/vma.c
-@@ -1306,6 +1306,7 @@ static void vms_complete_munmap_vmas(struct vma_munmap_struct *vms,
+@@ -1335,6 +1335,7 @@ static void vms_complete_munmap_vmas(struct vma_munmap_struct *vms,
  {
  	struct vm_area_struct *vma;
  	struct mm_struct *mm;
@@ -522,7 +522,7 @@ index d1627a8ef32b128af71db3450f94af919c7c2cef..f8b709c027c6fe957d090554faf1d194
  
  	mm = current->mm;
  	mm->map_count -= vms->vma_count;
-@@ -1331,10 +1332,14 @@ static void vms_complete_munmap_vmas(struct vma_munmap_struct *vms,
+@@ -1360,10 +1361,14 @@ static void vms_complete_munmap_vmas(struct vma_munmap_struct *vms,
  
  	/* Remove and clean up vmas */
  	mas_set(mas_detach, 0);
@@ -538,7 +538,7 @@ index d1627a8ef32b128af71db3450f94af919c7c2cef..f8b709c027c6fe957d090554faf1d194
  	validate_mm(mm);
  	if (vms->unlock)
  		mmap_read_unlock(mm);
-@@ -2808,6 +2813,8 @@ unsigned long mmap_region(struct file *file, unsigned long addr,
+@@ -2874,6 +2879,8 @@ unsigned long mmap_region(struct file *file, unsigned long addr,
  	}
  
  	ret = __mmap_region(file, addr, len, vm_flags, pgoff, uf);

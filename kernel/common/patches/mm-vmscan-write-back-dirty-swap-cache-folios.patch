@@ -19,7 +19,7 @@ already selects for every non-shmem mapping.
  1 file changed, 8 insertions(+), 1 deletion(-)
 
 diff --git a/mm/vmscan.c b/mm/vmscan.c
-index 2c66fbcd6e84504d308e8f36be01cf5c5c60cb8f..1838eb4c5a712af0b698969b39fb391ca00537f1 100644
+index 8556318ff721dcab0086298612d05180cc623e95..d2e01856bc6d3660bb581d3e99eda51715ed4f56 100644
 --- a/mm/vmscan.c
 +++ b/mm/vmscan.c
 @@ -711,7 +711,14 @@ static pageout_t pageout(struct folio *folio, struct address_space *mapping,

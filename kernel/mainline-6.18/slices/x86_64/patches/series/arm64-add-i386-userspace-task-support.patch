@@ -2551,7 +2551,7 @@ index 705b9ca9d065199f8c0e288e93eccbccf50dd8d2..3578f84851a571004edecacfae919460
  {
  	current->thread.arch.tpidr_el0 = tls;
 diff --git a/arch/um/kernel/skas/syscall.c b/arch/um/kernel/skas/syscall.c
-index 1309cdaa33ac42c16fc89916d61d7cb64690347e..dbd286c05aaebd6ca678e31dcb4ceb037d17b740 100644
+index a3f6798dfc469e038e4f01fa301a3159371106bb..b4af4e470d1c0ba7515ac64ccd589c815f9f9b05 100644
 --- a/arch/um/kernel/skas/syscall.c
 +++ b/arch/um/kernel/skas/syscall.c
 @@ -6,6 +6,7 @@
@@ -2654,10 +2654,10 @@ index 2333d70802e4457dfa61a142230fbfc477c43ca4..403023f33755275ac70a5e8d5b89b463
 +obj-$(CONFIG_SYSCALL_USER_DISPATCH) 	+= syscall_user_dispatch.o
  obj-$(CONFIG_VIRT_XFER_TO_GUEST_WORK)	+= virt.o
 diff --git a/net/ethtool/ioctl.c b/net/ethtool/ioctl.c
-index 9431e305b2333f4e99464f59ff3d591c4a658d2a..27f7331a7aa615ca269c838118a54bc2d86c4f1b 100644
+index cb5d9108445893ecdb122522561582c4722e6b6b..5cccbc8f24f1a7c5d0e02ebae0031e468543ebb4 100644
 --- a/net/ethtool/ioctl.c
 +++ b/net/ethtool/ioctl.c
-@@ -844,6 +844,7 @@ ethtool_rxnfc_copy_from_compat(struct ethtool_rxnfc *rxnfc,
+@@ -855,6 +855,7 @@ ethtool_rxnfc_copy_from_compat(struct ethtool_rxnfc *rxnfc,
  	 * On non-x86, no conversion should be needed.
  	 */
  	BUILD_BUG_ON(!IS_ENABLED(CONFIG_X86_64) &&

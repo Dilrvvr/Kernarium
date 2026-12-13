@@ -64,10 +64,10 @@ index d2e1788a82270a9b70cac3a0db0f74864ae5e3c4..437406234ab21926b4099e0b3cedb573
  	virtgpu_fence.o virtgpu_object.o virtgpu_debugfs.o virtgpu_plane.o \
  	virtgpu_ioctl.o virtgpu_prime.o virtgpu_trace_points.o virtgpu_submit.o
 diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
-index 8575c7787fc3695ac4dde86d81bffdd2f3afde18..60efab16c485afaa0f2b6aab2499e318c7f4092a 100644
+index d52f35a09a1b020b0e2cfd56eba76474b80772c6..744851c1830446342ce693c33ff0f64f3493cb8a 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_drv.h
 +++ b/drivers/gpu/drm/virtio/virtgpu_drv.h
-@@ -522,6 +522,10 @@ int virtgpu_dma_buf_import_sgt(struct virtio_gpu_mem_entry **ents,
+@@ -524,6 +524,10 @@ int virtgpu_dma_buf_import_sgt(struct virtio_gpu_mem_entry **ents,
  /* virtgpu_debugfs.c */
  void virtio_gpu_debugfs_init(struct drm_minor *minor);
  
@@ -323,7 +323,7 @@ index 0000000000000000000000000000000000000000..d05897adcb0444cd58813f61654b71ad
 +}
 +EXPORT_SYMBOL_GPL(virtio_gpu_host_blob_export);
 diff --git a/drivers/gpu/drm/virtio/virtgpu_kms.c b/drivers/gpu/drm/virtio/virtgpu_kms.c
-index 4a25347734fda44e776f21e129e2ca264b10845d..34bd7b36a488478f23b596c9526f267d8b2189b2 100644
+index 01ea5cd5ea7f1380ba7194c743f3cd7c90e7d0e3..becc04c04a652a60570dbe3a82f6c8aafb6fa209 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_kms.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_kms.c
 @@ -259,6 +259,13 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)

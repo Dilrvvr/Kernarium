@@ -62,10 +62,10 @@ index be0f75d0a30993ac1711d88d27fae2ae06fa4508..3fb23746aed378c5f900c6a328d9267c
  						mode_cmd->pixel_format))
  		return ERR_PTR(-ENOENT);
 diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
-index 1b673caff4deee7ccd73ccc34dea45096841cb17..267fbc9bc68637e3dc1f7b11f91213e7f94c28eb 100644
+index 93488a0e811281525651e435dd363f69ce29d8c3..c366c84fc819b37bbcc8f51ff29139f44f5be016 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_drv.h
 +++ b/drivers/gpu/drm/virtio/virtgpu_drv.h
-@@ -600,6 +600,7 @@ void virtio_gpu_modeset_fini(struct virtio_gpu_device *vgdev);
+@@ -602,6 +602,7 @@ void virtio_gpu_modeset_fini(struct virtio_gpu_device *vgdev);
  
  /* virtgpu_plane.c */
  uint32_t virtio_gpu_translate_format(uint32_t drm_fourcc);

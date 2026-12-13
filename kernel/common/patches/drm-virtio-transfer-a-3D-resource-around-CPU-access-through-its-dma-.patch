@@ -49,7 +49,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  3 files changed, 109 insertions(+)
 
 diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
-index 60efab16c485afaa0f2b6aab2499e318c7f4092a..123d40174886823dd0994e892be6f3d71c4f1c13 100644
+index 744851c1830446342ce693c33ff0f64f3493cb8a..6e0248eb416becc61c14436b544240dab1d139bc 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_drv.h
 +++ b/drivers/gpu/drm/virtio/virtgpu_drv.h
 @@ -118,6 +118,13 @@ struct virtio_gpu_object {

@@ -89,7 +89,7 @@ index ecfe51a192af0becae2abed3b14672c312230151..d6a1143f293425b24c9ed4cc0f9fda13
  
  /** FUSE folio descriptor */
 diff --git a/fs/fuse/dev.c b/fs/fuse/dev.c
-index 7c884532d9e736df7f715b749b157a7c8180d39f..18eabade80a9a8178ebeeb000d8c02312f2836ce 100644
+index edeecb1e41e9e5fd540be1314d6ab3da8492a7aa..b2182d4d6b4cffc59835bc4aa2096861a9aad700 100644
 --- a/fs/fuse/dev.c
 +++ b/fs/fuse/dev.c
 @@ -24,6 +24,7 @@
@@ -100,7 +100,7 @@ index 7c884532d9e736df7f715b749b157a7c8180d39f..18eabade80a9a8178ebeeb000d8c0231
  
  #include "fuse_trace.h"
  
-@@ -2285,6 +2286,19 @@ static ssize_t fuse_dev_do_write(struct fuse_dev *fud,
+@@ -2296,6 +2297,19 @@ static ssize_t fuse_dev_do_write(struct fuse_dev *fud,
  		err = fuse_copy_out_args(cs, req->args, nbytes);
  	fuse_copy_finish(cs);
  
@@ -121,7 +121,7 @@ index 7c884532d9e736df7f715b749b157a7c8180d39f..18eabade80a9a8178ebeeb000d8c0231
  	clear_bit(FR_LOCKED, &req->flags);
  	if (!fpq->connected)
 diff --git a/fs/fuse/dir.c b/fs/fuse/dir.c
-index a013fad843b2cdbb55827ca1de07f78b2a9ddccc..e0862f66770e82367085b55e504b23710a9c594d 100644
+index 757848eea67843e67933985b053122dff0561945..d8998d841269697753b80755852c3f2878dc699f 100644
 --- a/fs/fuse/dir.c
 +++ b/fs/fuse/dir.c
 @@ -340,12 +340,60 @@ static struct vfsmount *fuse_dentry_automount(struct path *path)
