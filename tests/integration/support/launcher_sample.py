@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Best-effort stack evidence from a launcher owned by an integration row."""
 
+from __future__ import annotations
+
 import shutil
 import subprocess
 import sys

@@ -4,8 +4,9 @@ directory it runs from, its arguments, and the watch over it.
 
 tradefed writes its results and logs below the directory that holds the suite,
 so a campaign runs it from a directory of its own whose `android-cts` links to
-the package's read-only parts. Its `adb` refuses `kill-server`: the run uses
-the shared adb server. Its `aapt` and `aapt2` are aapt_badging.py.
+the package's read-only parts (`testcases` through `link_testcases`). Its `adb`
+refuses `kill-server`: the run uses the shared adb server. Its `aapt` and
+`aapt2` are aapt_badging.py.
 """
 
 from __future__ import annotations
@@ -47,6 +48,35 @@ def script(path: Path, text: str) -> None:
     path.chmod(0o755)
 
 
+def jar_directories(source: Path) -> set[Path]:
+    """The directories below `source` with a jar somewhere under them."""
+    found: set[Path] = set()
+    for directory, _, files in os.walk(source):
+        if any(name.endswith(".jar") for name in files):
+            path = Path(directory)
+            while path != source and path not in found:
+                found.add(path)
+                path = path.parent
+    return found
+
+
+def link_testcases(source: Path, target: Path) -> None:
+    """The package's testcases for tools/cts-tradefed, whose `find` for the
+    test jars follows no link: `target` and every directory that leads to a jar
+    are the campaign's own, and every other entry is a link into `source`."""
+    real = jar_directories(source)
+    pending = [source]
+    while pending:
+        directory = pending.pop()
+        own = target / directory.relative_to(source)
+        own.mkdir()
+        for entry in directory.iterdir():
+            if entry in real:
+                pending.append(entry)
+            else:
+                (own / entry.name).symlink_to(entry)
+
+
 def install_tools(directory: Path, adb: str, cts: Path) -> tuple[Path, Path]:
     """The campaign's shim and suite directories: (PATH entry, suite root)."""
     shim = directory / "shim"
@@ -67,7 +97,14 @@ def install_tools(directory: Path, adb: str, cts: Path) -> tuple[Path, Path]:
         link = suite / part
         if link.is_symlink():
             link.unlink()
-        if (cts / part).exists():
+        elif part == "testcases" and link.is_dir():
+            # An earlier run's: rmtree removes its links and follows none.
+            shutil.rmtree(link)
+        if not (cts / part).exists():
+            continue
+        if part == "testcases":
+            link_testcases((cts / part).resolve(), link)
+        else:
             link.symlink_to((cts / part).resolve())
     return shim, directory / "cts-root"
 
