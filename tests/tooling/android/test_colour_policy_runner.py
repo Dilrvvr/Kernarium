@@ -40,6 +40,12 @@ PQ = 0x09C60000
 HLG = 0x0A060000
 SCRGB = 0x18810000
 UNKNOWN = 0
+# The launcher's log as init's actions print in it, with and without the wide-colour trigger.
+INERT_LOG = "[    0.516220][    T1] init: processing action (early-init) from (/init.rc:15)\n"
+WIDE_LOG = INERT_LOG + (
+    "[    0.901369][    T1] init: processing action (ro.boot.kernarium.wide_colour=1 && early-init) "
+    "from (/vendor/etc/init/init.kernarium.rc:35)\n"
+)
 RED = (255, 0, 0)
 RED_P3 = (234, 51, 35)
 SPACES = {
@@ -91,12 +97,13 @@ def make_scene(
         frames,
         said if said is not None else description(),
         decisions or [],
+        label.startswith(runner.NIGHT),
     )
 
 
 def make_boot(name: str, scenes: list, **changes) -> runner.Boot:
     boot = runner.Boot(name)
-    boot.switch, boot.wide = "1", "true"
+    boot.wide, boot.composer_started = "true", True
     boot.screen = extension.Screen(
         ["NATIVE", "SRGB"], True, {"hdr10": False, "hlg": False}, {"SDR"}
     )
@@ -104,7 +111,7 @@ def make_boot(name: str, scenes: list, **changes) -> runner.Boot:
     boot.colour_lines = [
         "colour: display 0: parsed modes NATIVE, listed modes NATIVE,SRGB, HDR types -"
     ]
-    boot.log = ""
+    boot.log = WIDE_LOG
     boot.scenes = scenes
     boot.timeline = [(0.0, description())]
     return dataclasses.replace(boot, **changes)
@@ -119,7 +126,7 @@ def inert_scenes() -> list:
 
 
 def inert_boot(**changes) -> runner.Boot:
-    boot = make_boot("inert", inert_scenes(), switch="", wide="", colour_lines=[])
+    boot = make_boot("inert", inert_scenes(), wide="", colour_lines=[], log=INERT_LOG)
     return dataclasses.replace(boot, **changes)
 
 
@@ -249,6 +256,27 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(runner.MODE_LINE.match(lines[1]).group(1), "DISPLAY_P3")
         self.assertEqual(runner.LAYER_LINE.match(lines[2]).group(4), "client, standard")
 
+    def test_the_followed_log(self) -> None:
+        boot = runner.Boot("srgb")
+        runner.read_composer_log(
+            boot,
+            "--------- beginning of main\n"
+            "I/drmhwc  (  438): hwc3-drm starting up\n"
+            "I/drmhwc  (  438): colour: display 0: parsed modes NATIVE, listed modes NATIVE,SRGB, "
+            "HDR types -\n",
+        )
+        self.assertTrue(boot.composer_started)
+        self.assertTrue(runner.CREATION_LINE.match(boot.colour_lines[0]))
+        runner.read_composer_log(boot, "I/drmhwc  (  438): colour: mode SRGB\n")
+        self.assertFalse(boot.composer_started)
+
+    def test_night_light_in_the_colour_services_dump(self) -> None:
+        dump = "Night display:\n    Activated: true\n    Color temp: 2850\n"
+        self.assertTrue(runner.NIGHT_ACTIVE.search(dump))
+        self.assertFalse(runner.NIGHT_ACTIVE.search(dump.replace("true", "false")))
+        other = "Night display:\n    Activated: false\nGlobal saturation:\n    Activated: true\n"
+        self.assertFalse(runner.NIGHT_ACTIVE.search(other))
+
     def test_a_pixel_is_read_from_bgrx(self) -> None:
         frame = bytes(range(16))
         self.assertEqual(runner.colour_of_pixel(frame, 2, (1, 1)), (14, 13, 12))
@@ -293,7 +321,9 @@ class RowATests(unittest.TestCase):
     def test_each_way_it_is_not_inert(self) -> None:
         baseline = inert_boot(name="baseline", scenes=[])
         for inert in (
-            inert_boot(switch="1"),
+            inert_boot(log=WIDE_LOG),
+            inert_boot(log=""),
+            inert_boot(composer_started=False),
             inert_boot(wide="true"),
             inert_boot(colour_lines=["colour: mode NATIVE"]),
             inert_boot(frames=extension.Frames(("a", "b"), "d", 9, 9, 9, (("d", 9),))),
@@ -321,7 +351,7 @@ class RowBTests(unittest.TestCase):
         self.assertTrue(self.problems(boot))
 
     def test_the_switches(self) -> None:
-        self.assertTrue(self.problems(srgb_boot(switch="")))
+        self.assertTrue(self.problems(srgb_boot(log=INERT_LOG)))
         self.assertTrue(self.problems(srgb_boot(wide="")))
         self.assertTrue(self.problems(srgb_boot(colour_lines=[])))
 
@@ -345,8 +375,16 @@ class RowBTests(unittest.TestCase):
         self.assertTrue(self.problems(boot))
 
     def test_night_light_composes_as_the_baseline(self) -> None:
-        boot = changed(srgb_boot(), runner.NIGHT + "srgb", composition={0: "DEVICE"})
+        night = runner.NIGHT + "srgb"
+        boot = changed(srgb_boot(), night, composition={0: "DEVICE"})
         self.assertIn("baseline", "".join(self.problems(boot)))
+        self.assertIn("client target", "".join(self.problems(boot)))
+        self.assertIn(
+            "did not engage",
+            "".join(self.problems(changed(srgb_boot(), night, night_light=False))),
+        )
+        inert = changed(inert_boot(), night, night_light=False)
+        self.assertIn("did not engage", "".join(runner.row_b(inert, srgb_boot())))
 
     def test_the_brightness_and_the_patch(self) -> None:
         boot = srgb_boot()
@@ -368,7 +406,7 @@ class RowBTests(unittest.TestCase):
             self.assertIn("decided", "".join(self.problems(boot)))
 
     def test_the_host_descriptions(self) -> None:
-        log = (
+        log = WIDE_LOG + (
             "Virtio-GPU: scanout 0 frame description from flush 1 (the first since reset): "
             "colorimetry=0 metadata=none\n"
         )

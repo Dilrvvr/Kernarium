@@ -9,22 +9,26 @@ SurfaceFlinger composed each layer as and in which colour mode, the composer's
 decision lines, the host's frame descriptions and the scanout of the patch of
 sRGB red over the launcher's VNC display. The rows:
 
-- A  without the argument the image is inert: the switch and SurfaceFlinger's
-     wide-colour property are unset, the composer logs no colour line, and the
-     boot animation's held frames and the screen after boot equal the accepted
-     release's pixel for pixel. The composition types of every scene are the
-     stock baseline;
+- A  without the argument the image is inert: init does not run the wide-colour
+     trigger, SurfaceFlinger's wide-colour property is unset, the composer logs
+     no colour line, and the boot animation's held frames and the screen after
+     boot equal the accepted release's pixel for pixel. The composition types of
+     every scene are the stock baseline;
 - B  with the argument on an sRGB screen: the composer lists NATIVE and SRGB
      only and no HDR type; full-screen sRGB and UNKNOWN layers stay on a plane;
      Display P3, PQ, HLG, extended-range and dimmed layers are the client's;
-     the P3 patch reaches the scanout converted to sRGB; Night Light composes
-     as in the baseline;
+     the P3 patch reaches the scanout converted to sRGB; Night Light flattens
+     to the client target as in the baseline;
 - C  on a Display P3 screen: DISPLAY_P3 and DCI_P3 are listed, a P3 layer moves
      SurfaceFlinger to DISPLAY_P3, and in every frame sampled the patch is the
      encoding the frame's description states;
 - D  on HDR screens (PQ, HLG, both): the HDR types listed are the screen's, the
      SYSTEM output type appears with them, PQ and HLG frames carry metadata of
      their transfer and the first SDR frame after them is described as sRGB SDR.
+
+The switch itself is a vendor property a shell cannot read: the composer's line
+for its display says it read 1. That line is logged once and soon leaves the log
+buffer, so the composer's log is followed from the moment adb connects.
 
 The host's log is the only record of the descriptions, and it thins itself
 after 32 changes, so a boot that reaches that fails. A frame is compared with
@@ -68,7 +72,12 @@ DEFAULT_VNC_PORT = 5999
 VNC_OFFSET = 1
 
 TOOL = "kernarium_colour_layers"
-SWITCH_PROPERTY = "vendor.hwc.drm.kernarium_colour"
+# init's lines in the launcher's log.
+INIT_ACTIONS = "init: processing action (early-init)"
+WIDE_TRIGGER = "init: processing action (ro.boot.kernarium.wide_colour=1 && early-init)"
+# The composer's first line: a log that has it has the line for the display too.
+COMPOSER_STARTED = "hwc3-drm starting up"
+NIGHT_ACTIVE = re.compile(r"^Night display:\n\s*Activated: true$", re.MULTILINE)
 WIDE_PROPERTY = "ro.surface_flinger.has_wide_color_display"
 # DRM_MODE_COLORIMETRY_* as the host's description carries them.
 COLORIMETRY_DEFAULT = 0
@@ -212,13 +221,14 @@ class Scene:
     # The descriptions in force when the last frame of the scene was read.
     description: extension.Description | None
     decisions: list[str]  # the composer's colour lines of this scene
+    night_light: bool = False  # the colour service said it was active
 
 
 @dataclasses.dataclass
 class Boot:
     name: str
-    switch: str = ""
     wide: str = ""
+    composer_started: bool = False  # the followed log has the composer's first line
     screen: extension.Screen | None = None
     hdr_types: set[int] = dataclasses.field(default_factory=set)
     frames: extension.Frames = dataclasses.field(default_factory=extension.Frames)
@@ -275,6 +285,11 @@ def parse_hdr_types(dump: str) -> set[int]:
 
 def parse_colour_lines(logcat: str) -> list[str]:
     return [line[line.index("colour: ") :] for line in logcat.splitlines() if "colour: " in line]
+
+
+def read_composer_log(boot: Boot, text: str) -> None:
+    boot.composer_started = COMPOSER_STARTED in text
+    boot.colour_lines = parse_colour_lines(text)
 
 
 def colour_of_pixel(frame: bytes, width: int, point: tuple[int, int]) -> tuple[int, int, int]:
@@ -359,13 +374,30 @@ def reason_problems(boot: Boot, scene: Scene) -> list[str]:
     return problems
 
 
+def night_problems(stock: Scene | None, scene: Scene) -> list[str]:
+    """Night Light is SurfaceFlinger's: the policy composes it as the stock composer does."""
+    where = f"srgb {scene.label}"
+    if not stock or not stock.night_light or not scene.night_light:
+        return [f"{where}: Night Light did not engage in both boots"]
+    problems = []
+    if set(scene.composition.values()) != {"CLIENT"}:
+        problems.append(f"{where}: {scene.composition} is not flattened to the client target")
+    if scene.composition != stock.composition:
+        problems.append(f"{where}: {scene.composition} is not the baseline's {stock.composition}")
+    return problems
+
+
 def row_a(baseline: Boot, inert: Boot) -> list[str]:
     problems = extension.same_frames(baseline, inert)
     for boot in (baseline, inert):
         if not boot.frames.held or boot.frames.screen is None:
             problems.append(f"{boot.name}: no held boot frame or no screen frame")
-    if inert.switch or inert.wide == "true":
-        problems.append(f"inert: the properties are {inert.switch!r} and {inert.wide!r}, not unset")
+    if INIT_ACTIONS not in inert.log or not inert.composer_started:
+        problems.append("inert: init's actions or the composer's start were not captured")
+    if WIDE_TRIGGER in inert.log:
+        problems.append("inert: init ran the wide-colour trigger")
+    if inert.wide == "true":
+        problems.append(f"inert: {WIDE_PROPERTY} is true")
     if inert.colour_lines:
         problems.append(f"inert: the composer logged {inert.colour_lines[0]!r}")
     return problems + shown_problems(inert, SCENES_B)
@@ -385,14 +417,10 @@ def row_b(inert: Boot, srgb: Boot) -> list[str]:
         for description in extension.parse_descriptions(srgb.log)
         if not description.sdr
     ]
-    baseline = {scene.label: scene.composition for scene in inert.scenes}
+    baseline = {scene.label: scene for scene in inert.scenes}
     for scene in srgb.scenes:
         if scene.label.startswith(NIGHT):
-            if scene.composition != baseline.get(scene.label):
-                problems.append(
-                    f"srgb {scene.label}: {scene.composition} is not the baseline's "
-                    f"{baseline.get(scene.label)}"
-                )
+            problems += night_problems(baseline.get(scene.label), scene)
             continue
         required = [(layer, "DEVICE") for layer in ON_PLANE_B.get(scene.label, ())]
         required += [(layer, "CLIENT") for layer in BY_CLIENT_B.get(scene.label, ())]
@@ -411,10 +439,10 @@ def row_b(inert: Boot, srgb: Boot) -> list[str]:
 
 def switched_on(boot: Boot) -> list[str]:
     problems = []
-    if boot.switch != "1" or boot.wide != "true":
-        problems.append(
-            f"{boot.name}: the properties are {boot.switch!r} and {boot.wide!r}, not 1 and true"
-        )
+    if WIDE_TRIGGER not in boot.log:
+        problems.append(f"{boot.name}: init did not run the wide-colour trigger")
+    if boot.wide != "true":
+        problems.append(f"{boot.name}: {WIDE_PROPERTY} is {boot.wide!r}, not true")
     if not any(CREATION_LINE.match(line) for line in boot.colour_lines):
         problems.append(f"{boot.name}: the composer logged no line for its display")
     if not boot.screen or not boot.screen.wide_colour:
@@ -572,6 +600,38 @@ class SceneSampler(threading.Thread):
         self.join(timeout=extension.GRAB_SECONDS + 10)
 
 
+def follow_composer_log(
+    device: guest_proc.Device,
+    adb: str,
+    serial: str,
+    path: pathlib.Path,
+    guest: subprocess.Popen,
+    seconds: float,
+) -> subprocess.Popen:
+    """Write the composer's log to path from the moment adb connects."""
+    deadline = time.monotonic() + seconds
+    while not device.connect():
+        if guest.poll() is not None or time.monotonic() > deadline:
+            raise Failure("adb did not connect to the guest")
+        time.sleep(1)
+    with open(path, "wb") as output:
+        return subprocess.Popen(
+            [adb, "-s", serial, "logcat", "-v", "brief", "-s", "drmhwc"],
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+
+
+def stop_process(process: subprocess.Popen) -> None:
+    process.terminate()
+    try:
+        process.wait(timeout=TOOL_SECONDS)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=TOOL_SECONDS)
+
+
 def read_line(process: subprocess.Popen, seconds: float) -> str:
     assert process.stdout
     ready, _, _ = select.select([process.stdout], [], [], seconds)
@@ -584,8 +644,12 @@ def show_scene(
     name = label.removeprefix(NIGHT)
     night = name != label
     if night:
+        # The colour service serves Night Light only once setup is complete, which a fresh data disk
+        # is not.
+        device.shell("settings put secure user_setup_complete 1")
+        time.sleep(4)
         device.shell("settings put secure night_display_activated 1")
-        time.sleep(2)
+        time.sleep(4)
     device.shell("logcat -c")
     process = subprocess.Popen(
         [adb, "-s", serial, "shell", TOOL, name],
@@ -605,6 +669,11 @@ def show_scene(
         time.sleep(HOLD_SECONDS)
         dump = device.run("-s", serial, "shell", "dumpsys SurfaceFlinger", timeout=120).stdout
         composition = parse_composition(dump, [layer.name for layer in shown.layers])
+        night_light = night and bool(
+            NIGHT_ACTIVE.search(
+                device.run("-s", serial, "shell", "dumpsys color_display", timeout=60).stdout
+            )
+        )
         frames = sampler.release()
         sampler.follow_log()
         decisions = parse_colour_lines(
@@ -622,9 +691,8 @@ def show_scene(
         if night:
             device.shell("settings put secure night_display_activated 0")
             time.sleep(2)
-    return Scene(
-        label, shown, composition, parse_current_mode(dump), frames, description, decisions
-    )
+    mode = parse_current_mode(dump)
+    return Scene(label, shown, composition, mode, frames, description, decisions, night_light)
 
 
 def observe(name: str, options: argparse.Namespace, adb: str, scratch: pathlib.Path) -> Boot:
@@ -666,6 +734,8 @@ def observe(name: str, options: argparse.Namespace, adb: str, scratch: pathlib.P
     frames = extension.Sampler(options.vnc_port)
     scene_sampler = SceneSampler(options.vnc_port, log_path, boot)
     guest: subprocess.Popen | None = None
+    composer: subprocess.Popen | None = None
+    composer_path = directory / "composer.log"
     try:
         with open(log_path, "wb") as log:
             guest = subprocess.Popen(
@@ -677,9 +747,11 @@ def observe(name: str, options: argparse.Namespace, adb: str, scratch: pathlib.P
             )
         frames.start()
         device = guest_proc.Device(adb, serial)
+        composer = follow_composer_log(
+            device, adb, serial, composer_path, guest, options.boot_timeout
+        )
         guest_proc.wait_booted(device, options.boot_timeout, guest)
         boot_done = time.monotonic()
-        boot.switch = device.shell(f"getprop {SWITCH_PROPERTY}")
         boot.wide = device.shell(f"getprop {WIDE_PROPERTY}")
         time.sleep(extension.SETTLE_SECONDS + extension.WINDOW_SECONDS + 2)
         boot.frames = extension.frames_from(frames.samples, boot_done)
@@ -690,9 +762,8 @@ def observe(name: str, options: argparse.Namespace, adb: str, scratch: pathlib.P
         boot.hdr_types = parse_hdr_types(
             device.run("-s", serial, "shell", "dumpsys display", timeout=120).stdout
         )
-        boot.colour_lines = parse_colour_lines(
-            device.run("-s", serial, "shell", "logcat -d -s drmhwc", timeout=60).stdout
-        )
+        stop_process(composer)
+        read_composer_log(boot, composer_path.read_text(errors="replace"))
         boot.boot_descriptions = extension.parse_descriptions(log_path.read_text(errors="replace"))
         if scenes:
             device.shell("svc power stayon true")
@@ -705,6 +776,8 @@ def observe(name: str, options: argparse.Namespace, adb: str, scratch: pathlib.P
             frames.stop()
         if scene_sampler.is_alive():
             scene_sampler.stop()
+        if composer is not None:
+            stop_process(composer)
         if guest is not None:
             guest_proc.stop_launcher(guest)
             subprocess.run(
@@ -718,14 +791,16 @@ def observe(name: str, options: argparse.Namespace, adb: str, scratch: pathlib.P
         shutil.rmtree(private, ignore_errors=True)
         if options.evidence and log_path.is_file():
             shutil.copyfile(log_path, options.evidence / f"{name}.log")
+        if options.evidence and composer_path.is_file():
+            shutil.copyfile(composer_path, options.evidence / f"{name}-composer.log")
     boot.log = log_path.read_text(errors="replace")
     return boot
 
 
 def summary(boot: Boot) -> str:
     lines = [
-        f"{boot.name}: {SWITCH_PROPERTY}={boot.switch!r} {WIDE_PROPERTY}={boot.wide!r}; "
-        f"HDR types {sorted(boot.hdr_types)}",
+        f"{boot.name}: wide-colour trigger {'ran' if WIDE_TRIGGER in boot.log else 'not run'}; "
+        f"{WIDE_PROPERTY}={boot.wide!r}; HDR types {sorted(boot.hdr_types)}",
     ]
     if boot.screen:
         lines.append(
@@ -742,6 +817,7 @@ def summary(boot: Boot) -> str:
             f"  scene {scene.label}: composition {scene.composition} mode {scene.mode} "
             f"brightness {scene.shown.brightness} patch {pixels} frames {len(scene.frames)} "
             f"description {scene.description.text if scene.description else None!r}"
+            + (f" night light {scene.night_light}" if scene.label.startswith(NIGHT) else "")
         )
     return "\n".join(lines)
 
