@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 01:21:59 +0900
+Subject: [PATCH] vulkan: do not call a missing query while listing surface
+ formats
+
+vkGetPhysicalDeviceSurfaceFormatsKHR lists R8G8B8_UNORM and
+R8G8B8_SRGB when the allocator offers a 24-bit buffer and the driver
+says it can render into the format. It asked through the driver table's
+core vkGetPhysicalDeviceImageFormatProperties2 entry, which a Vulkan 1.0
+instance does not have, with VK_KHR_get_physical_device_properties2 or
+without. An application with such an instance died calling a null
+pointer wherever the allocator offered such a buffer.
+
+Ask through whichever of the core and KHR entries the instance has, as
+the rest of the loader does, and do not list the format where it has
+neither.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ vulkan/libvulkan/swapchain.cpp | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/vulkan/libvulkan/swapchain.cpp b/vulkan/libvulkan/swapchain.cpp
+index 48e25861324e0c098a078e1f8071880d41a52e76..3c876d1048041798f59ac07c2bfb828b7d225554 100644
+--- a/vulkan/libvulkan/swapchain.cpp
++++ b/vulkan/libvulkan/swapchain.cpp
+@@ -742,6 +742,14 @@ DataSpace GetNativeDataspace(VkColorSpaceKHR colorspace, VkFormat format) {
+ bool SupportsSurfaceFormat(const InstanceDriverTable& driver,
+                            VkPhysicalDevice pdev,
+                            VkFormat format) {
++    // A Vulkan 1.0 instance has no core entry, and it has the KHR one only with
++    // VK_KHR_get_physical_device_properties2. With neither, the driver cannot
++    // be asked, so the format is not listed.
++    if (!driver.GetPhysicalDeviceImageFormatProperties2 &&
++        !driver.GetPhysicalDeviceImageFormatProperties2KHR) {
++        return false;
++    }
++
+     // These are all the flags that ANGLE would use for a framebuffer
+     // (see WindowSurfaceVk::createSwapChain)
+     VkPhysicalDeviceImageFormatInfo2 formatInfo = {};
+@@ -760,7 +768,7 @@ bool SupportsSurfaceFormat(const InstanceDriverTable& driver,
+     properties.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2;
+     properties.pNext = nullptr;
+ 
+-    VkResult result = driver.GetPhysicalDeviceImageFormatProperties2(
++    VkResult result = GetPhysicalDeviceImageFormatProperties2(
+         pdev, &formatInfo, &properties);
+ 
+     return result == VK_SUCCESS;

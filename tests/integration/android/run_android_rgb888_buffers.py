@@ -166,8 +166,9 @@ def parse(output: str) -> Report:
     return report
 
 
-def evaluate(report: Report) -> list[str]:
-    """What is wrong with a report; nothing when it is a proof."""
+def evaluate(report: Report, required: list[str] | None = None) -> list[str]:
+    """What is wrong with a report; nothing when it is a proof of the `required` checks."""
+    required = required_checks() if required is None else required
     if report.final is None:
         stopped = ["the tool printed no last line (it did not finish)"]
         return (
@@ -191,10 +192,10 @@ def evaluate(report: Report) -> list[str]:
     for name, count in seen.items():
         if count > 1:
             problems.append(f"{name} was printed {count} times")
-    for name in required_checks():
+    for name in required:
         if name not in seen:
             problems.append(f"the check {name} has no line")
-    unknown = sorted(set(seen) - set(required_checks()))
+    unknown = sorted(set(seen) - set(required))
     if unknown:
         problems.append("checks the runner does not know: " + ", ".join(unknown))
     if (
@@ -208,21 +209,20 @@ def evaluate(report: Report) -> list[str]:
     return problems
 
 
-def summary(report: Report) -> str:
+def summary(report: Report, required: list[str] | None = None) -> str:
+    required = required_checks() if required is None else required
     lines = [
         f"{check.verdict} {check.name}" + (f": {check.why}" if check.why else "")
         for check in report.checks
     ]
     passed = sum(1 for check in report.checks if check.verdict == "PASS")
-    lines.append(
-        f"{passed} of {len(report.checks)} checks passed ({len(required_checks())} required)"
-    )
+    lines.append(f"{passed} of {len(report.checks)} checks passed ({len(required)} required)")
     return "\n".join(lines)
 
 
-def run_tool(device: guest_proc.Device) -> Report:
+def run_tool(device: guest_proc.Device, tool: str = TOOL) -> Report:
     result = device.run(
-        "-s", device.serial, "shell", f"{TOOL}; echo {EXIT_MARKER}$?", timeout=TOOL_SECONDS
+        "-s", device.serial, "shell", f"{tool}; echo {EXIT_MARKER}$?", timeout=TOOL_SECONDS
     )
     print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
     if result.stderr.strip():
@@ -242,8 +242,10 @@ def check(device: guest_proc.Device) -> None:
         raise Failure("; ".join(problems))
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+def build_parser(
+    default_port: int = DEFAULT_ADB_PORT, description: str | None = None
+) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=description or __doc__.splitlines()[0])
     parser.add_argument(
         "--release", type=pathlib.Path, help="release directory (default: the accepted release)"
     )
@@ -257,7 +259,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--adb-port",
         type=int,
-        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
+        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, default_port),
         help="loopback port the launcher forwards adbd to (default: the guest slot's first port)",
     )
     parser.add_argument("--cpus", type=int, default=4)
@@ -265,13 +267,14 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> int:
-    options = build_parser().parse_args()
+def main(run_check=check, parser=build_parser, prefix: str = "android-rgb888-buffers-") -> int:
+    """Boot the guest (unless --serial names one) and hold `run_check` on it."""
+    options = parser().parse_args()
     adb = shutil.which(options.adb) or options.adb
     guest: subprocess.Popen | None = None
     for name in guest_proc.TERMINATION_SIGNALS:
         signal.signal(name, guest_proc.terminate_on_signal)
-    with tempfile.TemporaryDirectory(prefix="android-rgb888-buffers-") as scratch_name:
+    with tempfile.TemporaryDirectory(prefix=prefix) as scratch_name:
         scratch = pathlib.Path(scratch_name)
         serial = options.serial or f"127.0.0.1:{options.adb_port}"
         log_path = scratch / "launcher.log"
@@ -309,7 +312,7 @@ def main() -> int:
                     )
             device = guest_proc.Device(adb, serial)
             guest_proc.wait_booted(device, options.boot_timeout, guest)
-            check(device)
+            run_check(device)
             print("PASS")
             return 0
         except (Failure, subprocess.TimeoutExpired, OSError) as problem:

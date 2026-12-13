@@ -358,6 +358,30 @@ if(UML_ANDROID_RGB888_BUFFERS_RELEASE AND TARGET uml-darwin-android17)
     )
 endif()
 
+# The image's Vulkan surface formats (kernarium_vk_surface_formats): the loader
+# asks the driver about some formats of a window surface through an entry point
+# that a 1.0 instance does not have, so instances of both versions list the
+# formats and create a swapchain of each. It boots Android with the macOS
+# launcher, so it is opt-in: name the release under test.
+set(UML_ANDROID_VK_SURFACE_FORMATS_RELEASE
+    ""
+    CACHE PATH
+    "Installed Android release directory that the android-vk-surface-formats test boots"
+)
+if(UML_ANDROID_VK_SURFACE_FORMATS_RELEASE AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-vk-surface-formats
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_vk_surface_formats.py
+            --release ${UML_ANDROID_VK_SURFACE_FORMATS_RELEASE}
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+        LABELS guest;boot;android
+        TIMEOUT 3600
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4
+    )
+endif()
+
 # The Virtio-GPU colour extension (kernel/common/gpu/README.md) in an Android
 # guest: with the extension's kernel the guest describes the colour of every
 # frame it commits to the host and the host may offer an EDID with wide-colour
