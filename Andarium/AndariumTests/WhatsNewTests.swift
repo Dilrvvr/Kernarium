@@ -134,8 +134,8 @@ struct WhatsNewTests {
         // build bundles its file.
         let everyBuild = try WhatsNewCatalog.decode(Data(contentsOf: url))
         for (notes, text) in [
-            (everyBuild, "Apps open up to 24% faster than in 1.2."),
-            (releases, "Apps open up to 24% faster than in 1.2. With JIT, they open up to 40% faster, and 32-bit apps run up to 99% faster."),
+            (everyBuild, "Apps open up to 20% faster than in 1.2."),
+            (releases, "Apps open up to 20% faster than in 1.2. With JIT, they open up to 52% faster, and 32-bit apps run up to 91% faster."),
         ] {
             let entries = try #require(notes.first { $0.build == 20 }).entries
             #expect(entries.filter { $0.id == "performance" }.map(\.text) == [text])
