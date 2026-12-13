@@ -54,6 +54,13 @@ baseline and the archive step's record of the same build. Nothing calls it
 yet: it belongs before an application archive, beside
 [`check-embedded-artifacts.py`](../../scripts/check-embedded-artifacts.py).
 
+Its memory rows hold a release as its timed rows do. They score the
+application's whole footprint and the memory the guest has in use, after boot,
+at a workload's steady point and after it closes, and the footprint's peak over
+a session, from captures that the runs record; no runner records them yet. A
+memory row is WORSE only when the difference is also large enough in absolute
+terms, which the manifest's `memory.worseAtLeastMiB` sets.
+
 ## Runners
 
 ```sh

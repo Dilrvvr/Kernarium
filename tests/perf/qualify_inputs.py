@@ -3,7 +3,11 @@
 """Read and check the inputs of the release performance judge.
 
 The manifest (qualification.json, tracked) names the workloads, margins, floors,
-screen profiles and the controlled names of devices, displays and protocols.
+screen profiles and the controlled names of devices, displays and protocols. A
+metric of rule "memory" names a "point" and a "term" of the memory captures
+below, and the manifest's "memory" block holds what all such rows share: the
+MiB a WORSE one needs, the age a session record may have, and each point's
+window.
 Every other file is local: measured numbers never enter the repository. Every
 file is a JSON object; a repeated key, an unknown field or a number that is not
 finite is refused.
@@ -40,7 +44,8 @@ A results file::
 
 A full tier holds, per workload, engine and block, `runsPerArm` runs of each
 arm; a screen holds runs of arm B. The value of an audio metric is
-{"events": N, "activeSeconds": S}. A voided run keeps its record and states
+{"events": N, "activeSeconds": S}; that of a memory metric never stands in
+"values" and comes from the run's "memory". A voided run keeps its record and states
 why in "void": "cause"; its replacement may then repeat its place. A gate is
 true only when it passed: the validity gates of the manifest (and of the
 workload) decide whether a run counts, and a health gate that is false is an
@@ -54,6 +59,34 @@ counted run in the look's blocks, so a decision never carries to other
 measurements: one that names other evidence, or a look the runs do not reach,
 is not applied and holds the run. Decisions may stand in a file of their own,
 with no runs.
+
+A run's "memory" is what the application and its guest held at fixed points.
+An Android guest (andarium) and a Linux guest (deckarium) share one form, and
+only the Android one has "dumpsys"::
+
+    {"build": BUILD,
+     "captures": [{"point": "boot", "steady", "closed" or "end",
+                   "anchorAt": S, "takenAt": S,
+                   "host": {"unit": "B", "at": S, "footprint": N, "peak": N},
+                   "meminfo": {"unit": "kB", "MemTotal": N, "MemAvailable": N},
+                   "dumpsys": {"unit": "K", "zramPhysical": N, "lostRam": N}}]}
+
+"build" is that of the application the captures were read from, and must be the
+run's. Every time is in seconds since the epoch on the device's clock.
+"anchorAt" is when the point's event happened: boot completed (boot), the
+workload's scored interval began (steady), the workload closed (closed), or the
+last workload of the session closed (end); "takenAt" is when the capture was
+read. "host" is the memory line of the application's session record, "at" being
+that line's time; "meminfo" is the guest's /proc/meminfo; "dumpsys" holds the
+physical ZRAM and the Lost RAM of dumpsys meminfo, which are recorded and not
+judged. A unit is B, kB or K (KiB, as meminfo and dumpsys write it), KiB or
+MiB. A capture is taken in its point's window after its event, its record's
+line within "maxRecordAgeSeconds" of it, and a steady one before the workload
+closed. A run that passes every gate holds each point its memory rows use, and
+only such a run gives memory values; a screen asks for no point that only rows
+it leaves out ("none") use. The terms, in MiB, are the host's "footprint" and
+"peak", "guest-used" (MemTotal less MemAvailable) and "guest-available"
+(MemAvailable).
 
 The baseline file, the published package and what it measured::
 
@@ -91,6 +124,14 @@ TIERS = ("screen", "full")
 SCREEN_MARKS = ("required", "optional", "none")
 STATES = ("provisional", "frozen")
 FLOORS = ("alertBelow", "alertAtLeast", "alertAboveBaselineP95Times")
+RULES = ("ratio", "audio", "memory")
+MEMORY_POINTS = ("boot", "steady", "closed", "end")
+# The terms a memory row may score; only the last is higher-is-better.
+MEMORY_TERMS = ("footprint", "peak", "guest-used", "guest-available")
+# The bytes of one of each unit; meminfo's "kB" and dumpsys's "K" are KiB.
+MEMORY_UNITS = {"B": 1, "kB": 1024, "K": 1024, "KiB": 1024, "MiB": 1 << 20}
+# The guest of each product, which decides what a capture holds.
+GUESTS = {"andarium": "android", "deckarium": "linux"}
 CONDITION_KEYS = ("deviceClass", "os", "vcpus", "memoryMiB", "display", "protocol")
 PROFILE_KEYS = ("deviceClass", "display", "protocol")
 LOOK_SIZES = (4, 8, 20)
@@ -124,7 +165,16 @@ RECEIPT_KEYS = (
     "status",
     "verdicts",
 )
-VERDICT_KEYS = ("workload", "metric", "engine", "outcome", "blocks", "interval", "modelInvalid")
+VERDICT_KEYS = (
+    "workload",
+    "metric",
+    "engine",
+    "outcome",
+    "blocks",
+    "interval",
+    "excessMiB",
+    "modelInvalid",
+)
 
 _IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _HEX40 = re.compile(r"[0-9a-f]{40}")
@@ -197,6 +247,13 @@ def _number(value, where, positive=False):
     return float(value)
 
 
+def _signed(value, where):
+    """A finite number of either sign."""
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise InputError(f"{where}: {value!r} is not a finite number")
+    return float(value)
+
+
 def _load(path: Path):
     """The file's object and the SHA-256 of the bytes read."""
     try:
@@ -232,9 +289,20 @@ class Metric:
     floor_windows: tuple[int, int] | None
     pending: str | None
     baseline_key: str
+    point: str | None = None
+    term: str | None = None
 
     def baseline_entry(self, engine: str) -> str:
         return f"{self.baseline_key}/{self.id}/{engine}"
+
+
+@dataclass(frozen=True)
+class Memory:
+    """What every memory row shares."""
+
+    worse_at_least_mib: float
+    max_record_age: float
+    windows: dict[str, tuple[float, float]]
 
 
 @dataclass(frozen=True)
@@ -246,6 +314,7 @@ class Manifest:
     profiles: dict[str, tuple[str, ...]]
     screen_profiles: dict[str, dict[str, int]]
     digest: str
+    memory: Memory | None = None
 
 
 def _payloads(value, where):
@@ -298,13 +367,14 @@ def _metric(value, where, workload):
         value,
         where,
         ("id", "name", "direction", "margin", "state", "engines", "screen"),
-        ("rule", "floor", "floorWindows", "pending", "payloads"),
+        ("rule", "point", "term", "floor", "floorWindows", "pending", "payloads"),
     )
     _text(value["name"], f"{where}.name")
-    rule = _choice(value.get("rule", "ratio"), f"{where}.rule", ("ratio", "audio"))
+    rule = _choice(value.get("rule", "ratio"), f"{where}.rule", RULES)
     direction = _choice(value["direction"], f"{where}.direction", ("higher", "lower"))
     if rule == "audio" and direction != "lower":
         raise InputError(f"{where}: the audio rule is for events, lower is better")
+    point, term = _memory_place(value, where, rule, direction)
     engines = _list(value["engines"], f"{where}.engines")
     for engine in engines:
         _choice(engine, f"{where}.engines", ENGINES)
@@ -335,6 +405,45 @@ def _metric(value, where, workload):
         floor_windows=windows,
         pending=pending,
         baseline_key=workload["baselineKey"],
+        point=point,
+        term=term,
+    )
+
+
+def _memory_place(value, where, rule, direction):
+    """The point and term of a memory metric; None, None for another."""
+    if rule != "memory":
+        if "point" in value or "term" in value:
+            raise InputError(f"{where}: only a memory row has a point and a term")
+        return None, None
+    if "point" not in value or "term" not in value:
+        raise InputError(f"{where}: a memory row names its point and its term")
+    point = _choice(value["point"], f"{where}.point", MEMORY_POINTS)
+    term = _choice(value["term"], f"{where}.term", MEMORY_TERMS)
+    better = "higher" if term == "guest-available" else "lower"
+    if direction != better:
+        raise InputError(f"{where}: of {term}, {better} is better")
+    return point, term
+
+
+def _memory_block(value, where):
+    _object(value, where, ("worseAtLeastMiB", "maxRecordAgeSeconds", "points"))
+    points = _object(value["points"], f"{where}.points", MEMORY_POINTS)
+    windows = {}
+    for name, window in points.items():
+        at = f"{where}.points.{name}"
+        if not isinstance(window, list) or len(window) != 2:
+            raise InputError(f"{at}: not the earliest and the latest second")
+        low, high = (_number(second, at) for second in window)
+        if low > high:
+            raise InputError(f"{at}: the window is reversed")
+        windows[name] = (low, high)
+    return Memory(
+        worse_at_least_mib=_number(value["worseAtLeastMiB"], f"{where}.worseAtLeastMiB"),
+        max_record_age=_number(
+            value["maxRecordAgeSeconds"], f"{where}.maxRecordAgeSeconds", positive=True
+        ),
+        windows=windows,
     )
 
 
@@ -375,6 +484,7 @@ def load_manifest(path: Path) -> Manifest:
         value,
         where,
         ("schema", "runsPerArm", "gates", "profiles", "screenProfiles", "workloads"),
+        ("memory",),
     )
     _schema(value, where)
     gates = _object(value["gates"], f"{where}.gates", ("validity", "health"))
@@ -420,6 +530,9 @@ def load_manifest(path: Path) -> Manifest:
             ids.add(parsed.id)
             metrics.append(parsed)
     runs_per_arm = _integer(value["runsPerArm"], f"{where}.runsPerArm", 1, 9)
+    memory = _memory_block(value["memory"], f"{where}.memory") if "memory" in value else None
+    if memory is None and any(metric.rule == "memory" for metric in metrics):
+        raise InputError(f"{where}: memory rows need the manifest's memory block")
     return Manifest(
         metrics=tuple(metrics),
         validity_gates=validity,
@@ -430,6 +543,7 @@ def load_manifest(path: Path) -> Manifest:
             value["screenProfiles"], f"{where}.screenProfiles", metrics, runs_per_arm
         ),
         digest=digest,
+        memory=memory,
     )
 
 
@@ -563,6 +677,133 @@ def load_baseline(path: Path, manifest: Manifest) -> Baseline:
     )
 
 
+# ---------------------------------------------------------------- Captures --
+
+
+@dataclass(frozen=True)
+class Capture:
+    """One point of a run's memory record; "mib" holds each term, and for an
+    Android guest the recorded-only "zramPhysical" and "lostRam"."""
+
+    point: str
+    anchor_at: float
+    taken_at: float
+    record_at: float
+    mib: dict
+
+
+def _figures(value, where, names, others=(), signed=()):
+    """The named sizes of one source, in MiB by the unit it declares."""
+    _object(value, where, ("unit", *others, *names))
+    unit = value["unit"]
+    if not isinstance(unit, str) or unit not in MEMORY_UNITS:
+        raise InputError(f"{where}.unit: {unit!r} is not a known unit")
+    scale = MEMORY_UNITS[unit] / MEMORY_UNITS["MiB"]
+    return {
+        name: (_signed if name in signed else _number)(value[name], f"{where}.{name}") * scale
+        for name in names
+    }
+
+
+def _capture(value, where, product):
+    android = GUESTS[product] == "android"
+    sources = ("host", "meminfo", "dumpsys") if android else ("host", "meminfo")
+    _object(value, where, ("point", "anchorAt", "takenAt", *sources))
+    point = _choice(value["point"], f"{where}.point", MEMORY_POINTS)
+    host = _figures(value["host"], f"{where}.host", ("footprint", "peak"), others=("at",))
+    meminfo = _figures(value["meminfo"], f"{where}.meminfo", ("MemTotal", "MemAvailable"))
+    if not (host["footprint"] and host["peak"] and meminfo["MemTotal"]):
+        raise InputError(f"{where}: a footprint, peak or MemTotal of zero")
+    if meminfo["MemAvailable"] > meminfo["MemTotal"]:
+        raise InputError(f"{where}.meminfo: more memory is available than there is")
+    mib = {
+        "footprint": host["footprint"],
+        "peak": host["peak"],
+        "guest-used": meminfo["MemTotal"] - meminfo["MemAvailable"],
+        "guest-available": meminfo["MemAvailable"],
+    }
+    if android:
+        mib.update(
+            _figures(
+                value["dumpsys"],
+                f"{where}.dumpsys",
+                ("zramPhysical", "lostRam"),
+                signed=("lostRam",),
+            )
+        )
+    return Capture(
+        point=point,
+        anchor_at=_number(value["anchorAt"], f"{where}.anchorAt", positive=True),
+        taken_at=_number(value["takenAt"], f"{where}.takenAt", positive=True),
+        record_at=_number(value["host"]["at"], f"{where}.host.at", positive=True),
+        mib=mib,
+    )
+
+
+def _memory_record(value, where, product) -> tuple[Build, dict]:
+    """The build a run's captures were read from, and the captures by point."""
+    _object(value, where, ("build", "captures"))
+    captures = {}
+    for index, record in enumerate(_list(value["captures"], f"{where}.captures")):
+        capture = _capture(record, f"{where}.captures[{index}]", product)
+        if capture.point in captures:
+            raise InputError(f"{where}.captures: {capture.point} repeats")
+        captures[capture.point] = capture
+    return parse_build(value["build"], f"{where}.build", product), captures
+
+
+def _check_captures(captures, where, memory: Memory):
+    """Each capture in its window, with a record of its moment."""
+    for point, capture in captures.items():
+        low, high = memory.windows[point]
+        after = capture.taken_at - capture.anchor_at
+        if not low <= after <= high:
+            raise InputError(
+                f"{where}: the {point} capture was taken {after:g} s after its event,"
+                f" outside its window of {low:g} to {high:g} s"
+            )
+        age = abs(capture.taken_at - capture.record_at)
+        if age > memory.max_record_age:
+            raise InputError(
+                f"{where}: stale record: the {point} capture's session record is {age:g} s from it"
+            )
+    steady, closed = captures.get("steady"), captures.get("closed")
+    if steady and closed and steady.taken_at > closed.anchor_at:
+        raise InputError(f"{where}: the steady capture was taken after the workload closed")
+
+
+def _memory_values(value, where, manifest, product, rows, build, counts, tier):
+    """A run's memory metrics, and its captures. Only a run that counts yields
+    values; the form of every record is checked."""
+    found, captures = None, {}
+    if "memory" in value:
+        if not rows:
+            raise InputError(f"{where}: this workload and engine take no memory captures")
+        found, captures = _memory_record(value["memory"], f"{where}.memory", product)
+    if not counts:
+        return {}, captures
+    needed = [metric for metric in rows if tier == "full" or metric.screen != "none"]
+    if found is None:
+        if needed:
+            raise InputError(f"{where}: missing memory captures")
+        return {}, captures
+    if found != build:
+        differs = ", ".join(found.differences(build))
+        raise InputError(
+            f"{where}.memory: the captures are of another build than the run: it differs in"
+            f" {differs}"
+        )
+    _check_captures(captures, f"{where}.memory", manifest.memory)
+    values = {}
+    for metric in rows:
+        capture = captures.get(metric.point)
+        if capture is not None:
+            values[metric.id] = capture.mib[metric.term]
+        elif metric in needed:
+            raise InputError(f"{where}.memory: missing point {metric.point!r}")
+    return values, captures
+
+
 # ----------------------------------------------------------------- Results --
 
 
@@ -578,6 +819,7 @@ class Run:
     gates: dict
     build: Build
     void: str | None
+    captures: dict
 
     def place(self) -> str:
         return f"arm {self.arm} block {self.block} run {self.run}"
@@ -622,12 +864,12 @@ def _stretches(value, where):
     return tuple(stretches)
 
 
-def _run(value, where, manifest, product):
+def _run(value, where, manifest, product, tier):
     _object(
         value,
         where,
         ("workload", "engine", "arm", "block", "run", "values", "gates", "build"),
-        ("windows", "void"),
+        ("windows", "void", "memory"),
     )
     workload = value["workload"]
     rules = {m.id: m for m in manifest.metrics if m.workload == workload and m.product == product}
@@ -642,6 +884,8 @@ def _run(value, where, manifest, product):
         metric = rules.get(name)
         if metric is None or engine not in metric.engines:
             raise InputError(f"{where}: {workload} has no metric {name!r} on {engine}")
+        if metric.rule == "memory":
+            raise InputError(f"{where}.values.{name}: a memory value comes from the captures")
         values[name] = _value(number, f"{where}.values.{name}", metric.rule)
     windows = {}
     for name, evidence in windowed.items():
@@ -652,6 +896,12 @@ def _run(value, where, manifest, product):
     for name, passed in value["gates"].items():
         if type(passed) is not bool:
             raise InputError(f"{where}.gates.{name}: not true or false")
+    build = parse_build(value["build"], f"{where}.build", product)
+    rows = [m for m in rules.values() if m.rule == "memory" and engine in m.engines]
+    gates = (*manifest.validity_gates[workload], *manifest.health_gates)
+    counts = "void" not in value and all(value["gates"].get(gate) is True for gate in gates)
+    measured, captures = _memory_values(value, where, manifest, product, rows, build, counts, tier)
+    values.update(measured)
     return Run(
         workload=workload,
         engine=engine,
@@ -661,8 +911,9 @@ def _run(value, where, manifest, product):
         values=values,
         windows=windows,
         gates=dict(value["gates"]),
-        build=parse_build(value["build"], f"{where}.build", product),
+        build=build,
         void=_text(value["void"], f"{where}.void") if "void" in value else None,
+        captures=captures,
     )
 
 
@@ -717,7 +968,7 @@ def load_results(paths: list[Path], manifest: Manifest) -> Results:
         digests.append(digest)
         for index, record in enumerate(_list(value["runs"], f"{where}.runs", empty=True)):
             at = f"{where}.runs[{index}]"
-            run = _run(record, at, manifest, product)
+            run = _run(record, at, manifest, product, tier)
             if tier == "screen" and run.arm != "B":
                 raise InputError(f"{at}: a screen measures the candidate, arm B, alone")
             if run.void is None:
@@ -749,6 +1000,8 @@ def _verdict(value, where):
     _choice(value["engine"], f"{where}.engine", ENGINES)
     _choice(value["outcome"], f"{where}.outcome", OUTCOMES)
     _look_size(value["blocks"], f"{where}.blocks", (0, *LOOK_SIZES))
+    if value["excessMiB"] is not None:
+        _signed(value["excessMiB"], f"{where}.excessMiB")
     interval = value["interval"]
     if interval is not None:
         if not isinstance(interval, list) or len(interval) != 2:

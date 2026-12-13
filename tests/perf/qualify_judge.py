@@ -19,7 +19,10 @@ BETTER, LEVEL, WORSE, UNDECIDED
     at any look holds). A look recorded as having no valid model is UNDECIDED.
     The record names a digest of the look's evidence, which the report prints;
     one that names other evidence is refused and the look keeps its verdict.
-    UNDECIDED never fails.
+    UNDECIDED never fails. A memory row is judged the same way on its MiB,
+    except that WORSE also needs arm B to hold at least the manifest's
+    worseAtLeastMiB more (less, for available memory) than arm A in the mean
+    of the look's blocks; short of that the look is LEVEL.
 ALERT
     A floor missed (by a run's value or, for a metric with window checkpoints,
     by any stretch of them), a failed health gate or no progress; the only
@@ -122,6 +125,7 @@ class Look:
     verdict: str
     evidence: str = ""
     invalid: str | None = None
+    excess: float | None = None
 
 
 @dataclass
@@ -177,6 +181,17 @@ def classify(low: float, high: float, margin: float) -> str:
     return "UNDECIDED"
 
 
+def verdict_of(
+    low: float, high: float, margin: float, excess: float | None = None, needs: float = 0.0
+) -> str:
+    """classify, but a memory row whose mean cost in MiB (excess) is short of
+    needs is not WORSE, however large the ratio."""
+    verdict = classify(low, high, margin)
+    if verdict == "WORSE" and excess is not None and excess < needs:
+        return "LEVEL"
+    return verdict
+
+
 def log_interval(logs: list, t: float) -> tuple[float, float]:
     mean = statistics.fmean(logs)
     half = t * statistics.stdev(logs) / math.sqrt(len(logs))
@@ -190,9 +205,17 @@ def scatter_of(ratios: list) -> float:
     return math.exp(MAD_TO_SIGMA * statistics.median(abs(x - middle) for x in logs)) - 1
 
 
-def look_at(ratios: list, t: float, margin: float, silent_exposure: float | None) -> Look:
+def look_at(
+    ratios: list,
+    t: float,
+    margin: float,
+    silent_exposure: float | None,
+    excess: float | None = None,
+    needs: float = 0.0,
+) -> Look:
     """One look over these blocks' ratios. silent_exposure, for an audio metric
-    with no event in either arm, is the smaller arm's playback in 30 s units."""
+    with no event in either arm, is the smaller arm's playback in 30 s units;
+    excess and needs are a memory row's (see verdict_of)."""
     logs = [math.log(ratio) for ratio in ratios]
     blocks = len(ratios)
     if silent_exposure is None:
@@ -221,7 +244,8 @@ def look_at(ratios: list, t: float, margin: float, silent_exposure: float | None
         extremes=(min(ratios), max(ratios)),
         wins=sum(ratio < 1 for ratio in ratios),
         spread=spread,
-        verdict=classify(*joint, margin),
+        verdict=verdict_of(*joint, margin, excess, needs),
+        excess=excess,
     )
 
 
@@ -412,6 +436,8 @@ def judge_cell(manifest, baseline, results, metric, engine, calibration, shared)
         counted_runs.append(run)
         cell.values.append((run.arm, value, events, seconds))
     cell.notes.extend(f"not counted, {text}" for text in excluded)
+    if metric.term == "guest-used":
+        cell.notes.extend(recorded_only(metric.point, counted_runs))
 
     if screen:
         if len(cell.values) < max(needed, 1):
@@ -441,6 +467,25 @@ def judge_cell(manifest, baseline, results, metric, engine, calibration, shared)
     return cell
 
 
+def recorded_only(point: str, runs: list) -> list:
+    """What the captures behind a guest-used row record and nothing judges: the
+    arms' means, as a note."""
+    parts = []
+    for key, title in (("zramPhysical", "zram"), ("lostRam", "Lost RAM")):
+        arms = []
+        for arm in ("A", "B"):
+            sizes = [
+                run.captures[point].mib[key]
+                for run in runs
+                if run.arm == arm and key in run.captures[point].mib
+            ]
+            if sizes:
+                arms.append(f"{arm} {statistics.fmean(sizes):.0f}")
+        if arms:
+            parts.append(f"{title} {' '.join(arms)} MiB")
+    return [f"recorded only: {', '.join(parts)}"] if parts else []
+
+
 def paired_verdict(
     manifest, results, runs, counted: dict, counted_runs: list, cell: Cell
 ) -> str | None:
@@ -454,6 +499,7 @@ def paired_verdict(
         blocks += 1
     arm_events = {"A": [], "B": []}
     arm_seconds = {"A": [], "B": []}
+    excesses = []
     for block in range(1, blocks + 1):
         means = {}
         for arm in ("A", "B"):
@@ -463,6 +509,9 @@ def paired_verdict(
             arm_seconds[arm].append(sum(seconds for _, _, seconds in records))
         high, low = ("A", "B") if metric.direction == "higher" else ("B", "A")
         cell.ratios.append(means[high] / means[low])
+        excesses.append(means[high] - means[low])
+    memory = metric.rule == "memory"
+    needs = manifest.memory.worse_at_least_mib if memory else 0.0
 
     for size, t in LOOKS:
         if size > blocks:
@@ -471,9 +520,16 @@ def paired_verdict(
         if metric.rule == "audio" and not any(arm_events[a][n] for a in "AB" for n in range(size)):
             silent = min(sum(arm_seconds[a][:size]) for a in "AB") / AUDIO_PERIOD_SECONDS
         evidence = evidence_digest(results, cell, size, counted_runs)
+        excess = statistics.fmean(excesses[:size]) if memory else None
         look = dataclasses.replace(
-            look_at(cell.ratios[:size], t, metric.margin, silent), evidence=evidence
+            look_at(cell.ratios[:size], t, metric.margin, silent, excess, needs),
+            evidence=evidence,
         )
+        if classify(*look.joint, metric.margin) != look.verdict:
+            cell.notes.append(
+                f"look {size}: beyond the margin, but {excess:+.1f} MiB is under the"
+                f" {needs:g} MiB a WORSE memory row needs"
+            )
         decision = results.model_decisions.get((metric.workload, metric.id, cell.engine, size))
         if decision is not None:
             reason, made_on = decision
@@ -546,10 +602,19 @@ def cell_lines(cell: Cell, report: Report, baseline) -> list:
     lines = [f"{cell.outcome:<10} {cell.name} margin {metric.margin * 100:g} % {metric.state}"]
     if cell.ratios:
         lines.append("    block ratios: " + " ".join(f"{ratio:.3f}" for ratio in cell.ratios))
+    if metric.rule == "memory" and cell.values:
+        means = []
+        for arm in ("A", "B"):
+            sizes = [entry[1] for entry in cell.values if entry[0] == arm]
+            if sizes:
+                means.append(f"{arm} {statistics.fmean(sizes):.1f}")
+        lines.append(f"    mean MiB: {', '.join(means)}")
     for look in cell.looks:
         verdict = "" if cell.reasons else f" {look.verdict}"
         if look.invalid:
             verdict += f" (no valid model: {look.invalid})"
+        if look.excess is not None:
+            verdict += f", excess {look.excess:+.1f} MiB"
         lines.append(
             f"    look {look.blocks}: joint 95 % {pair(look.joint)} paired 95 % "
             f"{pair(look.paired)} median {look.median:.3f} quartiles {pair(look.quartiles)} "
@@ -673,6 +738,7 @@ def verdict_row(cell: Cell) -> dict:
         "outcome": cell.outcome,
         "blocks": look.blocks if look else 0,
         "interval": list(look.joint) if look else None,
+        "excessMiB": look.excess if look else None,
         "modelInvalid": look.invalid if look else None,
     }
 
@@ -750,14 +816,27 @@ def verdict_problems(manifest, product: str, verdicts: list) -> list:
         name = f"{key[0]}/{key[1]} [{key[2]}]"
         row = rows.get(key)
         outcome = row["outcome"] if row else "absent"
-        if outcome not in CLEAR:
+        memory = metric.rule == "memory"
+        if row is None and memory:
+            problems.append(f"{name} is absent: the receipt is incomplete without this memory row")
+        elif outcome not in CLEAR:
             problems.append(f"{name} is {outcome}")
         elif row["blocks"] not in inputs.LOOK_SIZES or row["interval"] is None:
             problems.append(f"{name} is {outcome} without a completed look")
         elif row["modelInvalid"] is not None:
             if outcome != "UNDECIDED":
                 problems.append(f"{name} is {outcome} from a look with no valid model")
-        elif classify(*row["interval"], metric.margin) != outcome:
+        elif memory and row["excessMiB"] is None:
+            problems.append(f"{name} is {outcome} without its excess in MiB")
+        elif (
+            verdict_of(
+                *row["interval"],
+                metric.margin,
+                row["excessMiB"] if memory else None,
+                manifest.memory.worse_at_least_mib if memory else 0.0,
+            )
+            != outcome
+        ):
             problems.append(f"{name}: the interval does not give {outcome}")
     return problems
 

@@ -5,6 +5,11 @@
     "validity": ["device-gate", "engine-entry", "payload-verified", "scene"],
     "health": ["no-stall", "no-memory-kill", "no-sigill", "clean-shutdown"]
   },
+  "memory": {
+    "worseAtLeastMiB": 8,
+    "maxRecordAgeSeconds": 10,
+    "points": {"boot": [60, 90], "steady": [0, 600], "closed": [60, 90], "end": [0, 600]}
+  },
   "profiles": {
     "deviceClass": ["iphone-15-pro-max", "apple-silicon-mac"],
     "display": ["native-portrait-60hz"],
@@ -65,6 +70,54 @@
           "screen": "required",
           "floor": {"alertBelow": 4},
           "floorWindows": [3, 7]
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
         }
       ]
     },
@@ -87,6 +140,54 @@
           "screen": "required",
           "floor": {"alertBelow": 4},
           "floorWindows": [3, 7]
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
         }
       ]
     },
@@ -109,6 +210,54 @@
           "screen": "required",
           "floor": {"alertBelow": 4},
           "floorWindows": [3, 7]
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
         }
       ]
     },
@@ -139,6 +288,54 @@
           "state": "provisional",
           "engines": ["gadgets", "jit"],
           "screen": "required"
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
         }
       ]
     },
@@ -170,6 +367,54 @@
           "state": "provisional",
           "engines": ["gadgets", "jit"],
           "screen": "required"
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
         }
       ]
     },
@@ -308,6 +553,54 @@
           "screen": "none",
           "floor": {"alertAboveBaselineP95Times": 2},
           "pending": "the armv7 launch probe is not pinned yet"
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
         }
       ]
     },
@@ -339,6 +632,54 @@
           "engines": ["gadgets", "jit"],
           "screen": "none",
           "floor": {"alertAboveBaselineP95Times": 2}
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
         }
       ]
     },
@@ -359,6 +700,54 @@
           "state": "provisional",
           "engines": ["gadgets", "jit"],
           "screen": "required"
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
         }
       ]
     },
@@ -379,6 +768,54 @@
           "state": "provisional",
           "engines": ["gadgets", "jit"],
           "screen": "required"
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
         }
       ]
     },
@@ -399,6 +836,54 @@
           "state": "provisional",
           "engines": ["gadgets", "jit"],
           "screen": "required"
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
         }
       ]
     },
@@ -419,6 +904,54 @@
           "state": "provisional",
           "engines": ["gadgets", "jit"],
           "screen": "required"
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
         }
       ]
     },
@@ -432,19 +965,37 @@
       "payloads": [{"name": "the accepted image", "artifact": "android-release"}],
       "metrics": [
         {
-          "id": "peak-footprint",
-          "name": "peak process footprint in MiB",
+          "id": "boot-footprint",
+          "name": "App footprint in MiB 60 s after boot",
+          "rule": "memory",
+          "point": "boot",
+          "term": "footprint",
           "direction": "lower",
-          "margin": 0.08,
+          "margin": 0.01,
           "state": "provisional",
           "engines": ["gadgets", "jit"],
           "screen": "required"
         },
         {
-          "id": "home-footprint",
-          "name": "settled Home median footprint in MiB",
+          "id": "boot-guest-used",
+          "name": "Guest used memory in MiB 60 s after boot",
+          "rule": "memory",
+          "point": "boot",
+          "term": "guest-used",
           "direction": "lower",
-          "margin": 0.08,
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "peak-footprint",
+          "name": "App peak footprint over the session in MiB",
+          "rule": "memory",
+          "point": "end",
+          "term": "peak",
+          "direction": "lower",
+          "margin": 0.01,
           "state": "provisional",
           "engines": ["gadgets", "jit"],
           "screen": "required"
@@ -465,6 +1016,30 @@
           "name": "idle to busy switches per second across virtual CPUs",
           "direction": "lower",
           "margin": 0.2,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "optional"
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "optional"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
           "state": "provisional",
           "engines": ["gadgets", "jit"],
           "screen": "optional"
@@ -496,6 +1071,90 @@
           "name": "scene presents per second",
           "direction": "higher",
           "margin": 0.12,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "boot-footprint",
+          "name": "App footprint in MiB 60 s after boot",
+          "rule": "memory",
+          "point": "boot",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "boot-guest-used",
+          "name": "Guest used memory in MiB 60 s after boot",
+          "rule": "memory",
+          "point": "boot",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "peak-footprint",
+          "name": "App peak footprint over the session in MiB",
+          "rule": "memory",
+          "point": "end",
+          "term": "peak",
+          "direction": "lower",
+          "margin": 0.01,
           "state": "provisional",
           "engines": ["gadgets", "jit"],
           "screen": "required"
