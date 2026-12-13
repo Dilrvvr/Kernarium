@@ -1,0 +1,147 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Tradefed results of an Android CTS campaign: what a job's report says, the
+guest illegal-instruction signatures, and what the jobs together show."""
+
+from __future__ import annotations
+
+import re
+import xml.etree.ElementTree
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+# A test's outcome in a job, best first: a later job of the same module (a
+# continuation) that passes a test outweighs an earlier job that did not run it.
+PASS, FAIL, ASSUMPTION, IGNORED, NOT_RUN = "P", "F", "A", "I", "N"
+RANK = {PASS: 4, FAIL: 3, ASSUMPTION: 2, IGNORED: 1, NOT_RUN: 0}
+OUTCOMES = {
+    "pass": PASS,
+    "fail": FAIL,
+    "ASSUMPTION_FAILURE": ASSUMPTION,
+    "IGNORED": IGNORED,
+}
+MESSAGE_CHARACTERS = 400
+
+# A guest illegal instruction in a crash record, a console, a log or a failure.
+SIGILL = re.compile(
+    r"\bSIGILL\b|\bILL_(?:ILLOPC|ILLOPN|ILLADR|ILLTRP|PRVOPC|PRVREG|COPROC|BADSTK)\b"
+    r"|illegal instruction|undefined instruction|signal 4 \(",
+    re.IGNORECASE,
+)
+
+
+def illegal_instructions(text: str) -> list[str]:
+    return [line.strip()[:300] for line in text.splitlines() if SIGILL.search(line)]
+
+
+def parse_report(path: Path) -> list[dict[str, Any]]:
+    """The modules of a tradefed test_result.xml: name (with its parameter),
+    ABI, whether it finished and, if not, why, the number of tests it announced,
+    each test's outcome with the message of a failure, and the
+    illegal-instruction lines of its failures. None finished when the summary
+    does not count as done exactly the modules the report says are."""
+    modules: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    summary = None
+    with open(path, "rb") as file:
+        for event, element in xml.etree.ElementTree.iterparse(file, events=("start", "end")):
+            if event == "start" and element.tag == "Summary":
+                summary = (element.get("modules_done"), element.get("modules_total"))
+            elif event == "start" and element.tag == "Module":
+                current = {
+                    "module": element.get("name", ""),
+                    "abi": element.get("abi", ""),
+                    "done": element.get("done") == "true",
+                    "reason": "",
+                    "total": int(element.get("total_tests") or 0),
+                    "runtime_ms": int(element.get("runtime") or 0),
+                    "tests": {},
+                    "messages": {},
+                    "sigill": [],
+                }
+                modules.append(current)
+            elif event == "end" and element.tag == "Reason" and current is not None:
+                message = element.get("message") or ""
+                current["reason"] = shortened(message)
+                current["sigill"] += illegal_instructions(message)
+            elif event == "end" and element.tag == "TestCase" and current is not None:
+                case = element.get("name", "")
+                for test in element.iter("Test"):
+                    name = f"{case}#{test.get('name', '')}"
+                    outcome = OUTCOMES.get(test.get("result", ""), NOT_RUN)
+                    current["tests"][name] = outcome
+                    if outcome == FAIL:
+                        failure = test.find("Failure")
+                        message = "" if failure is None else failure.get("message") or ""
+                        trace = "" if failure is None else failure.findtext("StackTrace") or ""
+                        current["messages"][name] = shortened(message)
+                        current["sigill"] += [
+                            f"{name}: {line}"
+                            for line in illegal_instructions(f"{message}\n{trace}")
+                        ]
+                element.clear()
+    counted = (str(sum(m["done"] for m in modules)), str(len(modules)))
+    if summary != counted:
+        for module in modules:
+            module["done"] = False
+            module["reason"] = module["reason"] or "the report's summary does not match its modules"
+    return modules
+
+
+def shortened(message: str) -> str:
+    return " ".join(message.split())[:MESSAGE_CHARACTERS]
+
+
+def not_run(module: Mapping[str, Any]) -> list[str]:
+    """The tests of one job's module that another job still has to run: those
+    tradefed skipped. A test that failed, the one that ended its process
+    included, has run."""
+    return [name for name, outcome in module["tests"].items() if outcome == NOT_RUN]
+
+
+class Union:
+    """What the jobs of one module together show."""
+
+    def __init__(self) -> None:
+        self.tests: dict[str, str] = {}
+        self.failed: dict[str, str] = {}
+        self.total = 0
+        # Whether a job's report has said the module finished, and why one that
+        # did not say so said it did not.
+        self.finished = False
+        self.reason = ""
+
+    def add(self, module: Mapping[str, Any], counts_total: bool) -> None:
+        for name, outcome in module["tests"].items():
+            if RANK[outcome] >= RANK[self.tests.get(name, NOT_RUN)]:
+                self.tests[name] = outcome
+            if outcome == FAIL:
+                self.failed[name] = module["messages"].get(name, "")
+        # A continuation announces only the classes it was asked for.
+        if counts_total:
+            self.total = max(self.total, module["total"])
+        if module["done"]:
+            self.finished = True
+        else:
+            self.reason = module.get("reason") or "not reported finished"
+
+    def merge(self, other: Union) -> None:
+        for name, outcome in other.tests.items():
+            if RANK[outcome] >= RANK[self.tests.get(name, NOT_RUN)]:
+                self.tests[name] = outcome
+        self.failed.update(other.failed)
+        self.total = max(self.total, other.total)
+        self.finished = self.finished or other.finished
+        self.reason = other.reason or self.reason
+
+    def count(self, outcome: str) -> int:
+        return sum(1 for value in self.tests.values() if value == outcome)
+
+    @property
+    def complete(self) -> bool:
+        return (
+            self.finished
+            and bool(self.total)
+            and self.count(NOT_RUN) == 0
+            and len(self.tests) >= self.total
+        )
