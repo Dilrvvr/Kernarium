@@ -150,6 +150,7 @@ class ReceiptTests(Fixture):
                 "engine": "gadgets",
                 "outcome": "BETTER",
                 "blocks": 4,
+                "excessMiB": None,
                 "modelInvalid": None,
             },
         )

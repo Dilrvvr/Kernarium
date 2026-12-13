@@ -22,7 +22,11 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <mach/mach.h>
+#include <optional>
+#include <pthread.h>
 #include <random>
+#include <semaphore>
 #include <span>
 #include <thread>
 #include <vector>
@@ -792,6 +796,186 @@ void a_triple_ends_the_reservation_another_executor_holds()
 	}
 }
 
+/* Bounds each wait of the two threads below on each other, so that a hang
+ * fails here and not at the test's timeout. */
+constexpr std::chrono::seconds handoff_bound{20};
+
+/* Another virtual CPU's exclusive load and store of one byte, on a thread of
+ * its own: the load at code_base once `start` is released, the store at
+ * code_base + 8 once `writer_done` is, and `finished` released when the thread
+ * is through with its executor. */
+struct LateLoad final {
+	JitExecutor &executor;
+	const Machine &machine;
+	arm64::CpuState cpu{};
+	std::binary_semaphore start{0};
+	std::binary_semaphore writer_done{0};
+	std::binary_semaphore finished{0};
+	std::atomic<bool> loaded{false};
+};
+
+void *load_then_store(void *context)
+{
+	auto &late = *static_cast<LateLoad *>(context);
+	const auto generation = late.machine.generation();
+	StaticGuestMemory memory;
+	std::size_t executed = 0;
+	require(late.start.try_acquire_for(handoff_bound));
+	require(late.executor.begin_execution(generation, late.cpu.pc));
+	require(late.executor.run_block(late.cpu, memory, generation, executed) ==
+		Event::continued);
+	late.loaded.store(true);
+	require(late.writer_done.try_acquire_for(handoff_bound));
+	late.cpu.pc = code_base + 8;
+	require(late.executor.run_block(late.cpu, memory, generation, executed) ==
+		Event::continued);
+	late.executor.end_execution();
+	late.finished.release();
+	return nullptr;
+}
+
+/* The processor time `thread` has had, in microseconds. */
+[[nodiscard]] std::uint64_t run_time(pthread_t thread)
+{
+	thread_basic_info_data_t info{};
+	mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+	require(thread_info(pthread_mach_thread_np(thread), THREAD_BASIC_INFO,
+			    reinterpret_cast<thread_info_t>(&info), &count) ==
+		KERN_SUCCESS);
+	const auto seconds = static_cast<std::uint64_t>(info.user_time.seconds) +
+			     static_cast<std::uint64_t>(info.system_time.seconds);
+	return seconds * 1'000'000U +
+	       static_cast<std::uint64_t>(info.user_time.microseconds) +
+	       static_cast<std::uint64_t>(info.system_time.microseconds);
+}
+
+struct PausedWriter final {
+	LateLoad &late;
+	pthread_t reader{};
+	bool armed{};
+	unsigned refills{};
+	/* The load closed the store phase, and whether it was through while the
+	 * writer was still held. */
+	bool gated{};
+	bool loaded_early{};
+};
+
+/* Runs in the writer's dispatch, at the refill of its sequence, before the
+ * chunk looks at the publication. Holds the writer there while the load runs
+ * into the gate. A gate that waits for the writer spins: the reader is seen to
+ * have run for 20 ms without getting through, many times what a load takes. One
+ * that does not wait lets the load finish. At the deadline the writer goes on
+ * without the load, which then reads after the chunk. */
+void pause_writer(void *context)
+{
+	using namespace std::chrono_literals;
+	auto &writer = *static_cast<PausedWriter *>(context);
+	if (!writer.armed)
+		return;
+	++writer.refills;
+	require(arm64::current_jit_store_participant != nullptr &&
+		arm64::current_jit_store_participant->state().load() ==
+			arm64::JitStoreState::direct);
+	writer.late.start.release();
+	const auto deadline = std::chrono::steady_clock::now() + 10s;
+	std::optional<std::uint64_t> closed_at;
+	while (!writer.late.loaded.load() &&
+	       std::chrono::steady_clock::now() < deadline) {
+		if (closed_at) {
+			if (run_time(writer.reader) - *closed_at >= 20'000U)
+				break;
+		} else if (arm64::jit_exclusive_operation_is_active(
+				   arm64::jit_exclusive_operation_phase.load())) {
+			closed_at = run_time(writer.reader);
+		}
+		std::this_thread::sleep_for(100us);
+	}
+	writer.gated = closed_at.has_value();
+	writer.loaded_early = writer.late.loaded.load();
+}
+
+/* The other order: the writer's chunk is under way, its publication direct,
+ * when another virtual CPU's exclusive load of a byte it writes arrives. The
+ * load's gate waits for the publication to end, so it reads what the chunk
+ * stores, and its reservation holds. */
+void an_exclusive_load_drains_a_resumed_writer()
+{
+	for (const auto family : families) {
+		const std::vector<std::uint32_t> words{
+			ldxrb(1, 5),     // the reader, at code_base
+			svc,
+			stxrb(6, 1, 4),  // code_base + 8
+			svc,
+			stage_word(family, 0),  // the writer, at code_base + 16
+			stage_word(family, 1),
+			stage_word(family, 2),
+			svc,
+		};
+		auto initial =
+			operation(family, lone_destination, lone_source, lone_count);
+		initial.pc = code_base + 16;
+		constexpr std::uint64_t address = lone_destination + 0x20;
+		Machine machine{next_generation++, words};
+		auto reader_executor = make_executor();
+		LateLoad late{.executor = reader_executor, .machine = machine};
+		late.cpu.pc = code_base;
+		late.cpu.registers[1] = address;
+		late.cpu.registers[4] = 0xc7;
+		late.cpu.registers[6] = 2;
+		PausedWriter paused{.late = late};
+		auto writer_executor = make_executor(
+			0, {.on_v2_refill = &pause_writer,
+			    .on_v2_refill_context = &paused});
+		/* The first run fills the translations, the second resumes. */
+		auto writer = initial;
+		for (unsigned warm = 0; warm < 2; ++warm) {
+			writer = initial;
+			const auto result = run(writer_executor, machine, writer);
+			require(result.event == Event::system_call);
+			require(result.v2_counts.mops_resumed == warm);
+		}
+		/* Bytes the chunk under test changes. */
+		const std::array<std::byte, lone_count> zeros{};
+		machine.put_data(lone_destination - data_base, zeros);
+		auto expected = after_transfer(family, data_pages, lone_destination,
+					       lone_source, lone_count);
+		const auto stored = expected[address - data_base];
+		require(stored != std::byte{0});
+
+		pthread_attr_t attributes;
+		require(pthread_attr_init(&attributes) == 0);
+		/* An executor compiles on the stack of the thread that runs it. */
+		require(pthread_attr_setstacksize(&attributes, 8U << 20U) == 0);
+		require(pthread_create(&paused.reader, &attributes, &load_then_store,
+				       &late) == 0);
+		pthread_attr_destroy(&attributes);
+		paused.armed = true;
+		writer = initial;
+		const auto result = run(writer_executor, machine, writer);
+		require(paused.refills == 1);
+		late.writer_done.release();
+		require(late.finished.try_acquire_for(handoff_bound),
+			"the reader did not finish");
+		require(pthread_join(paused.reader, nullptr) == 0);
+		/* The results below hold for a load that came after the chunk
+		 * too; only the overlap of the two was not exercised. */
+		if (!paused.gated && !paused.loaded_early)
+			std::fputs("no overlap: the load did not reach its gate while the "
+				   "writer was held\n",
+				   stderr);
+		require(result.event == Event::system_call);
+		require(result.v2_counts.mops_resumed == 1 &&
+			result.v2_counts.terminals == 0);
+		require(!paused.loaded_early);
+		require(late.cpu.registers[5] == std::to_integer<std::uint64_t>(stored));
+		/* The store-exclusive succeeds: the chunk was stored before the
+		 * reservation was taken. */
+		require(late.cpu.registers[6] == 0);
+		expected[address - data_base] = std::byte{0xc7};
+		require(machine.data() == expected);
+	}
+}
+
 /* A loop of chunks that walks into the unmapped page: the chunks before it
  * resume, and the one that crosses the end of the mapping leaves what the
  * gadgets leave, its registers and fault report included. */
@@ -1027,6 +1211,7 @@ int main(int argc, char **argv)
 	ROW(a_resumed_chunk_takes_no_exclusive_lock);
 	ROW(a_chunk_is_declined_unless_the_publication_is_direct);
 	ROW(a_triple_ends_the_reservation_another_executor_holds);
+	ROW(an_exclusive_load_drains_a_resumed_writer);
 	ROW(a_fault_ends_a_resumed_chain_as_the_gadgets_do);
 	ROW(a_sequence_in_the_middle_of_a_unit_resumes_after_it);
 	ROW(the_length_of_a_unit_never_splits_a_sequence);
