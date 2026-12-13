@@ -36,7 +36,9 @@ The host advertises supported profiles and levels up to its hardware limits
 ([device README](../../../darwin/device/video/README.md)); the driver exposes
 them as read-only V4L2 menus. Any profile or level value appended to the wire
 requires a matching row in `virtio_video_helpers.c`, which otherwise falls back
-to the menu's first entry.
+to the menu's first entry. Coded-queue `VIDIOC_S_FMT` sends the client's
+`sizeimage` in `SET_PARAMS` and reports the size the device answers;
+`VIDIOC_TRY_FMT` keeps the stream's current size (`guest-v4l2-decode`).
 
 On resolution change, the driver turns the host's trailing empty `EOS` buffer
 into `V4L2_BUF_FLAG_LAST`, reads the new parameters before queueing
