@@ -181,6 +181,23 @@ cc_binary {
 }
 
 cc_binary {
+    name: "kernarium_vk_surface_formats",
+    srcs: ["kernarium_vk_surface_formats.cpp"],
+    header_libs: ["vulkan_headers"],
+    shared_libs: [
+        "libmediandk",
+        "libnativewindow",
+        "libvulkan",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+        "-DVK_USE_PLATFORM_ANDROID_KHR",
+    ],
+}
+
+cc_binary {
     name: "kernarium_egl_configs",
     srcs: ["kernarium_egl_configs.cpp"],
     shared_libs: [

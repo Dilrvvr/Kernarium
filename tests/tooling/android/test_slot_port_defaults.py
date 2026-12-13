@@ -47,6 +47,10 @@ RUNNERS = {
         TESTS / "integration/android/run_android_wide_render_targets.py",
         5593,
     ),
+    "run_android_vk_surface_formats": (
+        TESTS / "integration/android/run_android_vk_surface_formats.py",
+        5594,
+    ),
     "run_android_colour_extension": (
         TESTS / "integration/android/run_android_colour_extension.py",
         5596,
