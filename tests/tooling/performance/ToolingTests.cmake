@@ -103,3 +103,11 @@ uml_add_tooling_test(
     LABELS performance
     TIMEOUT 120
 )
+
+uml_add_tooling_test(
+    NAME release-qualification-memory
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/performance/test_qualification_memory.py
+    LABELS performance
+    TIMEOUT 120
+)
