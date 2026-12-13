@@ -37,8 +37,10 @@ The host advertises supported profiles and levels up to its hardware limits
 them as read-only V4L2 menus. Any profile or level value appended to the wire
 requires a matching row in `virtio_video_helpers.c`, which otherwise falls back
 to the menu's first entry. Coded-queue `VIDIOC_S_FMT` sends the client's
-`sizeimage` in `SET_PARAMS` and reports the size the device answers;
-`VIDIOC_TRY_FMT` keeps the stream's current size (`guest-v4l2-decode`).
+`sizeimage` in `SET_PARAMS` and reports the size the device answers, and fails
+with `EBUSY` while that queue has buffers; a client passes 0 unless it wants
+more than the picture's buffer, and `VIDIOC_TRY_FMT` keeps the stream's current
+size (`guest-v4l2-decode`).
 
 On resolution change, the driver turns the host's trailing empty `EOS` buffer
 into `V4L2_BUF_FLAG_LAST`, reads the new parameters before queueing
