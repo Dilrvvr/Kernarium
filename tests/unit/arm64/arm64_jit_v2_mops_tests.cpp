@@ -796,15 +796,21 @@ void a_triple_ends_the_reservation_another_executor_holds()
 	}
 }
 
+/* Bounds each wait of the two threads below on each other, so that a hang
+ * fails here and not at the test's timeout. */
+constexpr std::chrono::seconds handoff_bound{20};
+
 /* Another virtual CPU's exclusive load and store of one byte, on a thread of
  * its own: the load at code_base once `start` is released, the store at
- * code_base + 8 once `writer_done` is. */
+ * code_base + 8 once `writer_done` is, and `finished` released when the thread
+ * is through with its executor. */
 struct LateLoad final {
 	JitExecutor &executor;
 	const Machine &machine;
 	arm64::CpuState cpu{};
 	std::binary_semaphore start{0};
 	std::binary_semaphore writer_done{0};
+	std::binary_semaphore finished{0};
 	std::atomic<bool> loaded{false};
 };
 
@@ -814,16 +820,17 @@ void *load_then_store(void *context)
 	const auto generation = late.machine.generation();
 	StaticGuestMemory memory;
 	std::size_t executed = 0;
-	late.start.acquire();
+	require(late.start.try_acquire_for(handoff_bound));
 	require(late.executor.begin_execution(generation, late.cpu.pc));
 	require(late.executor.run_block(late.cpu, memory, generation, executed) ==
 		Event::continued);
 	late.loaded.store(true);
-	late.writer_done.acquire();
+	require(late.writer_done.try_acquire_for(handoff_bound));
 	late.cpu.pc = code_base + 8;
 	require(late.executor.run_block(late.cpu, memory, generation, executed) ==
 		Event::continued);
 	late.executor.end_execution();
+	late.finished.release();
 	return nullptr;
 }
 
@@ -857,7 +864,8 @@ struct PausedWriter final {
  * chunk looks at the publication. Holds the writer there while the load runs
  * into the gate. A gate that waits for the writer spins: the reader is seen to
  * have run for 20 ms without getting through, many times what a load takes. One
- * that does not wait lets the load finish. The deadline only bounds a hang. */
+ * that does not wait lets the load finish. At the deadline the writer goes on
+ * without the load, which then reads after the chunk. */
 void pause_writer(void *context)
 {
 	using namespace std::chrono_literals;
@@ -946,12 +954,15 @@ void an_exclusive_load_drains_a_resumed_writer()
 		const auto result = run(writer_executor, machine, writer);
 		require(paused.refills == 1);
 		late.writer_done.release();
+		require(late.finished.try_acquire_for(handoff_bound),
+			"the reader did not finish");
 		require(pthread_join(paused.reader, nullptr) == 0);
-		if (!paused.gated && !paused.loaded_early) {
-			std::fputs("skipped: the load did not reach its gate in time\n",
+		/* The results below hold for a load that came after the chunk
+		 * too; only the overlap of the two was not exercised. */
+		if (!paused.gated && !paused.loaded_early)
+			std::fputs("no overlap: the load did not reach its gate while the "
+				   "writer was held\n",
 				   stderr);
-			continue;
-		}
 		require(result.event == Event::system_call);
 		require(result.v2_counts.mops_resumed == 1 &&
 			result.v2_counts.terminals == 0);
