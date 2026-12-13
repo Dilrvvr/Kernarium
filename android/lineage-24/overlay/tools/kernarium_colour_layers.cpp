@@ -202,10 +202,12 @@ void hold() {
 }
 
 // libgui keeps process-wide state and a binder thread that calls back into it,
-// so the tool leaves with _exit and these are never destroyed under it.
+// so the tool leaves with _exit and these are never destroyed under it. A
+// report may still arrive after a wait for it has given up.
 sp<SurfaceComposerClient> gClient;
 sp<SurfaceControl> gRoot;
 sp<android::Surface> gSurface;
+Presented gPresented;
 
 int show(const Scene& scene) {
     gClient = sp<SurfaceComposerClient>::make();
@@ -247,11 +249,7 @@ int show(const Scene& scene) {
         return 1;
     }
 
-    std::string brightness = "default";
-    if (scene.dimmed) brightness = setBrightness(token, kDimmedSdrRatio);
-
-    std::string line = "scene=" + std::string(scene.name) + " size=" + std::to_string(width) + "x" +
-            std::to_string(height) + " brightness=" + brightness;
+    std::string layers;
     ASurfaceTransaction* transaction = ASurfaceTransaction_create();
     std::vector<ASurfaceControl*> controls;
     for (size_t i = 0; i < scene.layers.size(); ++i) {
@@ -287,15 +285,19 @@ int show(const Scene& scene) {
                  static_cast<unsigned>(spec.dataspace), area.left + patch.left + patch.width / 2,
                  area.top + patch.top + patch.height / 2, spec.sentinel.r, spec.sentinel.g,
                  spec.sentinel.b);
-        line += text;
+        layers += text;
     }
-    Presented presented;
-    ASurfaceTransaction_setOnComplete(transaction, &presented, &Presented::report);
+    // Dimmed only once the layers exist, so that no failure above leaves the
+    // display dimmed.
+    std::string brightness = "default";
+    if (scene.dimmed) brightness = setBrightness(token, kDimmedSdrRatio);
+    ASurfaceTransaction_setOnComplete(transaction, &gPresented, &Presented::report);
     ASurfaceTransaction_apply(transaction);
     ASurfaceTransaction_delete(transaction);
-    const bool shown = presented.wait();
+    const bool shown = gPresented.wait();
     if (shown) {
-        printf("%s shown\n", line.c_str());
+        printf("scene=%s size=%dx%d brightness=%s%s shown\n", scene.name, width, height,
+               brightness.c_str(), layers.c_str());
         fflush(stdout);
         hold();
     } else {

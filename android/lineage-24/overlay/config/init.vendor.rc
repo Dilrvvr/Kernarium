@@ -33,7 +33,7 @@ on early-init && property:ro.boot.lcd_density=*
 # SurfaceFlinger use the wide colour modes the composer then lists. Both
 # properties stay unset on any other launch.
 on early-init && property:ro.boot.kernarium.wide_colour=1
-    setprop vendor.hwc.drm.kernarium_colour 1
+    setprop ro.vendor.hwc.drm.kernarium_colour 1
     setprop ro.surface_flinger.has_wide_color_display true
 
 on fs

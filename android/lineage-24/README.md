@@ -191,7 +191,7 @@ Android renders at the mode rate and steps down per content or thermal cap.
 ### Wide colour
 
 `androidboot.kernarium.wide_colour=1` turns on the composer's colour policy
-(`vendor.hwc.drm.kernarium_colour`) and
+(`ro.vendor.hwc.drm.kernarium_colour`) and
 `ro.surface_flinger.has_wide_color_display`. The composer then lists only the
 colour modes and HDR types the connected screen can carry, keeps on a plane
 only layers encoded as the screen's output is, and states each frame's colour
