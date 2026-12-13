@@ -67,6 +67,7 @@ only the Android one has "dumpsys"::
     {"build": BUILD,
      "captures": [{"point": "boot", "steady", "closed" or "end",
                    "anchorAt": S, "takenAt": S,
+                   "intervalEndAt": S, in a steady capture only,
                    "host": {"unit": "B", "at": S, "footprint": N, "peak": N},
                    "meminfo": {"unit": "kB", "MemTotal": N, "MemAvailable": N},
                    "dumpsys": {"unit": "K", "zramPhysical": N, "lostRam": N}}]}
@@ -76,14 +77,16 @@ run's. Every time is in seconds since the epoch on the device's clock.
 "anchorAt" is when the point's event happened: boot completed (boot), the
 workload's scored interval began (steady), the workload closed (closed), or the
 last workload of the session closed (end); "takenAt" is when the capture was
-read. "host" is the memory line of the application's session record, "at" being
-that line's time; "meminfo" is the guest's /proc/meminfo; "dumpsys" holds the
-physical ZRAM and the Lost RAM of dumpsys meminfo, which are recorded and not
-judged. A unit is B, kB or K (KiB, as meminfo and dumpsys write it), KiB or
-MiB. A capture is taken in its point's window after its event. The line it reads
-must itself be stamped inside that window and within "maxRecordAgeSeconds" of the
-read, so the runner waits for such a line; a steady capture and its line precede
-the workload's close. A run that passes every gate holds each point its memory
+read. "intervalEndAt" is when that scored interval ended. "host" is the memory
+line of the application's session record, "at" being that line's time;
+"meminfo" is the guest's /proc/meminfo; "dumpsys" holds the physical ZRAM and
+the Lost RAM of dumpsys meminfo, which are recorded and not judged. A unit is B,
+kB or K (KiB, as meminfo and dumpsys write it), KiB or MiB. A capture is taken
+in its point's window after its event. The line it reads must itself be stamped
+inside that window and within "maxRecordAgeSeconds" of the read, so the runner
+waits for such a line. A steady capture and its line both precede the
+interval's end, and the workload's close, where the run records it, is not
+earlier than that end. A run that passes every gate holds each point its memory
 rows use, and only such a run gives memory values; a screen asks for no point
 that only rows it leaves out ("none") use. No two such runs of one workload,
 engine and arm hold the same capture. The terms, in MiB, are the host's
@@ -695,6 +698,7 @@ class Capture:
     anchor_at: float
     taken_at: float
     record_at: float
+    interval_end_at: float | None  # of the scored interval; a steady capture's
     mib: dict
 
 
@@ -714,7 +718,9 @@ def _figures(value, where, names, others=(), signed=()):
 def _capture(value, where, product):
     android = GUESTS[product] == "android"
     sources = ("host", "meminfo", "dumpsys") if android else ("host", "meminfo")
-    _object(value, where, ("point", "anchorAt", "takenAt", *sources))
+    steady = isinstance(value, dict) and value.get("point") == "steady"
+    times = ("anchorAt", "takenAt", *(("intervalEndAt",) if steady else ()))
+    _object(value, where, ("point", *times, *sources))
     point = _choice(value["point"], f"{where}.point", MEMORY_POINTS)
     host = _figures(value["host"], f"{where}.host", ("footprint", "peak"), others=("at",))
     meminfo = _figures(value["meminfo"], f"{where}.meminfo", ("MemTotal", "MemAvailable"))
@@ -742,6 +748,11 @@ def _capture(value, where, product):
         anchor_at=_number(value["anchorAt"], f"{where}.anchorAt", positive=True),
         taken_at=_number(value["takenAt"], f"{where}.takenAt", positive=True),
         record_at=_number(value["host"]["at"], f"{where}.host.at", positive=True),
+        interval_end_at=(
+            _number(value["intervalEndAt"], f"{where}.intervalEndAt", positive=True)
+            if steady
+            else None
+        ),
         mib=mib,
     )
 
@@ -780,8 +791,12 @@ def _check_captures(captures, where, memory: Memory):
                 f" its event, outside its window of {low:g} to {high:g} s"
             )
     steady, closed = captures.get("steady"), captures.get("closed")
-    if steady and closed and max(steady.taken_at, steady.record_at) > closed.anchor_at:
-        raise InputError(f"{where}: the steady capture was taken after the workload closed")
+    if steady and max(steady.taken_at, steady.record_at) >= steady.interval_end_at:
+        raise InputError(
+            f"{where}: the steady capture was not read before its scored interval ended"
+        )
+    if steady and closed and closed.anchor_at < steady.interval_end_at:
+        raise InputError(f"{where}: the workload closed before its scored interval ended")
 
 
 def _memory_values(value, where, manifest, product, rows, build, counts, tier):

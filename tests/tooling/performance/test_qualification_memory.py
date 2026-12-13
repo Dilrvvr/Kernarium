@@ -23,6 +23,7 @@ MEMORY = {
 }
 ANCHORS = {"boot": 1000, "steady": 2000, "closed": 3000, "end": 4000}
 AFTER = {"boot": 70, "steady": 100, "closed": 70, "end": 70}
+INTERVAL = 200  # seconds a steady capture's scored interval lasts
 TIGHT = (1.047, 1.048, 1.049, 1.048)
 
 
@@ -85,11 +86,16 @@ def capture(
             "zramPhysical": round(zram * 1024),
             "lostRam": round(lost * 1024),
         }
+    if point == "steady":
+        value["intervalEndAt"] = ANCHORS[point] + INTERVAL
     return value
 
 
 def read_at(value, anchor, taken, line=None):
-    """value, its event at anchor, read at taken from a line written at line."""
+    """value, its event at anchor, read at taken from a line written at line.
+    The end of a scored interval moves with the event."""
+    if "intervalEndAt" in value:
+        value["intervalEndAt"] += anchor - value["anchorAt"]
     value.update(anchorAt=anchor, takenAt=taken)
     value["host"]["at"] = taken if line is None else line
     return value
@@ -384,17 +390,51 @@ class CaptureTests(Fixture):
                 else:
                     self.load(self.one(move))
 
-    def test_a_steady_capture_precedes_the_close(self):
-        steady, closed = capture("steady"), capture("closed")
-        steady["takenAt"] = steady["host"]["at"] = closed["anchorAt"] + 1
-        steady["anchorAt"] = steady["takenAt"] - 100
-        runs = [record("B", 1, 1, [steady, closed])]
+    def test_a_steady_capture_and_its_line_precede_the_interval_end(self):
+        metric = row("steady", "footprint")
+        for tier in ("full", "screen"):
+            for taken, line, refused in (
+                (199, 198, False),
+                (199.9, 199.5, False),
+                (200, 199, True),
+                (199, 200, True),
+                (201, 199, True),
+                (203, 202, True),
+            ):
+                with self.subTest(tier=tier, taken=taken, line=line):
+                    value = read_at(capture("steady"), 2000, 2000 + taken, 2000 + line)
+                    runs = [record("B", 1, 1, [value])]
+                    if refused:
+                        self.assert_refused(
+                            runs, "not read before its scored interval", metric, tier=tier
+                        )
+                    else:
+                        self.load(runs, metric, tier=tier)
+
+    def test_a_close_is_not_earlier_than_the_interval_end(self):
+        metrics = (row("steady", "footprint"), row("closed", "footprint"))
+        for close, refused in ((199, True), (200, False), (201, False)):
+            with self.subTest(close=close):
+                closed = read_at(capture("closed"), 2000 + close, 2000 + close + 70)
+                runs = [record("B", 1, 1, [capture("steady"), closed])]
+                if refused:
+                    self.assert_refused(runs, "closed before its scored interval", *metrics)
+                else:
+                    self.load(runs, *metrics)
+
+    def test_a_steady_capture_names_its_interval_end(self):
+        metrics = (row("steady", "footprint"),)
+        for tier in ("full", "screen"):
+            with self.subTest(tier=tier):
+                runs = [record("B", 1, 1, [capture("steady")])]
+                del runs[0]["memory"]["captures"][0]["intervalEndAt"]
+                self.assert_refused(runs, "missing intervalEndAt", *metrics, tier=tier)
         self.assert_refused(
-            runs,
-            "steady capture was taken after the workload closed",
-            row("steady", "footprint"),
-            row("closed", "footprint"),
+            self.one(lambda c: c.update(intervalEndAt=5000)), "unknown intervalEndAt"
         )
+        runs = [record("B", 1, 1, [capture("steady")])]
+        runs[0]["memory"]["captures"][0]["intervalEndAt"] = 0
+        self.assert_refused(runs, "intervalEndAt: 0 must be positive", *metrics)
 
     def test_a_line_written_outside_the_window_is_refused(self):
         for point, taken, line, outside in (
@@ -414,21 +454,6 @@ class CaptureTests(Fixture):
                     self.assert_refused(runs, "session record was written", row(point, "footprint"))
                 else:
                     self.load(runs, row(point, "footprint"))
-
-    def test_a_steady_line_precedes_the_close(self):
-        closed = capture("closed")
-        steady = read_at(
-            capture("steady"),
-            closed["anchorAt"] - 100,
-            closed["anchorAt"] - 0.5,
-            closed["anchorAt"] + 1,
-        )
-        self.assert_refused(
-            [record("B", 1, 1, [steady, closed])],
-            "steady capture was taken after the workload closed",
-            row("steady", "footprint"),
-            row("closed", "footprint"),
-        )
 
     def test_the_same_capture_is_not_read_twice(self):
         metric = row("boot", "footprint", engines=["gadgets", "jit"])
@@ -695,6 +720,51 @@ class ReceiptTests(CommitFixture):
             self.verify(),
             f"{self.NAME} is absent: the receipt is incomplete without this memory row",
         )
+
+    def test_a_late_steady_read_cannot_clear_a_release(self):
+        # An idle row, which records no close. Arm B holds exactly the 8 MiB
+        # that holds a release; one B read after the scored interval, when the
+        # guest has that memory back, would take the excess under it.
+        value = fx.manifest(
+            fx.workload("dex2oat", 1, [fx.metric("dex64")]),
+            fx.workload("idle", 2, [row("steady", "guest-used")]),
+        )
+        value["memory"] = MEMORY
+        fx.write(self.repository, inputs.MANIFEST_PATH, value)
+        commit(self.repository, "an idle row")
+        built = self.candidate()
+        start = ANCHORS["steady"]
+
+        def measured(late):
+            runs = fx.paired([((10.0, 10.0), (8.0, 8.0))] * 4, built=(None, built))
+            for number in range(1, 5):
+                for arm in "AB":
+                    for run in (1, 2):
+                        delayed = late and (number, arm, run) == (1, "B", 1)
+                        entry = capture("steady", used=600 if arm == "A" or delayed else 608)
+                        entry["intervalEndAt"] = start + 75
+                        read = start + (78 if delayed else 73)
+                        read_at(entry, start, read, read - 1)
+                        runs.append(
+                            record(
+                                arm,
+                                number,
+                                run,
+                                [entry],
+                                built=built if arm == "B" else None,
+                                name="idle",
+                            )
+                        )
+            return fx.write(self.scratch, "idle.json", fx.results(runs))
+
+        written = self.write_receipt(measured(late=False))
+        self.assertEqual(written.returncode, 1, written.stdout + written.stderr)
+        self.assert_refused(self.verify(), "idle/steady-guest-used [gadgets] is WORSE")
+        self.receipt.unlink()
+        written = self.write_receipt(measured(late=True))
+        self.assertEqual(written.returncode, 2, written.stdout + written.stderr)
+        self.assertIn("not read before its scored interval ended", written.stderr)
+        self.assertFalse(self.receipt.exists())
 
     def test_the_memory_verdict_is_recomputed_with_the_companion(self):
         for changes, reason in (
