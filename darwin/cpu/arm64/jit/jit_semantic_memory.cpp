@@ -359,11 +359,12 @@ uml_arm64_jit_execute_memory(CpuState *cpu, Tlb *tlb,
 }
 
 /*
- * A MOPS chunk is stored as an ordinary semantic store is: serialized with
- * the exclusive operations by exclusive_memory_mutex. It invalidates the
- * reservation granules it writes only while a software reservation exists,
- * as a native store block is tracked only then. A reservation established
- * later takes its snapshot under the same mutex, after this store.
+ * The terminal helper stores a MOPS chunk as an ordinary semantic store is:
+ * serialized with the exclusive operations by exclusive_memory_mutex. It
+ * invalidates the reservation granules it writes only while a software
+ * reservation exists, as a native store block is tracked only then. A
+ * reservation established later takes its snapshot under the same mutex,
+ * after this store.
  */
 struct JitMopsStore final {
   CpuState &writer;
@@ -449,8 +450,7 @@ template <arm64::detail::MopsFamily family>
 [[nodiscard]] arm64::detail::MopsOutcome run_mops_operands(
     CpuState &cpu, Tlb &tlb, arm64::detail::MopsRegisters registers) noexcept {
   arm64::detail::mops_prologue<family>(registers);
-  return arm64::detail::mops_epilogue<family>(
-      cpu, tlb, registers, JitMopsStore{cpu});
+  return arm64::detail::mops_epilogue<family>(cpu, tlb, registers);
 }
 
 extern "C" std::uint64_t

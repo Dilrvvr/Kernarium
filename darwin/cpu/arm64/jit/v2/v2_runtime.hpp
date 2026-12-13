@@ -3,6 +3,7 @@
 
 #include "cpu/arm64/cpu_state.hpp"
 #include "cpu/arm64/jit/jit_arena.hpp"
+#include "cpu/arm64/jit/jit_publication.hpp"
 #include "cpu/arm64/jit/v2/v2_abi.hpp"
 #include "cpu/arm64/jit/v2/v2_fixups.hpp"
 #include "cpu/arm64/jit/v2/v2_unit.hpp"
@@ -240,6 +241,9 @@ struct RuntimeContext final {
 	 * from the base of that arena, `single_base`. */
 	MemSite single_site;
 	const void *single_base{};
+	/* The store publication state of the executor that runs the units, set
+	 * once by it. A context with no executor reads idle. */
+	const std::atomic<JitStoreState> *store_state;
 };
 
 /* The guard has already resolved MOPS' site. The ordinary stubs pass a
