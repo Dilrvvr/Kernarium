@@ -67,10 +67,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/unused_attachment_shaders/unused_att.vert.h
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index e72c5b4ae96daf10c0e36ec5b796e1cbf8342e5e..308d76d465622c6916eecfac64ad9fe43bead4b4 100644
+index 3b3b7e16a4330ec4546efa0dd86d0d377e07d11f..491682600b5846807680976060968e53e07c9201 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-@@ -1187,7 +1187,8 @@ kk_apply_attachment_store_ops(struct kk_cmd_buffer *cmd, bool force_store)
+@@ -1195,7 +1195,8 @@ kk_apply_attachment_store_ops(struct kk_cmd_buffer *cmd, bool force_store)
        uint32_t logical_index = cmd->state.gfx.render.color_map[i];
  
        if (render->color_att[i].iview &&
@@ -80,7 +80,7 @@ index e72c5b4ae96daf10c0e36ec5b796e1cbf8342e5e..308d76d465622c6916eecfac64ad9fe4
           enum mtl_store_action store_action = kk_get_attachment_store_op(
              &render->color_att[i], force_store,
              render->rendering_to_whole_framebuffer, VK_IMAGE_ASPECT_COLOR_BIT);
-@@ -1198,12 +1199,12 @@ kk_apply_attachment_store_ops(struct kk_cmd_buffer *cmd, bool force_store)
+@@ -1206,12 +1207,12 @@ kk_apply_attachment_store_ops(struct kk_cmd_buffer *cmd, bool force_store)
     }
     enum mtl_store_action depth_store_action = MTL_STORE_ACTION_UNKNOWN;
     enum mtl_store_action stencil_store_action = MTL_STORE_ACTION_UNKNOWN;
@@ -95,7 +95,7 @@ index e72c5b4ae96daf10c0e36ec5b796e1cbf8342e5e..308d76d465622c6916eecfac64ad9fe4
        stencil_store_action = kk_get_attachment_store_op(
           &render->stencil_att, force_store,
           render->rendering_to_whole_framebuffer, VK_IMAGE_ASPECT_STENCIL_BIT);
-@@ -1219,14 +1220,14 @@ kk_apply_attachment_store_ops(struct kk_cmd_buffer *cmd, bool force_store)
+@@ -1227,14 +1228,14 @@ kk_apply_attachment_store_ops(struct kk_cmd_buffer *cmd, bool force_store)
      * whether it's the same texture or different ones. */
     bool ds_force_ms_store = ds_resolve_dont_care && ds_store;
  

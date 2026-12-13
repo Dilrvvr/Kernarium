@@ -153,7 +153,7 @@ index 0e22b76fa230a60a627dd869b8012bf061e03247..0b0d2f10b7dd285f65145380ab67b8ef
     return NULL;
  }
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index 0334850a41df390084aa4ef87a02dad611a8c098..8b5b21173c7a9204be427b565f87b08c61433cfe 100644
+index f97b22e9ee57185f7ff57e9379294c2a6c001a3e..273f4b05c91f0a02f6cc236fe327828377e9d6d8 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
 @@ -8,6 +8,7 @@
@@ -164,7 +164,7 @@ index 0334850a41df390084aa4ef87a02dad611a8c098..8b5b21173c7a9204be427b565f87b08c
  #include "kk_private.h"
  
  #include "kk_query_table.h"
-@@ -147,6 +148,11 @@ struct kk_device {
+@@ -149,6 +150,11 @@ struct kk_device {
     struct hash_table *linked_graphics_pipelines;
     simple_mtx_t linked_graphics_pipelines_lock;
  

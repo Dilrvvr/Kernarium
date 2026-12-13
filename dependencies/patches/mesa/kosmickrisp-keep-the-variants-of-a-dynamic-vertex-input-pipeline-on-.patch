@@ -231,10 +231,10 @@ index 552b2d2314bb0bbf953b88d4c487527d3625e8dc..8990ea54c71f091c28269a25653e195f
           }
        }
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index d3f4149eb6f0fddc0cedbbbb20269547757c2451..7c97b4de82da346f10cdfc2c15555baae780b7ef 100644
+index 164bb3e38f962e1e00d00ece65e137626773f7be..6b6ab280a89e5d6cb0a3c9e3bd44362756e8ad43 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -202,6 +202,10 @@ struct kk_device {
+@@ -204,6 +204,10 @@ struct kk_device {
     /* The device-memory pool the device's creator shares with it, which the
      * geometry heap is charged to, or all zero; see kk_device_memory_pool.h. */
     VkDeviceMemoryPoolCreateInfoKK memory_pool;

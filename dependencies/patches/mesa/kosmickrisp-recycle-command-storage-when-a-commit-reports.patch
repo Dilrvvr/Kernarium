@@ -9,7 +9,7 @@ recording and a commit that Metal reported late could touch objects the
 device had already freed.
 
 The device now keeps the allocators between recordings in a cache: at most
-24, each of at most 16 MiB and 64 MiB in all, taken last in first out and
+24, each of at most 32 MiB and 64 MiB in all, taken last in first out and
 reset when given back. A recording takes one when its first command opens
 Metal, and a recording that records nothing holds none and commits
 nothing. A submission takes the Metal command buffer and the allocator with
@@ -53,7 +53,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_cmd_pool.c          |  27 -
  src/kosmickrisp/vulkan/kk_cmd_pool.h          |   4 -
  src/kosmickrisp/vulkan/kk_device.c            |  96 +++-
- src/kosmickrisp/vulkan/kk_device.h            |  35 ++
+ src/kosmickrisp/vulkan/kk_device.h            |  37 ++
  src/kosmickrisp/vulkan/kk_query_pool.c        |   2 +
  src/kosmickrisp/vulkan/kk_queue.c             | 435 ++++++++++++---
  src/kosmickrisp/vulkan/kk_queue.h             |  38 +-
@@ -64,7 +64,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  .../vulkan/tests/test_command_resubmit.m      | 222 ++++++++
  .../vulkan/tests/test_commit_accounting.m     | 513 ++++++++++++++++++
  .../vulkan/tests/test_empty_recording.c       | 109 ++++
- 23 files changed, 2693 insertions(+), 153 deletions(-)
+ 23 files changed, 2695 insertions(+), 153 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/tests/kk_test_feedback.h
  create mode 100644 src/kosmickrisp/vulkan/tests/test_command_allocator_budget.m
  create mode 100644 src/kosmickrisp/vulkan/tests/test_command_completion.m
@@ -123,7 +123,7 @@ index 0b8eb6175dff87c80e0faf91cec06fc8e45e23c2..115ca05f9ca2e08311b01e3b4b0191d2
  mtl_begin_command_buffer(mtl_command_buffer *command_buffer,
                           mtl_command_allocator *allocator)
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 538dd16a218a7891035c8a222b63f0b64e88fd45..e72c5b4ae96daf10c0e36ec5b796e1cbf8342e5e 100644
+index d623ee63b026d7ba2eed6d0208314bff39112d04..3b3b7e16a4330ec4546efa0dd86d0d377e07d11f 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -10,10 +10,12 @@
@@ -340,7 +340,7 @@ index 538dd16a218a7891035c8a222b63f0b64e88fd45..e72c5b4ae96daf10c0e36ec5b796e1cb
        if (!publish) {
           vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
        } else {
-@@ -1001,6 +1053,8 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
+@@ -1009,6 +1061,8 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
     struct kk_precompiled_shader *prog = &dev->precompiled_cache.shaders[idx];
  
     mtl_compute_encoder *encoder = cs_get_compute(cmd);
@@ -349,7 +349,7 @@ index 538dd16a218a7891035c8a222b63f0b64e88fd45..e72c5b4ae96daf10c0e36ec5b796e1cb
     mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_DISPATCH,
                                      MTL_STAGE_DISPATCH);
  
-@@ -1124,6 +1178,8 @@ kk_apply_attachment_store_ops(struct kk_cmd_buffer *cmd, bool force_store)
+@@ -1132,6 +1186,8 @@ kk_apply_attachment_store_ops(struct kk_cmd_buffer *cmd, bool force_store)
  
     struct kk_rendering_state *render = &cmd->state.gfx.render;
     mtl_render_encoder *encoder = cs_get_render(cmd);
@@ -358,7 +358,7 @@ index 538dd16a218a7891035c8a222b63f0b64e88fd45..e72c5b4ae96daf10c0e36ec5b796e1cb
  
     force_store |= render->force_attachment_store;
  
-@@ -1262,7 +1318,7 @@ kk_CmdWriteMarkerToMemoryAMD(VkCommandBuffer commandBuffer,
+@@ -1270,7 +1326,7 @@ kk_CmdWriteMarkerToMemoryAMD(VkCommandBuffer commandBuffer,
  void
  kk_cmd_buffer_set_label(struct kk_cmd_buffer *cmd, const char *label)
  {
@@ -855,21 +855,23 @@ index a43195c9334059d425e66f23bc8580e10eb63468..b11b4cd8c9e173ef5c43dbeb5ed5b60a
     /* Release the residency set last once all BOs are released. */
     assert(list_is_empty(&dev->address_space.allocations));
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index a0fccd7d55a8b7cadacdddd3190a2dd43940c43d..0334850a41df390084aa4ef87a02dad611a8c098 100644
+index a0fccd7d55a8b7cadacdddd3190a2dd43940c43d..f97b22e9ee57185f7ff57e9379294c2a6c001a3e 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -87,6 +87,38 @@ struct kk_precompiled_cache {
+@@ -87,6 +87,40 @@ struct kk_precompiled_cache {
     uint32_t offline_count;
  };
  
 +/* Command allocators recycled between recordings. A Metal command allocator
 + * keeps the storage of its largest recording when it is reset, so the cache
 + * keeps neither an allocator past RECYCLE_MAX_B nor more than RETAIN_MAX_B in
-+ * all: a process stays charged only for what its recent recordings need. The
-+ * cache is reference counted because a completion Metal reports after the
-+ * device is destroyed still gives its allocator back. */
++ * all: a process stays charged only for what its recent recordings need. A
++ * recording past RECYCLE_MAX_B grows a new allocator every time, so the limit
++ * is above the 17 MiB that ten thousand indexed draws with primitive restart
++ * record. The cache is reference counted because a completion Metal reports
++ * after the device is destroyed still gives its allocator back. */
 +#define KK_COMMAND_ALLOCATOR_CACHE_MAX 24
-+#define KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B (16ull << 20)
++#define KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B (32ull << 20)
 +#define KK_COMMAND_ALLOCATOR_RETAIN_MAX_B (64ull << 20)
 +
 +struct kk_command_allocator_cache {
@@ -897,7 +899,7 @@ index a0fccd7d55a8b7cadacdddd3190a2dd43940c43d..0334850a41df390084aa4ef87a02dad6
  struct kk_device {
     struct vk_device vk;
  
-@@ -115,6 +147,9 @@ struct kk_device {
+@@ -115,6 +149,9 @@ struct kk_device {
     struct hash_table *linked_graphics_pipelines;
     simple_mtx_t linked_graphics_pipelines_lock;
  
