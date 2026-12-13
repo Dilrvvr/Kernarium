@@ -102,6 +102,10 @@ public:
 	{
 	}
 	~NamedThread() { thread_.join(); }
+	[[nodiscard]] mach_port_t port()
+	{
+		return pthread_mach_thread_np(thread_.native_handle());
+	}
 
 private:
 	std::thread thread_;
@@ -585,6 +589,25 @@ void an_overflowed_registry_fails_the_fence_closed()
 
 } // namespace
 
+/* A thread that holds another to read its stack is not stopped while it
+ * does: it would leave the other one stopped for as long. */
+void a_thread_that_holds_another_is_let_finish()
+{
+	Worker sampler;
+	NamedThread named{"uml-test-sampler", sampler};
+	wait_for_ticks(sampler);
+	uml::runtime::thread_fence_sampling.store(named.port());
+	ThreadFence fence;
+	require(!fence.hold(50) && fence.report().deferred != 0,
+		"a thread was held while it held another");
+	require(suspend_count(named.port()) == 0, "it was left stopped");
+	uml::runtime::thread_fence_sampling.store(MACH_PORT_NULL);
+	require_hold(fence, 2000, "the fence must hold it once it is done");
+	require(stood_still(sampler), "it must be held");
+	fence.release();
+	sampler.stop.store(true);
+}
+
 int main(int argc, char **argv)
 {
 	/* A test that hangs is a failed test, not a stuck suite. */
@@ -617,6 +640,8 @@ int main(int argc, char **argv)
 			a_thread_being_created_is_never_missed},
 		{"the settled condition is judged with every thread held",
 			the_settled_condition_is_judged_with_every_thread_held},
+		{"a thread that holds another is let finish",
+			a_thread_that_holds_another_is_let_finish},
 	};
 	return uml::testing::runNamedTests(tests);
 }

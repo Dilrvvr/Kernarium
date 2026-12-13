@@ -460,6 +460,32 @@ uml_add_unit_test(
     LABELS tsan
 )
 
+# The graphics wait record: what it writes and keeps with a clock of the test's
+# own, and the slot's text against the golden file AndariumCore parses too.
+add_executable(uml_runtime_graphics_wait_record_tests graphics_wait_record_tests.cpp)
+target_link_libraries(uml_runtime_graphics_wait_record_tests PRIVATE UML::RuntimeGraphicsWaitRecord)
+uml_add_unit_test(
+    NAME runtime-graphics-wait-record
+    COMMAND uml_runtime_graphics_wait_record_tests
+        ${PROJECT_SOURCE_DIR}/tests/unit/andarium/fixtures/graphics-slot-golden.txt
+    LABELS tsan
+)
+
+# The watch on a real thread: the session record it writes, its sleep and the
+# wake-ups that end it, and the stacks the host's probe takes. It waits seconds
+# of real time.
+add_executable(uml_runtime_graphics_wait_watch_tests graphics_wait_watch_tests.cpp)
+target_link_libraries(
+    uml_runtime_graphics_wait_watch_tests
+    PRIVATE UML::RuntimeGraphicsWaitRecord UML::RuntimeGraphicsWaitWatch UML::RuntimeSessionRecord
+)
+uml_add_unit_test(
+    NAME runtime-graphics-wait-watch
+    COMMAND uml_runtime_graphics_wait_watch_tests
+    TIMEOUT 120
+)
+set_tests_properties(runtime-graphics-wait-watch PROPERTIES RUN_SERIAL TRUE)
+
 # The activity record the stall watch sleeps by: carriers that name themselves
 # and enter idle waits, and the queue timer they arm.
 add_executable(uml_runtime_carrier_activity_tests carrier_activity_tests.cpp)

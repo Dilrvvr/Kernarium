@@ -165,8 +165,8 @@ public enum BugReportArchive {
     }
 }
 
-/// What Andarium adds to a bug report: the session records, the stalls and the
-/// network counts they hold in words and the system's exit and diagnostic
+/// What Andarium adds to a bug report: the session records, the stalls, the
+/// graphics waits and the network counts they hold in words and the system's exit and diagnostic
 /// reports MetricKit delivered, with the application's container paths taken
 /// out; and what the guest's own counters say, when the caller read them. The
 /// session records are `diagnostics`' and so belong to one virtual machine;
@@ -191,6 +191,7 @@ public enum BugReportAttachments {
     public static let stallReport = "andarium/stalls.txt"
     public static let networkReport = "andarium/network.txt"
     public static let cameraReport = "andarium/camera.txt"
+    public static let graphicsReport = "andarium/graphics.txt"
     /// The most of one MetricKit report that is kept, copied or read.
     public static let maximumMetricKitBytes = 1 << 20
 
@@ -239,6 +240,9 @@ public enum BugReportAttachments {
         if let report = stalls(previous: previous, current: latest) {
             entries.append(.init(name: stallReport, data: Data(DiagnosticRedaction.redact(report, containers: containers).utf8)))
         }
+        if let report = graphicsWaits(previous: previous, current: latest) {
+            entries.append(.init(name: graphicsReport, data: Data(DiagnosticRedaction.redact(report, containers: containers).utf8)))
+        }
         if let report = network(previous: previous, current: latest) {
             entries.append(.init(name: networkReport, data: Data(DiagnosticRedaction.redact(report, containers: containers).utf8)))
         }
@@ -272,7 +276,7 @@ public enum BugReportAttachments {
         guard let data = BoundedFile.read(url, limit: SessionRecord.maximumBytes) else { return (nil, nil) }
         guard data.count <= SessionRecord.maximumBytes else {
             let note = "\(name) was not copied: \(url.lastPathComponent) is longer than \(SessionRecord.maximumBytes) "
-                + "bytes, and the runtime writes a record of at most 19200.\n"
+                + "bytes, and the runtime writes a record of at most 35584.\n"
             return (.init(name: name, data: Data(note.utf8)), nil)
         }
         let text = String(decoding: data, as: UTF8.self)
@@ -301,6 +305,38 @@ public enum BugReportAttachments {
                 lines.append(stalls.report().trimmingCharacters(in: .newlines))
             } else {
                 lines.append(record == nil ? "There is no record." : "The record has no stall slot.")
+            }
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// Where the host's graphics side kept the guest waiting in the two
+    /// sessions the records describe, in the runtime's words; nil when neither
+    /// record has a graphics slot (a runtime before layout 9). A session with
+    /// no wait says so: that is an answer too.
+    public static func graphicsWaits(previous: SessionRecord?, current: SessionRecord?) -> String? {
+        guard previous?.graphics != nil || current?.graphics != nil else { return nil }
+        var lines = [
+            "Where the host's graphics side kept the guest waiting, as the runtime's graphics wait watch recorded it.",
+            "",
+            "The guest's apps draw through one graphics service on the host, which takes their requests from the",
+            "control queue one at a time. A stall is 3 s with a request the service has not finished, or with a",
+            "completion (a fence) it has not delivered. It is written down at 3 s, at 15 s and when it ends: what",
+            "the service's thread was doing and for how long, the queue, the fences and the host's state. A slow",
+            "call is one service call of 1 s or longer. The counts say how many there were; the first stall, the",
+            "newest later ones and the newest slow calls are written out. A stack names the service thread's",
+            "functions, innermost first, as they were at one moment of the call: a shader or pipeline compile can",
+            "show there as calls into Apple's Metal compiler, and can also be missed.",
+            "Numbers, fixed words and library and function names only: nothing names a file, an app or a person.",
+            "andarium/session-previous.txt, andarium/session-earlier-run.txt and andarium/session-current.txt hold the raw records.",
+        ]
+        for (title, record) in [("The previous session", previous), ("The current session", current)] {
+            lines.append("")
+            lines.append("== \(title)\(record.map { " (process \($0.processID))" } ?? "") ==")
+            if let graphics = record?.graphics {
+                lines.append(graphics.text.trimmingCharacters(in: .newlines))
+            } else {
+                lines.append(record == nil ? "There is no record." : "The record has no graphics slot.")
             }
         }
         return lines.joined(separator: "\n") + "\n"

@@ -5,6 +5,7 @@
 #include "edid_colour.hpp"
 #include "edid_timing.hpp"
 #include "platform/frame_figures.hpp"
+#include "platform/graphics_wait_figures.hpp"
 #include "virtio_gpu_uml.h"
 
 #if UML_GPU_DEVICE_TESTING
@@ -2196,11 +2197,15 @@ int VirtioGpuDevice::contextFenceStatus(
      * a Venus context is deferrable; Virgl retires one timeline per context,
      * so only its ring zero is. Venus ring indexes are already bounded by
      * validVenusFenceHeader(). */
+    auto& figures = uml::platform::graphicsWaitFigures();
     if (deferredFence != nullptr && fenceCookie != 0 &&
         header.contextId != 0 &&
         (ringIndex == 0 || venusContexts_.contains(header.contextId))) {
-        if (UML_GPU_RENDERER.createContextFence(
-                header.contextId, ringIndex, fenceCookie) != 0) {
+        const uml::platform::ScopedGraphicsPhase phase(
+            figures, uml::platform::GraphicsPhase::fenceCreate);
+        if (const int error = UML_GPU_RENDERER.createContextFence(
+                header.contextId, ringIndex, fenceCookie)) {
+            figures.noteRendererError(static_cast<std::uint32_t>(error));
             return false;
         }
         *deferredFence = DeferredFence {
@@ -2210,11 +2215,16 @@ int VirtioGpuDevice::contextFenceStatus(
         };
         return true;
     }
-    return UML_GPU_RENDERER.createFenceAndWait(
-               header.contextId,
-               ringIndex,
-               header.fenceId,
-               stopRequested_) == 0;
+    const uml::platform::ScopedGraphicsPhase phase(
+        figures, uml::platform::GraphicsPhase::fenceWait);
+    const int error = UML_GPU_RENDERER.createFenceAndWait(
+        header.contextId,
+        ringIndex,
+        header.fenceId,
+        stopRequested_);
+    if (error != 0)
+        figures.noteRendererError(static_cast<std::uint32_t>(error));
+    return error == 0;
 }
 
 std::vector<std::uint8_t> VirtioGpuDevice::processInternal(

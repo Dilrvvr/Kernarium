@@ -471,9 +471,12 @@ the runtime reuses its descriptor for the next session. Fixed slots carry
 periodic memory/run-figures checkpoints, storage settle counts, camera
 presentation/still failures,
 numeric-only user-network counters ([`../darwin/README.md`](../darwin/README.md)),
-and vCPU stall events from `uml-stall-watch` (`runtime/stall_watch.hpp`), which
+vCPU stall events from `uml-stall-watch` (`runtime/stall_watch.hpp`), which
 sleeps with no wakeups while all carriers are idle and calls no frameworks on
-the watch thread.
+the watch thread, and long graphics waits from `uml-gpu-watch`
+(`runtime/graphics_wait_watch.hpp`), which sleeps with no wakeups while the
+graphics queue is idle and reads only the figures the GPU service publishes
+(`platform/graphics_wait_figures.hpp`) and the service thread's stack.
 
 **Restarts and background holds.** Because iOS cannot re-exec or respawn, a
 restarting guest reboots in-process under a boot-loop guard

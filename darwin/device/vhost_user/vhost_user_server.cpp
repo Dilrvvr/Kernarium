@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "vhost_user_server.hpp"
+#include "platform/graphics_wait_figures.hpp"
 
 #include "memory/shared_backing.hpp"
 #include "platform/apple/autorelease_scope.hpp"
@@ -465,6 +466,7 @@ VhostUserServer::VhostUserServer(std::unique_ptr<uml::virtio::VhostUserDevice> d
         return pointer ? std::span(pointer, length) : std::span<std::uint8_t>{};
     });
     queues_.resize(device_->queueCount());
+    figures_ = device_->waitFigures();
 }
 
 VhostUserServer::~VhostUserServer() {
@@ -595,6 +597,8 @@ void VhostUserServer::retireDisabledRings() noexcept {
         if (!queues_[index].enabled) {
             queues_[index].started = false;
             dropNotification(index);
+            if (index == 0)
+                withdrawRing();
         }
     }
 }
@@ -605,12 +609,40 @@ bool VhostUserServer::everyConfiguredRingIsEnabled() const noexcept {
 }
 
 void VhostUserServer::resetQueues() noexcept {
+    withdrawRing();
+    /* The watch lets go of a descriptor before it closes. */
+    if (figures_ != nullptr)
+        figures_->setKickDescriptor(-1);
     for (auto& queue : queues_)
         queue = Queue{};
+    if (figures_ != nullptr)
+        figures_->noteQueuesReset();
+    publishKickSource();
+}
+
+/* What the graphics wait watch polls for a kick nobody has read: queue 0's
+ * kick descriptor, or with in-band kicks the connection's socket, which every
+ * message of the front end arrives on. */
+void VhostUserServer::publishKickSource() noexcept {
+    if (figures_ == nullptr)
+        return;
+    int descriptor = queues_[0].kickDescriptor.get();
+    if (descriptor < 0 &&
+        (negotiatedProtocolFeatures_ & protocol::protocolFeatureInbandNotifications) != 0)
+        descriptor = frontendDescriptor_;
+    figures_->setKickDescriptor(descriptor);
 }
 
 void VhostUserServer::clearMappings() noexcept {
+    withdrawRing();
     mappings_.clear();
+}
+
+void VhostUserServer::withdrawRing() noexcept {
+    if (!ringPublished_)
+        return;
+    figures_->withdrawRing();
+    ringPublished_ = false;
 }
 
 void VhostUserServer::sendReply(
@@ -733,6 +765,9 @@ void VhostUserServer::configureKick(VhostUserMessage& message) {
     }
 
     auto& queue = queues_[index];
+    /* The watch lets go of a descriptor before it closes. */
+    if (figures_ != nullptr && index == 0)
+        figures_->setKickDescriptor(-1);
     if (noDescriptor) {
         queue.kickDescriptor.reset();
         queue.polling = true;
@@ -742,6 +777,7 @@ void VhostUserServer::configureKick(VhostUserMessage& message) {
         queue.polling = false;
     }
     queue.started = true;
+    publishKickSource();
 }
 
 void VhostUserServer::drainKick(std::uint32_t index) {
@@ -768,8 +804,11 @@ void VhostUserServer::drainKick(std::uint32_t index) {
         throw std::runtime_error(
             "vhost-user kick read failed: " + std::string(std::strerror(errno)));
     }
-    if (consumed)
+    if (consumed) {
+        if (figures_ != nullptr && index == 0)
+            figures_->noteKick();
         processQueue(index);
+    }
 }
 
 std::uint8_t* VhostUserServer::translate(
@@ -849,6 +888,8 @@ void VhostUserServer::signalQueue(std::uint32_t index) {
         constexpr std::uint64_t completionCount = 1;
         writeExact(WriteTarget::descriptor, queues_[index].callDescriptor.get(), &completionCount,
             sizeof(completionCount), connectionStopRequested_);
+        if (figures_ != nullptr && index == 0)
+            figures_->noteSignal(uml::platform::GraphicsSignal::written);
         return;
     }
     if (queues_[index].callPolling) {
@@ -1178,6 +1219,8 @@ void VhostUserServer::completeRequest(
     storeUnaligned(used + usedOffset, element);
     storeSharedRingValue(used + sizeof(std::uint16_t), static_cast<std::uint16_t>(usedIndex + 1U),
         std::memory_order_release);
+    if (figures_ != nullptr && request.queueIndex == 0)
+        figures_->noteCompleted(static_cast<std::uint16_t>(usedIndex + 1U));
 }
 
 void VhostUserServer::notifyQueue(std::uint32_t index) {
@@ -1196,8 +1239,11 @@ void VhostUserServer::notifyQueue(std::uint32_t index) {
     const auto flags = loadSharedRingValue(available, std::memory_order_acquire);
     if ((flags & ~protocol::availableSuppressInterrupt) != 0)
         throw std::runtime_error("virtqueue available ring has reserved flags");
-    if ((flags & protocol::availableSuppressInterrupt) == 0)
+    if ((flags & protocol::availableSuppressInterrupt) == 0) {
         signalQueue(index);
+    } else if (figures_ != nullptr && index == 0) {
+        figures_->noteSignal(uml::platform::GraphicsSignal::suppressed);
+    }
 }
 
 void VhostUserServer::drainQueueCompletions() {
@@ -1260,8 +1306,11 @@ void VhostUserServer::flushNotification(std::uint32_t index) {
              * entry in the main poll set wakes the loop when it takes more;
              * nothing else retries, so a guest that never reads costs no
              * work. */
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                if (figures_ != nullptr && index == 0)
+                    figures_->noteSignal(uml::platform::GraphicsSignal::blocked);
                 return;
+            }
             throwWriteFailure(WriteTarget::descriptor, "vhost-user write failed", errno);
         }
         if (count == 0)
@@ -1270,6 +1319,8 @@ void VhostUserServer::flushNotification(std::uint32_t index) {
         if (queue.notificationWritten == sizeof(completionCount)) {
             queue.notificationWritten = 0;
             queue.notificationPending = false;
+            if (figures_ != nullptr && index == 0)
+                figures_->noteSignal(uml::platform::GraphicsSignal::written);
         }
     }
 }
@@ -1277,6 +1328,8 @@ void VhostUserServer::flushNotification(std::uint32_t index) {
 void VhostUserServer::dropNotification(std::uint32_t index) noexcept {
     queues_[index].notificationPending = false;
     queues_[index].notificationWritten = 0;
+    if (figures_ != nullptr && index == 0)
+        figures_->noteInterruptDropped();
 }
 
 void VhostUserServer::publishHeldCompletions(std::uint32_t index) {
@@ -1374,16 +1427,25 @@ void VhostUserServer::dispatchSharedMemoryActions() {
             if (sharedMemoryRegions_ && !map) {
                 sharedMemoryRegions_->revoke(action.regionId, action.regionOffset, action.length);
             }
-            if (map) {
-                writeFrameWithDescriptor(slaveRequestDescriptor_.get(), header, bytes,
-                    action.descriptor.get(), connectionStopRequested_);
-            } else {
-                writeFrame(slaveRequestDescriptor_.get(), header, bytes, connectionStopRequested_);
-            }
+            {
+                /* The guest answers this one, so a wait on it is named in the
+                 * graphics wait records. */
+                std::optional<uml::platform::ScopedGraphicsCall> waiting;
+                if (figures_ != nullptr) {
+                    waiting.emplace(*figures_, uml::platform::GraphicsActivity::mapping);
+                }
+                if (map) {
+                    writeFrameWithDescriptor(slaveRequestDescriptor_.get(), header, bytes,
+                        action.descriptor.get(), connectionStopRequested_);
+                } else {
+                    writeFrame(
+                        slaveRequestDescriptor_.get(), header, bytes, connectionStopRequested_);
+                }
 
-            // Do not expose the Virtio-GPU mapping transition until the
-            // front-end has installed or revoked the corresponding GPA range.
-            awaitBackendAcknowledgement(header, "shared-memory");
+                // Do not expose the Virtio-GPU mapping transition until the
+                // front-end has installed or revoked the corresponding GPA range.
+                awaitBackendAcknowledgement(header, "shared-memory");
+            }
             if (sharedMemoryRegions_ && map &&
                 !sharedMemoryRegions_->publish(action.regionId, action.regionOffset, action.length,
                     action.descriptor.get(), action.descriptorOffset)) {
@@ -1833,6 +1895,13 @@ void VhostUserServer::processQueue(std::uint32_t index) {
          * are accessed atomically, so reject such a translation before use. */
         throw std::runtime_error("virtqueue rings translate to misaligned memory");
     }
+    const bool watched = figures_ != nullptr && index == 0;
+    if (watched && !ringPublished_) {
+        figures_->publishRing(
+            reinterpret_cast<const std::uint16_t*>(available + sizeof(std::uint16_t)),
+            reinterpret_cast<const std::uint16_t*>(used + sizeof(std::uint16_t)));
+        ringPublished_ = true;
+    }
 
     const auto initialAvailableFlags = loadSharedRingValue(available, std::memory_order_relaxed);
     if ((initialAvailableFlags & ~protocol::availableSuppressInterrupt) != 0)
@@ -1855,6 +1924,8 @@ void VhostUserServer::processQueue(std::uint32_t index) {
     /* What this pass parked, for the debug log. */
     std::vector<std::string> parkedLog;
     while (queue.lastAvailable != availableIndex) {
+        if (watched)
+            figures_->noteDispatched(queue.lastAvailable);
         const auto ringOffset = protocol::splitRingHeaderSize +
             static_cast<std::size_t>(queue.lastAvailable % queue.size) * sizeof(std::uint16_t);
         const auto head = loadUnaligned<std::uint16_t>(available + ringOffset);
@@ -2093,6 +2164,8 @@ void VhostUserServer::processQueue(std::uint32_t index) {
             break;
         }
     }
+    if (watched)
+        figures_->noteDispatched(queue.lastAvailable);
     if (!parkedLog.empty())
         logParkedBatch(index, parkedLog);
     if (completed)
@@ -2265,6 +2338,7 @@ void VhostUserServer::handleMessage(int socket, VhostUserMessage& message) {
                 "shared-memory mapping requires backend requests and reply ack");
         }
         negotiatedProtocolFeatures_ = requestedProtocolFeatures;
+        publishKickSource();
         break;
     }
     case protocol::VhostRequest::getQueueNum:
@@ -2307,6 +2381,7 @@ void VhostUserServer::handleMessage(int socket, VhostUserMessage& message) {
          * object that may refer to guest memory before disabling the rings.
          */
         resetDeviceState();
+        withdrawRing();
         for (std::uint32_t index = 0; index < queues_.size(); ++index) {
             queues_[index].started = false;
             queues_[index].enabled = false;
@@ -2335,6 +2410,8 @@ void VhostUserServer::handleMessage(int socket, VhostUserMessage& message) {
         if (state.index >= queues_.size() || state.value == 0 ||
             state.value > protocol::maximumVirtqueueSize || (state.value & (state.value - 1U)) != 0)
             throw std::runtime_error("invalid SET_VRING_NUM");
+        if (state.index == 0)
+            withdrawRing();
         queues_[state.index].size = state.value;
         break;
     }
@@ -2349,6 +2426,8 @@ void VhostUserServer::handleMessage(int socket, VhostUserMessage& message) {
             state.value > std::numeric_limits<std::uint16_t>::max())
             throw std::runtime_error("invalid SET_VRING_BASE");
         queues_[state.index].lastAvailable = static_cast<std::uint16_t>(state.value);
+        if (figures_ != nullptr && state.index == 0)
+            figures_->noteDispatched(queues_[0].lastAvailable);
         break;
     }
     case protocol::VhostRequest::getVringBase: {
@@ -2372,6 +2451,8 @@ void VhostUserServer::handleMessage(int socket, VhostUserMessage& message) {
             .index = state.index,
             .value = queues_[state.index].lastAvailable,
         };
+        if (state.index == 0)
+            withdrawRing();
         queues_[state.index].started = false;
         dropNotification(state.index);
         sendReply(socket, message.header,
@@ -2391,6 +2472,8 @@ void VhostUserServer::handleMessage(int socket, VhostUserMessage& message) {
             address.used % alignof(std::uint32_t) != 0) {
             throw std::runtime_error("invalid SET_VRING_ADDR");
         }
+        if (address.index == 0)
+            withdrawRing();
         auto& queue = queues_[address.index];
         queue.descriptorAddress = address.descriptor;
         queue.availableAddress = address.available;
@@ -2439,6 +2522,8 @@ void VhostUserServer::handleMessage(int socket, VhostUserMessage& message) {
         if (state.index >= queues_.size() || state.value != 0)
             throw std::runtime_error("invalid VRING_KICK");
         queues_[state.index].started = true;
+        if (figures_ != nullptr && state.index == 0)
+            figures_->noteKick();
         if (device_->answersKicksBeforeRunning()) {
             acknowledgeAcceptedRequest();
             runAnsweredKick(state.index);
@@ -2756,6 +2841,9 @@ void VhostUserServer::serveConnection(int connection, const std::atomic_bool& st
     }
     // Teardown can still wait on the backend channel; the socket is gone.
     frontendDescriptor_ = -1;
+    /* The socket closes below: the watch lets go of it first. */
+    if (figures_ != nullptr)
+        figures_->noteConnectionEnded();
     deferredFrontendMessages_.clear();
     /* The in-process service holds a second descriptor of this socket, for
      * stop(), so closing this one alone would leave the front-end sending to a

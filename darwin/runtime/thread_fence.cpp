@@ -145,7 +145,8 @@ bool ThreadFence::try_hold(thread_act_t thread, bool owned, bool named,
 	if (suspended != KERN_SUCCESS)
 		/* Ended, or a stale name: there is nothing to hold. */
 		return false;
-	if (unsafe_to_hold(thread)) {
+	if (thread == thread_fence_sampling.load(std::memory_order_seq_cst) ||
+	    unsafe_to_hold(thread)) {
 		(void)thread_resume(thread);
 		++pass.deferred;
 		++report_.deferred;

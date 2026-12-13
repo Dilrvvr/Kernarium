@@ -3,11 +3,18 @@
 
 #include "kernel_threads.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <mach/mach.h>
 
 namespace uml::runtime {
+
+/* A thread the fence holds that itself stops another, to read its stack, puts
+ * its own port here for as long: the fence leaves it running until it has let
+ * the other go. Held in between, it would keep the other stopped wherever that
+ * one was, a lock of the allocator or the loader included. */
+inline std::atomic<thread_act_t> thread_fence_sampling{MACH_PORT_NULL};
 
 /*
  * Holds every thread that can touch guest RAM.

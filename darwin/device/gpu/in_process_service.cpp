@@ -6,6 +6,7 @@
 #include "guest_end.hpp"
 #include "held_waiters.hpp"
 #include "platform/descriptor.hpp"
+#include "platform/graphics_wait_figures.hpp"
 #include "request_gate.hpp"
 #include "unique_descriptor.hpp"
 #include "vhost_user_server.hpp"
@@ -84,8 +85,10 @@ public:
      * background hold set for the next one. */
     ~Implementation()
     {
-        if (backgroundHeld_.exchange(false))
+        if (backgroundHeld_.exchange(false)) {
             VirglRenderer::setBackgroundHeld(false);
+            uml::platform::graphicsWaitFigures().noteHold(false);
+        }
     }
 
     Implementation(const Implementation&) = delete;
@@ -313,6 +316,7 @@ private:
     {
         backgroundHeld_.store(held);
         VirglRenderer::setBackgroundHeld(held);
+        uml::platform::graphicsWaitFigures().noteHold(held);
     }
 
     /* The guest said it is ending. Runs on the guest kernel's thread, which

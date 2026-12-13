@@ -237,6 +237,9 @@ private:
     std::uint64_t lastPrompt_ {};
     std::uint64_t lastAllocated_ {};
     bool sampled_ {};
+    /* Runs the hook, if any, with reclaimMutex_ held. */
+    [[nodiscard]] std::uint64_t reclaimLocked();
+
     /* Held while the hook runs, which keeps it to one at a time and lets
      * setReclaim wait for a running one. Never held with mutex_. */
     std::mutex reclaimMutex_;

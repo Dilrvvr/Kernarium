@@ -97,10 +97,12 @@ namespace uml::runtime {
  *
  * The file is text of a fixed layout and of a size it never exceeds
  * (session_record_max_bytes), whatever the session does: the memory slot, the
- * stall slot, the network slot, the storage slot, the camera slot, then the state with the
- * kernel output it quotes. Each part is rewritten in place by its own writer,
- * so none grows with the session's length. The stall slot is the stall
- * watch's (runtime/stall_record.hpp). The network slot holds the counts of the
+ * stall slot, the network slot, the storage slot, the camera slot, the graphics
+ * slot, then the state with the kernel output it quotes. Each part is rewritten
+ * in place by its own writer, so none grows with the session's length. The stall
+ * slot is the stall watch's (runtime/stall_record.hpp), and the graphics slot
+ * the graphics wait watch's (runtime/graphics_wait_record.hpp). The network
+ * slot holds the counts of the
  * guest's user network (set_network_counts_reader) and whether the application
  * showed its notice that iOS denies it the network (set_network_notice):
  * numbers and words only, never an address, a port or a name. The storage slot
@@ -112,7 +114,8 @@ namespace uml::runtime {
  * asked for, resolved and encoded, the photo output's orientation compensation
  * and the framework's error as a domain word and a code, never a name or a
  * message; it stays blank until the first one. The first line names
- * the layout: "uml-session 8" has the camera slot between the storage slot and
+ * the layout: "uml-session 9" has the graphics slot between the camera slot and
+ * the state; "uml-session 8" has the camera slot between the storage slot and
  * the state; "uml-session 7" has the storage slot between the network slot
  * and the state; "uml-session 6" has the history rows described above in a
  * memory slot of 8 KiB; "uml-session 5" has the network slot between the
@@ -123,20 +126,23 @@ namespace uml::runtime {
 inline constexpr unsigned memory_checkpoint_interval_ms = 2000;
 /* The bytes of the memory slot at the start of the file, of the stall slot
  * after it, of the network slot after that, of the storage slot, of the camera
- * slot, and where the session's state begins. */
+ * slot, of the graphics slot, and where the session's state begins. */
 inline constexpr std::size_t session_memory_slot_bytes = 8192;
 inline constexpr std::size_t session_stall_slot_bytes = 4096;
 inline constexpr std::size_t session_network_slot_bytes = 512;
 inline constexpr std::size_t session_storage_slot_bytes = 256;
 inline constexpr std::size_t session_camera_slot_bytes = 1024;
+inline constexpr std::size_t session_graphics_slot_bytes = 16384;
 inline constexpr std::size_t session_network_offset =
 	session_memory_slot_bytes + session_stall_slot_bytes;
 inline constexpr std::size_t session_storage_offset =
 	session_network_offset + session_network_slot_bytes;
 inline constexpr std::size_t session_camera_offset =
 	session_storage_offset + session_storage_slot_bytes;
-inline constexpr std::size_t session_state_offset =
+inline constexpr std::size_t session_graphics_offset =
 	session_camera_offset + session_camera_slot_bytes;
+inline constexpr std::size_t session_state_offset =
+	session_graphics_offset + session_graphics_slot_bytes;
 /* The kernel output the state quotes, and the most the state ever takes: its
  * lines, a message and that output, which is the boot's own. Once the ring has
  * dropped output of that boot the state quotes it from its first complete
@@ -398,6 +404,9 @@ void set_session_boot_ramdisk(BootRamdisk ramdisk) noexcept;
  * thread; it takes no lock, allocates nothing and does nothing without an
  * open session. */
 void write_session_stall_slot(std::string_view slot) noexcept;
+
+/* The same for the graphics slot, of session_graphics_slot_bytes. */
+void write_session_graphics_slot(std::string_view slot) noexcept;
 
 /* The loader's resolution of the kernel's write import. */
 ssize_t kernel_write(int descriptor, const void *buffer, std::size_t length)

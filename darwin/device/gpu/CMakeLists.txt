@@ -21,6 +21,8 @@ function(uml_configure_gpu_component target)
         ${target}
         PRIVATE UML_GPU_SOFTWARE_RENDERER=${_gpu_component_SOFTWARE_RENDERER}
     )
+    # The header-only figures the device publishes for the runtime to read.
+    target_link_libraries(${target} PRIVATE UML::PublishedFigures)
 endfunction()
 
 # Keep the renderer, display, protocol device, transport, and in-process
@@ -248,7 +250,6 @@ target_link_libraries(
     uml_gpu_protocol_device
     PUBLIC uml_gpu_renderer uml_gpu_display UML::GpuEdidColour UML::GpuMemoryPressure
 )
-target_link_libraries(uml_gpu_protocol_device PRIVATE UML::PublishedFigures)
 
 # The Virtio-GPU device on the vhost-user transport, with its display.
 add_library(uml_gpu_vhost_user_device STATIC deferred_fences.cpp gpu_vhost_user_server.cpp)

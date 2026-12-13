@@ -17,6 +17,10 @@
 #include <unordered_map>
 #include <vector>
 
+namespace uml::platform {
+class GraphicsWaitFigures;
+}
+
 namespace uml::virtio {
 
 enum class VhostUserQueueAction : std::uint8_t {
@@ -90,6 +94,14 @@ public:
     [[nodiscard]] virtual std::uint64_t features() const noexcept = 0;
     [[nodiscard]] virtual std::size_t queueCount() const noexcept = 0;
     [[nodiscard]] virtual std::vector<std::uint8_t> configuration() const = 0;
+    /* Where the transport records what it does on queue 0, for a device whose
+     * guest's waits the runtime watches (platform/graphics_wait_figures.hpp);
+     * null for every other. */
+    [[nodiscard]] virtual uml::platform::GraphicsWaitFigures*
+        waitFigures() noexcept
+    {
+        return nullptr;
+    }
     virtual void configurationRead(
         std::uint32_t,
         std::uint32_t) noexcept

@@ -17,6 +17,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <poll.h>
 #include <string>
 #include <vector>
 
@@ -609,6 +610,170 @@ void endOfTheConnectionResetsAKeepingDevice(bool sharedMemory)
         });
 }
 
+/* The transport tells the device's wait figures of queue 0 alone: its ring
+ * indices while it has them, each kick, how far it took from the ring, each
+ * answer and interrupt, and a wait for the front end's answer to a map. */
+void theWaitFiguresFollowTheRequestQueue()
+{
+    uml::platform::GraphicsWaitFigures figures;
+    auto device = std::make_unique<HoldingDevice>(HoldingDevice::Options {
+        .keepsRequests = true, .sharedMemory = true, .figures = &figures});
+    auto* recorder = device.get();
+    VhostUserServer server {std::move(device)};
+    server.setSharedMemoryRegions(
+        std::make_shared<uml::virtio::SharedMemoryRegions>());
+    SplitRing ring;
+    TestQueue requests {ring, requestQueue, requestLayout};
+    TestQueue events {ring, eventQueue, eventLayout};
+    /* They outlive the connection, whose end unmaps what was mapped. */
+    std::optional<SocketPair> front;
+    std::optional<BackendAnswerer> backend;
+
+    withServerConnection(server, [&](int socket) {
+        front = openBackendChannel(socket, negotiatedSharedMemory);
+        backend.emplace(front->descriptors[0].get());
+        configureMemory(socket, ring.descriptor());
+        events.start(socket, true, true);
+        events.postEventBuffer();
+        events.writeKickPipe();
+        awaitCondition([&] { return recorder->runs(eventQueue) == 1; });
+        (void)readConfig(socket, 0, 1);
+        require(!figures.readRing() && figures.kickDescriptor() == -1 &&
+                figures.snapshot().queue.kicks == 0,
+                "the event queue was followed");
+        requests.start(socket, true, true);
+        require(figures.kickDescriptor() >= 0);
+
+        /* The request maps a range, and the front end keeps its answer. */
+        backend->hold(true);
+        requests.postRequest(1);
+        requests.writeKickPipe();
+        awaitCondition([&] {
+            return figures.snapshot().call.activity ==
+                uml::platform::GraphicsActivity::mapping;
+        });
+        backend->hold(false);
+        awaitCondition([&] {
+            return figures.snapshot().call.activity ==
+                uml::platform::GraphicsActivity::idle;
+        });
+        (void)readConfig(socket, 0, 1);
+        const auto posted = figures.readRing();
+        require(posted && posted->available == 1 && posted->used == 0);
+        auto queue = figures.snapshot().queue;
+        require(queue.kicks == 1 && queue.dispatched == 1 &&
+            queue.completions == 0 && queue.written == 0);
+        require(figures.serviceThread() != 0);
+
+        recorder->finish(1);
+        requests.awaitCall();
+        (void)readConfig(socket, 0, 1);
+        queue = figures.snapshot().queue;
+        require(queue.completions == 1 && queue.used == 1 &&
+            queue.written == 1 && queue.suppressed == 0);
+        require(figures.readRing()->used == 1);
+
+        /* Where the front end has the ring resume is how far it is taken. */
+        const protocol::VringState base {.index = requestQueue, .value = 5};
+        sendRequestAndReadAcknowledgement(
+            socket, protocol::VhostRequest::setVringBase, bytesOf(base));
+        queue = figures.snapshot().queue;
+        require(queue.dispatchedKnown && queue.dispatched == 5,
+                "a moved ring kept its old position");
+    });
+    require(!figures.readRing() && figures.kickDescriptor() == -1,
+            "the figures kept a ring of a connection that ended");
+    require(!figures.snapshot().queue.dispatchedKnown,
+            "the figures kept the position of a connection that ended");
+}
+
+/* A guest that kicks in-band, as Linux on a Darwin host does, gives the
+ * figures no kick descriptor: the watch gets the socket its kicks arrive on,
+ * which holds them while the service thread reads nothing. */
+void theWaitFiguresSeeAnInBandKickNobodyRead()
+{
+    uml::platform::GraphicsWaitFigures figures;
+    auto device = std::make_unique<HoldingDevice>(HoldingDevice::Options {
+        .keepsRequests = true, .figures = &figures});
+    auto* recorder = device.get();
+    VhostUserServer server {std::move(device)};
+    SplitRing ring;
+    TestQueue requests {ring, requestQueue, requestLayout};
+    const auto unread = [&] {
+        pollfd source {.fd = figures.kickDescriptor(), .events = POLLIN};
+        return ::poll(&source, 1, 0) == 1 && (source.revents & POLLIN) != 0;
+    };
+
+    withServerConnection(server, [&](int socket) {
+        auto backend = openBackendChannel(socket, negotiatedInband);
+        configureMemory(socket, ring.descriptor());
+        requests.start(socket, true, false);
+        require(figures.kickDescriptor() >= 0,
+                "in-band kicks left the watch nothing to poll");
+        require(figures.activityCount() != 0, "a parked watch would not hear of it");
+        require(!unread());
+
+        recorder->stallRuns = true;
+        requests.postRequest(1);
+        const protocol::VringState state {.index = requestQueue, .value = 0};
+        sendRequest(socket, protocol::VhostRequest::vringKick, bytesOf(state), {}, false);
+        awaitCondition([&] { return recorder->stalled.load(); });
+        require(!unread());
+        sendRequest(socket, protocol::VhostRequest::vringKick, bytesOf(state), {}, false);
+        require(unread(), "a kick the service thread had not read was not seen");
+        recorder->stallRuns = false;
+        (void)readConfig(socket, 0, 1);
+        require(!unread() && figures.snapshot().queue.kicks == 2);
+        recorder->finish(1);
+        requests.awaitCall();
+
+        /* A ring the driver disabled before its features request is one the
+         * guest frees: the watch reads it no more. */
+        require(figures.readRing().has_value());
+        requests.enable(socket, false);
+        (void)getFeatures(socket);
+        require(!figures.readRing(), "a ring the guest frees is still read");
+    });
+    require(figures.kickDescriptor() == -1 && figures.serviceThread() == 0,
+            "the figures kept a socket or a thread of a connection that ended");
+}
+
+/* A guest that does not take its interrupts has its answers in the ring and
+ * does not know it: the figures say since when. */
+void theWaitFiguresSeeAnInterruptTheGuestDidNotTake()
+{
+    uml::platform::GraphicsWaitFigures figures;
+    auto device = std::make_unique<HoldingDevice>(HoldingDevice::Options {
+        .keepsRequests = true, .keepsNotifications = true, .figures = &figures});
+    auto* recorder = device.get();
+    VhostUserServer server {std::move(device)};
+    SplitRing ring;
+    TestQueue requests {ring, requestQueue, requestLayout};
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, negotiated);
+        configureMemory(socket, ring.descriptor());
+        requests.start(socket, true, true);
+        requests.postRequest(1);
+        requests.writeKickPipe();
+        awaitCondition([&] { return recorder->runs(requestQueue) == 1; });
+        requests.fillCallPipe();
+        const auto parked = figures.activityCount();
+        recorder->finish(1);
+        awaitCondition([&] {
+            return figures.snapshot().interruptBlockedNs != 0;
+        });
+        require(requests.usedIndex() == 1 &&
+                    figures.snapshot().queue.blocked != 0 &&
+                    figures.activityCount() != parked,
+                "a kept interrupt did not wake the watch");
+        requests.drainCallPipe();
+        awaitCondition([&] {
+            return figures.snapshot().interruptBlockedNs == 0;
+        });
+    });
+}
+
 } // namespace
 
 /* With a case's name as its argument, runs that case alone. */
@@ -646,6 +811,9 @@ int main(int argc, char** argv)
     cases.push_back({"features-in-a-map-wait", getFeaturesInsideAMapWaitIsAnsweredAfterIt});
     cases.push_back({"features-behind-queued-disables", getFeaturesFollowsDisablesQueuedInAMapWait});
     cases.push_back({"failed-unmap-drops-ranges", failedUnmapDropsEveryRangeOfTheBackend});
+    cases.push_back({"wait-figures", theWaitFiguresFollowTheRequestQueue});
+    cases.push_back({"wait-figures-in-band", theWaitFiguresSeeAnInBandKickNobodyRead});
+    cases.push_back({"wait-figures-kept-interrupt", theWaitFiguresSeeAnInterruptTheGuestDidNotTake});
     try {
         for (const auto& test : cases) {
             if (argc > 1 && std::string {argv[1]} != test.name)

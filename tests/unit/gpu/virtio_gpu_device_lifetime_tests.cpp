@@ -5,6 +5,7 @@
 #include "fence_deadline.hpp"
 #include "gpu_test_support.hpp"
 #include "platform/frame_figures.hpp"
+#include "platform/graphics_wait_figures.hpp"
 #include "virtio_gpu_device.hpp"
 #include "virtio_gpu_device_testing.hpp"
 
@@ -3858,6 +3859,94 @@ void aReusedContextIdStartsWithALiveRing()
     require(fences.orderingRelaxed());
 }
 
+std::uint64_t waitFiguresNow = 0;
+
+std::uint64_t waitFiguresClock() noexcept
+{
+    return waitFiguresNow;
+}
+
+/* What the graphics wait record hears of the held fences: the oldest one,
+ * since when and how often it was looked at, and each way one leaves. */
+void theWaitFiguresHearEachWayAFenceLeaves()
+{
+    using uml::platform::GraphicsRetirement;
+    waitFiguresNow = 1000;
+    uml::platform::GraphicsWaitFigures figures {&waitFiguresClock};
+    DeferredFences fences;
+    fences.publishTo(&figures);
+    auto now = DeferredFences::Clock::now();
+    bool signalled = false;
+    const auto status = [&signalled](const DeferredFence&) {
+        return signalled ? 0 : EBUSY;
+    };
+    const auto hold = [&](std::uint32_t contextId) {
+        protocol::GpuControlHeader header {};
+        header.type = static_cast<std::uint32_t>(GpuCommand::submit3d);
+        header.contextId = contextId;
+        fences.defer(contextId, header, {}, {.contextId = contextId}, now);
+    };
+    /* In the order signalled, relaxed, forced, context gone, gate closed. */
+    const auto left = [&figures](GraphicsRetirement reason) {
+        return figures.snapshot().fences.retirements[
+            static_cast<std::size_t>(reason)];
+    };
+    const auto require_left = [&left](std::uint64_t signalledFences,
+                                  std::uint64_t relaxed, std::uint64_t forced,
+                                  std::uint64_t contextGone,
+                                  std::uint64_t gateClosed) {
+        require(left(GraphicsRetirement::signalled) == signalledFences);
+        require(left(GraphicsRetirement::relaxed) == relaxed);
+        require(left(GraphicsRetirement::forced) == forced);
+        require(left(GraphicsRetirement::contextGone) == contextGone);
+        require(left(GraphicsRetirement::gateClosed) == gateClosed);
+    };
+
+    require(figures.snapshot().fences.pending == 0);
+    hold(21);
+    waitFiguresNow = 2000;
+    hold(22);
+    auto held = figures.snapshot().fences;
+    require(held.pending == 2 && held.sinceNs == 1000 &&
+        held.context == 21 && held.ring == 0 && held.polls == 0 &&
+        held.command == static_cast<std::uint32_t>(GpuCommand::submit3d));
+    fences.retire(now, status);
+    fences.retire(now, status);
+    require(figures.snapshot().fences.polls == 2);
+    require_left(0, 0, 0, 0, 0);
+
+    signalled = true;
+    fences.retire(now, status);
+    signalled = false;
+    require(figures.snapshot().fences.pending == 0);
+    require_left(2, 0, 0, 0, 0);
+
+    hold(23);
+    now += DeferredFences::maximumFenceWait;
+    fences.retire(now, status);
+    require_left(2, 1, 0, 0, 0);
+    require(figures.snapshot().fences.pending == 1);
+    now += DeferredFences::maximumFenceWait;
+    fences.retire(now, status);
+    require_left(2, 1, 1, 0, 0);
+    require(figures.snapshot().fences.pending == 0);
+
+    hold(24);
+    hold(25);
+    fences.forgetContext(24);
+    require_left(2, 1, 1, 1, 0);
+    require(figures.snapshot().fences.pending == 1 &&
+        figures.snapshot().fences.context == 25);
+    require(fences.completeAll() == 1);
+    require_left(2, 1, 1, 1, 1);
+    require(figures.snapshot().fences.pending == 0);
+
+    hold(26);
+    fences.clear();
+    require(figures.snapshot().fences.pending == 0);
+    require_left(2, 1, 1, 1, 1);
+}
+
 /* Completions wait for the transport to take them, so they share the
  * virtqueue's capacity with the commands still held. */
 void heldAndCompletedFencesShareTheQueueCapacity()
@@ -4360,6 +4449,7 @@ int main()
     deferredFencesUseHostTimelineAndMergedRetirement();
     aDestroyedContextsHeldFencesComplete();
     aReusedContextIdStartsWithALiveRing();
+    theWaitFiguresHearEachWayAFenceLeaves();
     heldAndCompletedFencesShareTheQueueCapacity();
     theFencePollBacksOffAndTheWindowsFollowTheClock();
     theFencePollStartsOverWhenTheFencesMove();

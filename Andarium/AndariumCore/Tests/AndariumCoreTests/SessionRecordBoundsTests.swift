@@ -8,10 +8,11 @@ import Testing
 /// Every file the application keeps of a session, and everything a bug report
 /// copies of them, has a size it cannot pass whatever the session did.
 ///
-/// The runtime's record is at most 19200 bytes (`session_record_max_bytes`);
+/// The runtime's record is at most 35584 bytes (`session_record_max_bytes`);
 /// the application keeps two of them (the current and the previous), a bug
-/// report copies each once, adds the stalls and the network counts in words,
-/// the guest's counters and at most 30 MetricKit reports of at most 1 MiB.
+/// report copies each once, adds the stalls, the graphics waits and the network
+/// counts in words, the guest's counters and at most 30 MetricKit reports of at
+/// most 1 MiB.
 struct SessionRecordBoundsTests {
     private func scratch() throws -> URL {
         let directory = FileManager.default.temporaryDirectory
@@ -27,7 +28,7 @@ struct SessionRecordBoundsTests {
     @Test func aRecordLongerThanTheRuntimeWritesIsNeitherReadNorCopiedWhole() throws {
         let directory = try scratch()
         defer { try? FileManager.default.removeItem(at: directory) }
-        // A header that parses, then far more than 19200 bytes.
+        // A header that parses, then far more than 35584 bytes.
         let text = try StallRecordTests.record(stalls: StallRecordTests.golden())
             + String(repeating: "x", count: 4 << 20)
         try write(text, BugReportAttachments.sessionRecord, in: directory)
@@ -219,10 +220,12 @@ struct SessionRecordBoundsTests {
 
     /// The most a bug report gains from Andarium, which every part above bounds.
     @Test func theWholeOfWhatABugReportGainsIsBounded() {
-        let records = 2 * SessionRecord.maximumBytes
+        // The raw records: the previous session's, an earlier run's and the current one's.
+        let records = 3 * SessionRecord.maximumBytes
         let stalls = 2 * StallRecord.maximumReportBytes + 4096
+        let graphics = 2 * GraphicsWaitRecord.maximumBytes + 4096
         let metrics = 30 * BugReportAttachments.maximumMetricKitBytes
-        let total = records + stalls + GuestProcFiles.maximumBytes + metrics
+        let total = records + stalls + graphics + GuestProcFiles.maximumBytes + metrics
         #expect(total < 32 << 20)
     }
 }

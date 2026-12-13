@@ -14,6 +14,7 @@
 #include "memory_pressure_response.hpp"
 #include "native_kernel_layout.hpp"
 #include "session_record.hpp"
+#include "graphics_wait_watch.hpp"
 #include "stall_watch.hpp"
 #include "start_refusal.hpp"
 #include "start_descriptors.hpp"
@@ -879,6 +880,7 @@ public:
 		/* Declared after the recorder, so that it ends first and records an
 		 * event in progress before the session ends. */
 		std::unique_ptr<::uml::runtime::StallWatch> stall_watch;
+		std::unique_ptr<::uml::runtime::GraphicsWaitWatch> graphics_wait_watch;
 		/* Ends before the watch: its trim reaches this handle. A test variant
 		 * never listens to the system, whose real events would reach the
 		 * guest consoles the tests count. */
@@ -895,6 +897,8 @@ public:
 					prepared.session_record_path, arguments);
 				run_end_recorder.emplace(*this);
 				stall_watch = ::uml::runtime::start_stall_watch();
+				graphics_wait_watch =
+					::uml::runtime::start_graphics_wait_watch();
 			}
 			/* The kernel's own process state is the run's to restore, as
 			 * the loader restores it around a real kernel. */
@@ -914,6 +918,8 @@ public:
 				prepared.session_record_path, arguments);
 			run_end_recorder.emplace(*this);
 			stall_watch = ::uml::runtime::start_stall_watch();
+			graphics_wait_watch =
+				::uml::runtime::start_graphics_wait_watch();
 #if !UML_EMULATOR_TESTING
 			memory_pressure = ::uml::runtime::start_memory_pressure_response(
 				&Emulator::trim_for_memory_pressure_of, this);

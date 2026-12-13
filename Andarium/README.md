@@ -514,8 +514,9 @@ show the end screen and require reopening the app.
   `NetworkAccessWatcher` (`NWPathMonitor`) surfaces iOS cellular/Wi-Fi denials
   and informs the runtime; system memory-pressure levels show no app notice.
   In-session notices use opaque high-contrast cards (`Shared/NoticeBacking.swift`).
-  `PreviousSession`, `ExitReports` (MetricKit), and `StallRecord` +
-  `GuestProcFiles` attach bounded, identifier-masked records to bug reports.
+  `PreviousSession`, `ExitReports` (MetricKit), `StallRecord`,
+  `GraphicsWaitRecord` and `GuestProcFiles` attach bounded, identifier-masked
+  records to bug reports.
 
 ## Android operations
 

@@ -11,6 +11,10 @@
 #include <optional>
 #include <vector>
 
+namespace uml::platform {
+class GraphicsWaitFigures;
+}
+
 namespace uml::gpu {
 
 /* The renderer fence a deferred control command completes behind: the ring
@@ -102,6 +106,13 @@ public:
 
     DeferredFences();
 
+    /* Keeps `figures` up to date with the oldest held fence and with what
+     * happens to each (platform/graphics_wait_figures.hpp). */
+    void publishTo(uml::platform::GraphicsWaitFigures* figures) noexcept
+    {
+        figures_ = figures;
+    }
+
     /* No command is waiting on the renderer. */
     [[nodiscard]] bool empty() const noexcept
     {
@@ -185,6 +196,7 @@ public:
         lastLook_ = now;
         bool retiredAny = false;
         for (std::size_t index = 0; index < pending_.size();) {
+            ++pending_[index].polls;
             if (settle(index, status(pending_[index].fence), now))
                 retiredAny = true;
             else
@@ -192,6 +204,7 @@ public:
         }
         if (pending_.empty())
             orderingRelaxed_ = false;
+        publish();
         if (pending_.empty() || retiredAny)
             busyPolls_ = 0;
         else if (backOff && busyPolls_ + 1U < fencePollSchedule.size())
@@ -229,6 +242,10 @@ private:
          * Connection-wide relaxation is a consequence of some fence escaping,
          * not evidence that this one has had its second chance. */
         bool orderingReleased {};
+        /* For the figures: when it was held, on their clock, and how often
+         * it has been looked at. */
+        std::uint64_t sinceNs {};
+        std::uint32_t polls {};
     };
 
     /* How many fences in a row this ring has completed without the renderer.
@@ -246,12 +263,16 @@ private:
         int status,
         Clock::time_point now);
     void complete(std::size_t index);
+    /* The figures' oldest held fence, after the queue changed or was looked
+     * at. */
+    void publish() const noexcept;
     [[nodiscard]] RingEscapes& escapesForRing(const DeferredFence& fence);
     void reportOverdueFence(
         const Pending& pending,
         const char* action) const noexcept;
     void reportRingStoppedRetiring(const DeferredFence& fence) const noexcept;
 
+    uml::platform::GraphicsWaitFigures* figures_ {};
     std::vector<Pending> pending_;
     std::vector<Completion> completions_;
     std::vector<RingEscapes> ringEscapes_;

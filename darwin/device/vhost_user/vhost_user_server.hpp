@@ -157,6 +157,12 @@ private:
         std::uint32_t resource {};
     };
 
+    /* The device's wait figures (VhostUserDevice::waitFigures) follow queue
+     * 0: its ring indices are published for the runtime's watch when the
+     * queue is first run, and withdrawn before the ring memory or its
+     * addresses change. */
+    void withdrawRing() noexcept;
+    void publishKickSource() noexcept;
     void resetConnection() noexcept;
     void resetDeviceState() noexcept;
     /* Drops every shared-memory range this backend published from the host
@@ -324,6 +330,8 @@ private:
     [[nodiscard]] std::uint64_t allocateRequestId();
 
     std::unique_ptr<uml::virtio::VhostUserDevice> device_;
+    uml::platform::GraphicsWaitFigures* figures_ {};
+    bool ringPublished_ {};
     UniqueDescriptor slaveRequestDescriptor_;
     std::shared_ptr<uml::virtio::SharedMemoryRegions> sharedMemoryRegions_;
     std::shared_ptr<RequestGate> requestGate_;

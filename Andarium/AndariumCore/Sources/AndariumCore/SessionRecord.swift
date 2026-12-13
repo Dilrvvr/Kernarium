@@ -87,23 +87,27 @@ public struct SessionRecord: Equatable, Sendable {
     /// on; nil in an earlier layout, when the slot is blank (no camera presented
     /// and no failure) or when it is of a version this reader does not know.
     public var camera: CameraRecord?
+    /// Where the host's graphics side kept the guest waiting, from layout 9
+    /// on; nil in an earlier layout.
+    public var graphics: GraphicsWaitRecord?
 
     /// The layouts this reader knows: 1 to 3 keep the session's state right
     /// after the memory slot, 4 puts the stall slot between them, 5 the
     /// network slot after the stall slot, 6 the figures of the run in each
     /// history row of an 8 KiB memory slot, 7 the storage slot after the
-    /// network slot and 8 the camera slot after the storage slot. The rows are
-    /// for the person reading the bug report; this reader takes none of them.
+    /// network slot, 8 the camera slot after the storage slot and 9 the
+    /// graphics slot after the camera slot. The rows are for the person reading
+    /// the bug report; this reader takes none of them.
     static let layouts = [
         "uml-session 1", "uml-session 2", "uml-session 3", "uml-session 4", "uml-session 5", "uml-session 6",
-        "uml-session 7", "uml-session 8",
+        "uml-session 7", "uml-session 8", "uml-session 9",
     ]
 
-    /// The read cap, 20 KiB: the runtime writes at most 19200 bytes
+    /// The read cap, 40 KiB: the runtime writes at most 35584 bytes
     /// (`session_record_max_bytes`), so a file longer than the cap is not one
     /// it wrote, and is neither read nor copied beyond it. The gap is slack for
     /// a later layout, not a limit the runtime reaches.
-    public static let maximumBytes = 20 << 10
+    public static let maximumBytes = 40 << 10
 
     /// The output's own text: the runtime pads the state's area with newlines to
     /// its full size, so the output ends with one newline, as the guest's
@@ -146,16 +150,14 @@ public struct SessionRecord: Equatable, Sendable {
         restarts = fields["restarts"].flatMap { Int($0) }
         terms = fields["terms"]
         peakTerms = fields["peak-terms"]
-        let hasStalls = ["uml-session 4", "uml-session 5", "uml-session 6", "uml-session 7", "uml-session 8"]
-            .contains(String(format))
+        // Each slot is in every layout from the one that brought it on.
+        let layout = Self.layouts.firstIndex(of: String(format)).map { $0 + 1 } ?? 0
         let slots = String(header)
-        stalls = hasStalls ? StallRecord(text: slots) : nil
-        let hasNetwork = ["uml-session 5", "uml-session 6", "uml-session 7", "uml-session 8"]
-            .contains(String(format))
-        network = hasNetwork ? NetworkRecord(text: slots) : nil
-        storage = ["uml-session 7", "uml-session 8"].contains(String(format))
-            ? StorageRecord(text: slots) : nil
-        camera = format == "uml-session 8" ? CameraRecord(text: slots) : nil
+        stalls = layout >= 4 ? StallRecord(text: slots) : nil
+        network = layout >= 5 ? NetworkRecord(text: slots) : nil
+        storage = layout >= 7 ? StorageRecord(text: slots) : nil
+        camera = layout >= 8 ? CameraRecord(text: slots) : nil
+        graphics = layout >= 9 ? GraphicsWaitRecord(text: slots) : nil
     }
 
     /// "at T footprint F peak P [available A]".

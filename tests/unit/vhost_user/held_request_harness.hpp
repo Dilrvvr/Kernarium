@@ -8,12 +8,14 @@
 // held. The front end is the GPU tests', so their support header and protocol
 // header are on the path.
 #include "gpu_test_support.hpp"
+#include "platform/graphics_wait_figures.hpp"
 #include "shared_memory_regions.hpp"
 #include "vhost_user_device.hpp"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -77,7 +79,16 @@ public:
         bool answersKicksFirst {};
         bool sharedMemory {};
         bool completesAtOnce {};
+        /* An interrupt the guest does not take is kept, as the GPU's. */
+        bool keepsNotifications {};
+        /* The figures the transport keeps of the request queue. */
+        uml::platform::GraphicsWaitFigures* figures {};
     };
+
+    /* While set, a request of the request queue waits on the server's
+     * thread, which then reads nothing more. */
+    std::atomic<bool> stallRuns {false};
+    std::atomic<bool> stalled {false};
 
     explicit HoldingDevice(Options options) : options_(options)
     {
@@ -89,6 +100,11 @@ public:
     static constexpr std::uint64_t regionSize = 4 * rangeLength;
 
     [[nodiscard]] const char* name() const noexcept override { return "holding"; }
+    [[nodiscard]] uml::platform::GraphicsWaitFigures*
+        waitFigures() noexcept override
+    {
+        return options_.figures;
+    }
     [[nodiscard]] std::uint64_t features() const noexcept override { return 0; }
     [[nodiscard]] std::size_t queueCount() const noexcept override { return 2; }
     [[nodiscard]] std::vector<std::uint8_t> configuration() const override
@@ -108,6 +124,10 @@ public:
     [[nodiscard]] bool answersKicksBeforeRunning() const noexcept override
     {
         return options_.answersKicksFirst;
+    }
+    [[nodiscard]] bool keepsBlockedNotificationsPending() const noexcept override
+    {
+        return options_.keepsNotifications;
     }
     [[nodiscard]] std::optional<uml::virtio::VhostUserSharedMemoryRegion>
         sharedMemoryRegion() const noexcept override
@@ -153,6 +173,11 @@ public:
         std::span<const std::uint8_t> request,
         std::size_t) override
     {
+        for (unsigned waited = 0; index == requestQueue && stallRuns && waited < 10'000;
+             ++waited) {
+            stalled = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds {1});
+        }
         const std::lock_guard lock {mutex_};
         ++runs_[index];
         if (index == requestQueue) {
@@ -479,6 +504,22 @@ public:
         std::memcpy(
             &event, ring_.memory().data() + eventBufferOffset + slot * bufferStride, sizeof(event));
         return event;
+    }
+
+    /* The guest reads none of its interrupts until the pipe takes no more. */
+    void fillCallPipe() const
+    {
+        require(::fcntl(call_.writeEnd.get(), F_SETFL, O_NONBLOCK) == 0);
+        const std::array<std::uint8_t, 8> bytes {};
+        while (::write(call_.writeEnd.get(), bytes.data(), bytes.size()) > 0) {}
+        require(errno == EAGAIN || errno == EWOULDBLOCK);
+    }
+    void drainCallPipe() const
+    {
+        std::array<std::uint8_t, 512> bytes {};
+        pollfd call {.fd = call_.readEnd.get(), .events = POLLIN};
+        while (::poll(&call, 1, 100) == 1 &&
+               ::read(call_.readEnd.get(), bytes.data(), bytes.size()) > 0) {}
     }
 
     /* Whether the guest has been called since it last was. */

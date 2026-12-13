@@ -32,6 +32,13 @@ it is closed the device calls nothing of the renderer or the display:
   names guest processes blocked on parked requests so the application can
   freeze them until the gate opens.
 
+## Wait figures
+
+The service publishes what its thread is inside, the control queue, its oldest
+fences and the pool's reclaims (`darwin/platform/graphics_wait_figures.hpp`)
+for the runtime's graphics wait record. The device writes no record and calls
+nothing above it.
+
 ## Colour description
 
 The device always offers `VIRTIO_GPU_F_UML_COLOR`

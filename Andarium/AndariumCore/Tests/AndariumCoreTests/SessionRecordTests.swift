@@ -605,7 +605,7 @@ struct SessionRecordTests {
 
     @Test func otherTextIsNoRecord() {
         #expect(SessionRecord(text: "") == nil)
-        #expect(SessionRecord(text: "uml-session 9\nstate ended\nend powered-off\n") == nil)
+        #expect(SessionRecord(text: "uml-session 10\nstate ended\nend powered-off\n") == nil)
         #expect(SessionRecord(text: "uml-session 2\nstatus 0\n") == nil)
         #expect(SessionRecord.read(at: URL(fileURLWithPath: "/nonexistent/session.txt")) == nil)
     }

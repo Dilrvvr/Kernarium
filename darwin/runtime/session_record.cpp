@@ -122,6 +122,7 @@ constexpr unsigned state_checkpoint_wait_ms = 50;
  * another's bytes, whichever finishes last. */
 constexpr std::size_t memory_slot_size = session_memory_slot_bytes;
 constexpr std::size_t stall_slot_offset = session_memory_slot_bytes;
+constexpr std::size_t graphics_slot_offset = session_graphics_offset;
 std::atomic<bool> checkpoint_thread_started{false};
 
 std::atomic<MemoryTermsReader> terms_reader{nullptr};
@@ -547,7 +548,7 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 	os_unfair_lock_lock(&history_lock);
 	Text text{slot, sizeof(slot) - 1};
 	const std::int64_t at = now();
-	text.text("uml-session 8\nmemory at ").number(at);
+	text.text("uml-session 9\nmemory at ").number(at);
 	task_vm_info_data_t info{};
 	mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
 	std::uint64_t footprint = 0;
@@ -696,6 +697,28 @@ void write_blank_stall_slot(int descriptor) noexcept
 	ssize_t written;
 	do {
 		written = pwrite(descriptor, slot, sizeof(slot), stall_slot_offset);
+	} while (written < 0 && errno == EINTR);
+}
+
+void write_blank_graphics_slot(int descriptor) noexcept
+{
+	static char slot[session_graphics_slot_bytes];
+	Text text{slot, sizeof(slot) - 1};
+	const std::int64_t at = now();
+	/* The first line and the counts of runtime/graphics_wait_record.cpp,
+	 * with nothing recorded. */
+	text.text("graphics waits of this session, which began at ").utc(at)
+		.text(", last written at ").utc(at)
+		.text("\nSeconds below are counted from the guest's start and, like "
+		      "the durations, leave out time the device slept.\n"
+		      "stalls: 0, service calls of 1 s or longer: 0\n");
+	const std::size_t used = text.size();
+	std::memset(slot + used, ' ', sizeof(slot) - 1 - used);
+	slot[sizeof(slot) - 1] = '\n';
+	ssize_t written;
+	do {
+		written = pwrite(descriptor, slot, sizeof(slot),
+			graphics_slot_offset);
 	} while (written < 0 && errno == EINTR);
 }
 
@@ -1899,6 +1922,7 @@ bool begin_session_record(std::string_view path,
 		std::memory_order_relaxed);
 	write_memory_slot(descriptor, true);
 	write_blank_stall_slot(descriptor);
+	write_blank_graphics_slot(descriptor);
 	write_network_slot(descriptor);
 	/* The storage slot of the session before is blank before any settle of
 	 * this one is noted. */
@@ -1952,6 +1976,21 @@ void write_session_stall_slot(std::string_view slot) noexcept
 	do {
 		written = pwrite(descriptor, slot.data(), slot.size(),
 			stall_slot_offset);
+	} while (written < 0 && errno == EINTR);
+}
+
+void write_session_graphics_slot(std::string_view slot) noexcept
+{
+	if (slot.size() != session_graphics_slot_bytes ||
+	    !session_open.load(std::memory_order_acquire))
+		return;
+	const int descriptor = record_descriptor.load(std::memory_order_acquire);
+	if (descriptor < 0)
+		return;
+	ssize_t written;
+	do {
+		written = pwrite(descriptor, slot.data(), slot.size(),
+			graphics_slot_offset);
 	} while (written < 0 && errno == EINTR);
 }
 

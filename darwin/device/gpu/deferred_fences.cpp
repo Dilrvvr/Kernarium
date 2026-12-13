@@ -2,6 +2,7 @@
 
 #include "deferred_fences.hpp"
 #include "fence_deadline.hpp"
+#include "platform/graphics_wait_figures.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -84,8 +85,10 @@ void DeferredFences::defer(
         .deadline = deadRing ? now : now + maximumFenceWait,
         .commandType = requestHeader.type,
         .orderingReleased = deadRing,
+        .sinceNs = figures_ != nullptr ? figures_->now() : 0,
     });
     busyPolls_ = 0;
+    publish();
 }
 
 void DeferredFences::forgetContext(std::uint32_t contextId)
@@ -105,6 +108,11 @@ void DeferredFences::forgetContext(std::uint32_t contextId)
     if (pending_.empty())
         orderingRelaxed_ = false;
     if (completed != 0) {
+        if (figures_ != nullptr) {
+            figures_->noteRetirement(
+                uml::platform::GraphicsRetirement::contextGone, completed);
+        }
+        publish();
         busyPolls_ = 0;
         std::fprintf(
             stderr,
@@ -126,6 +134,11 @@ std::size_t DeferredFences::completeAll()
     orderingRelaxed_ = false;
     busyPolls_ = 0;
     if (completed != 0) {
+        if (figures_ != nullptr) {
+            figures_->noteRetirement(
+                uml::platform::GraphicsRetirement::gateClosed, completed);
+        }
+        publish();
         std::fprintf(
             stderr,
             "GPU request gate closed with %zu fences pending and the host's "
@@ -152,10 +165,16 @@ bool DeferredFences::settle(
         if (action == OverdueFenceAction::releaseOrdering) {
             pending.orderingReleased = true;
             orderingRelaxed_ = true;
+            if (figures_ != nullptr) {
+                figures_->noteRetirement(
+                    uml::platform::GraphicsRetirement::relaxed);
+            }
             reportOverdueFence(pending, "releasing queue ordering");
             pending.deadline = now + maximumFenceWait;
             return false;
         }
+        if (figures_ != nullptr)
+            figures_->noteRetirement(uml::platform::GraphicsRetirement::forced);
         if (!stopped) {
             reportOverdueFence(pending, "retiring without the renderer");
             ++escapes.consecutive;
@@ -175,6 +194,10 @@ bool DeferredFences::settle(
                 pending.fence.ringIndex);
         }
         escapes.consecutive = 0;
+        if (figures_ != nullptr) {
+            figures_->noteRetirement(
+                uml::platform::GraphicsRetirement::signalled);
+        }
     }
     complete(index);
     return true;
@@ -209,6 +232,21 @@ void DeferredFences::clear() noexcept
     orderingRelaxed_ = false;
     busyPolls_ = 0;
     lastLook_ = {};
+    publish();
+}
+
+void DeferredFences::publish() const noexcept
+{
+    if (figures_ == nullptr)
+        return;
+    if (pending_.empty()) {
+        figures_->noteFences(0, 0, 0, 0, 0, 0);
+        return;
+    }
+    const auto& oldest = pending_.front();
+    figures_->noteFences(static_cast<std::uint32_t>(pending_.size()),
+        oldest.sinceNs, oldest.fence.contextId, oldest.fence.ringIndex,
+        oldest.commandType, oldest.polls);
 }
 
 DeferredFences::RingEscapes& DeferredFences::escapesForRing(

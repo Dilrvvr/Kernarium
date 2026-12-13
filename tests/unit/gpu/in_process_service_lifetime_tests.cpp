@@ -6,6 +6,7 @@
 #include "guest_end.hpp"
 #include "in_process_service.hpp"
 #include "in_process_service_testing.hpp"
+#include "platform/graphics_wait_figures.hpp"
 #include "virgl_renderer.hpp"
 
 #include <array>
@@ -249,7 +250,14 @@ void holdRequestsHoldsTheServicesRequests()
     /* Holding again, with nothing running, is quiet and holds the next one. */
     require(service.holdRequests(std::chrono::milliseconds {100}));
     service.releaseRequests();
+    require(!uml::platform::graphicsWaitFigures().snapshot().held);
+    /* One stopped while held is not released: the graphics wait record must
+     * not take the next one for held. */
+    require(service.holdRequests(std::chrono::milliseconds {100}));
+    require(uml::platform::graphicsWaitFigures().snapshot().held);
     service.stop();
+    require(!uml::platform::graphicsWaitFigures().snapshot().held,
+            "a stopped service left the record's hold set");
 }
 
 /* A service that is destroyed without stop() does not leave the process's
@@ -270,6 +278,8 @@ void aServiceDestroyedWithoutStopLeavesNoBackgroundHold()
     }
     require(!VirglRenderer::backgroundHeld(),
             "a service destroyed without stop() left the background hold set");
+    require(!uml::platform::graphicsWaitFigures().snapshot().held,
+            "a destroyed service left the record's hold set");
 }
 
 /* The hold that waits for the guest's requests to be quiet closes the same gate:

@@ -171,6 +171,35 @@ target_include_directories(
     PUBLIC ${PROJECT_SOURCE_DIR}/darwin ${PROJECT_SOURCE_DIR}/darwin/runtime
 )
 
+# The graphics wait record: where the host's graphics side waits when the guest
+# waits long for it, from the figures the GPU device publishes, and the text of
+# the session record's graphics slot. It reads no clock and no thread. The
+# watch that feeds it is below.
+add_library(
+    uml_runtime_graphics_wait_record
+    OBJECT
+    ${PROJECT_SOURCE_DIR}/darwin/runtime/graphics_wait_record.cpp
+)
+add_library(UML::RuntimeGraphicsWaitRecord ALIAS uml_runtime_graphics_wait_record)
+uml_declare_architecture_target(uml_runtime_graphics_wait_record runtime)
+target_include_directories(
+    uml_runtime_graphics_wait_record
+    PUBLIC ${PROJECT_SOURCE_DIR}/darwin ${PROJECT_SOURCE_DIR}/darwin/runtime
+)
+
+# The watch thread that feeds that record and writes it into the session record.
+add_library(
+    uml_runtime_graphics_wait_watch
+    OBJECT
+    ${PROJECT_SOURCE_DIR}/darwin/runtime/graphics_wait_watch.cpp
+)
+add_library(UML::RuntimeGraphicsWaitWatch ALIAS uml_runtime_graphics_wait_watch)
+uml_declare_architecture_target(uml_runtime_graphics_wait_watch runtime)
+target_include_directories(
+    uml_runtime_graphics_wait_watch
+    PUBLIC ${PROJECT_SOURCE_DIR}/darwin ${PROJECT_SOURCE_DIR}/darwin/runtime
+)
+
 # What the host gives back when the system says it is short of memory: the
 # policy (a response of the host GPU's cached allocations and one guest
 # page-cache trim, rate limited) and the system's side of it, the memory
@@ -317,6 +346,8 @@ target_sources(
         $<TARGET_OBJECTS:uml_runtime_session_record>
         $<TARGET_OBJECTS:uml_runtime_stall_record>
         $<TARGET_OBJECTS:uml_runtime_stall_watch>
+        $<TARGET_OBJECTS:uml_runtime_graphics_wait_record>
+        $<TARGET_OBJECTS:uml_runtime_graphics_wait_watch>
         $<TARGET_OBJECTS:uml_runtime_thread_fence>
         $<TARGET_OBJECTS:uml_runtime_hibernation>
         $<TARGET_OBJECTS:uml_runtime_virtual_jetsam>

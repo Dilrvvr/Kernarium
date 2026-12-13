@@ -647,7 +647,7 @@ void test_the_record_names_the_processs_signing()
 		words.find(" free_run_mib=none") != std::string::npos,
 		"the line is not the decision and its readings: " + words);
 	/* The reader of the record takes it as one of its keys. */
-	require(record.starts_with("uml-session 8\nmemory at ") &&
+	require(record.starts_with("uml-session 9\nmemory at ") &&
 		record[slot_bytes - 1] == '\n',
 		"the memory slot's layout changed");
 	uml::runtime::end_session_record(SessionEnd::powered_off, 0);
@@ -660,7 +660,7 @@ void test_record_lifecycle()
 	const std::string path = temporary_record();
 	require(uml::runtime::begin_session_record(path, {}));
 	std::string record = read_file(path);
-	require(record.starts_with("uml-session 8\nmemory at ") &&
+	require(record.starts_with("uml-session 9\nmemory at ") &&
 		record.size() > state_offset && record[slot_bytes - 1] == '\n' &&
 		record.substr(state_offset).starts_with(
 			"state running\nend running\n"),
@@ -2014,7 +2014,7 @@ void test_size_bound_and_stall_slot()
 {
 	using uml::runtime::session_record_max_bytes;
 	using uml::runtime::session_stall_slot_bytes;
-	static_assert(session_record_max_bytes == 19200,
+	static_assert(session_record_max_bytes == 35584,
 		"the record's largest size is stated in the documentation");
 	uml::runtime::reset_session_record();
 	const std::string path = temporary_record();
@@ -2290,6 +2290,55 @@ void the_storage_slot_matches_the_golden_file(const char *golden_path)
 			text.c_str());
 		require(false, "the storage slot differs from the golden file");
 	}
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+}
+
+/* The graphics slot sits between the camera slot and the state, starts blank
+ * and takes only a slot of its own size, while the session runs. */
+void test_graphics_slot()
+{
+	using uml::runtime::session_graphics_offset;
+	using uml::runtime::session_graphics_slot_bytes;
+	static_assert(session_graphics_offset == 14080 &&
+			session_graphics_slot_bytes == 16384 &&
+			session_graphics_offset + session_graphics_slot_bytes ==
+				state_offset,
+		"the graphics slot sits between the camera slot and the state");
+	uml::runtime::reset_session_record();
+	const std::string path = temporary_record();
+	const std::vector<std::string> arguments;
+	require(uml::runtime::begin_session_record(path, arguments));
+	const std::string begun = read_file(path);
+	const auto slot_of = [](const std::string &record) {
+		return record.substr(
+			session_graphics_offset, session_graphics_slot_bytes);
+	};
+	require(slot_of(begun).starts_with(
+			"graphics waits of this session, which began at ") &&
+		has(slot_of(begun),
+			"stalls: 0, service calls of 1 s or longer: 0\n") &&
+		begun[state_offset - 1] == '\n',
+		"a session starts with an empty graphics slot");
+
+	uml::runtime::write_session_graphics_slot(std::string(100, 'x'));
+	uml::runtime::write_session_graphics_slot(
+		std::string(session_graphics_slot_bytes + 1, 'x'));
+	require(read_file(path) == begun, "a wrong-sized slot was written");
+	std::string slot(session_graphics_slot_bytes, 'g');
+	slot.back() = '\n';
+	uml::runtime::write_session_graphics_slot(slot);
+	const std::string changed = read_file(path);
+	require(changed.size() == begun.size() && slot_of(changed) == slot &&
+		changed.substr(0, session_graphics_offset) ==
+			begun.substr(0, session_graphics_offset) &&
+		changed.substr(state_offset) == begun.substr(state_offset),
+		"the graphics slot touched another part");
+	uml::runtime::end_session_record(SessionEnd::stopped, 0);
+	const std::string ended = read_file(path);
+	uml::runtime::write_session_graphics_slot(
+		std::string(session_graphics_slot_bytes, 'y'));
+	require(read_file(path) == ended, "a slot was written after the end");
 	uml::runtime::reset_session_record();
 	unlink(path.c_str());
 }
@@ -2591,9 +2640,9 @@ void test_camera_slot()
 	using uml::runtime::session_camera_slot_bytes;
 	static_assert(session_camera_offset == 13056 &&
 			session_camera_slot_bytes == 1024 &&
-			state_offset == session_camera_offset +
-				session_camera_slot_bytes,
-		"the camera slot sits between the storage slot and the state");
+			uml::runtime::session_graphics_offset ==
+				session_camera_offset + session_camera_slot_bytes,
+		"the camera slot sits between the storage and the graphics slot");
 	const auto slot_of = [](const std::string &record) {
 		return record.substr(session_camera_offset,
 			session_camera_slot_bytes);
@@ -3158,6 +3207,7 @@ int main(int argc, char **argv)
 		test_storage_slot();
 		test_camera_slot();
 		test_camera_presentation();
+		test_graphics_slot();
 		test_front_device_facts();
 		/* The registration passes the golden files; a run without them
 		 * fails rather than skipping the check. */

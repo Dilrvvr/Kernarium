@@ -4,6 +4,7 @@
 
 #include "deferred_fences.hpp"
 #include "platform/descriptor.hpp"
+#include "platform/graphics_wait_figures.hpp"
 #include "protocol.hpp"
 #include "unique_descriptor.hpp"
 #include "vhost_user_device.hpp"
@@ -52,6 +53,81 @@ Value loadUnaligned(const void* address)
     return value;
 }
 
+using uml::platform::GraphicsActivity;
+using uml::platform::ScopedGraphicsCall;
+
+[[nodiscard]] uml::platform::GraphicsWaitFigures& waitFiguresOfGpu() noexcept
+{
+    return uml::platform::graphicsWaitFigures();
+}
+
+/* The command, context and, for a creation, the size a request asks for, as
+ * the wait figures name a call (platform/graphics_wait_figures.hpp). */
+struct CallSubject final {
+    std::uint32_t command {};
+    std::uint32_t context {};
+    std::uint64_t sizeA {};
+    std::uint64_t sizeB {};
+};
+
+[[nodiscard]] CallSubject callSubject(
+    std::span<const std::uint8_t> request) noexcept
+{
+    CallSubject subject;
+    if (request.size() < sizeof(protocol::GpuControlHeader))
+        return subject;
+    const auto header =
+        loadUnaligned<protocol::GpuControlHeader>(request.data());
+    subject.command = header.type;
+    subject.context = header.contextId;
+    const auto pair = [](std::uint32_t low, std::uint32_t high) {
+        return static_cast<std::uint64_t>(low) |
+            static_cast<std::uint64_t>(high) << 32U;
+    };
+    switch (static_cast<protocol::GpuCommand>(header.type)) {
+    case protocol::GpuCommand::resourceCreate2d:
+        if (request.size() >= sizeof(protocol::GpuResourceCreate2d)) {
+            const auto create =
+                loadUnaligned<protocol::GpuResourceCreate2d>(request.data());
+            subject.sizeA = pair(create.width, create.height);
+            subject.sizeB = pair(1, create.format);
+        }
+        break;
+    case protocol::GpuCommand::resourceCreate3d:
+        if (request.size() >= sizeof(protocol::GpuResourceCreate3d)) {
+            const auto create =
+                loadUnaligned<protocol::GpuResourceCreate3d>(request.data());
+            subject.sizeA = pair(create.width, create.height);
+            subject.sizeB = pair(create.depth, create.format);
+        }
+        break;
+    case protocol::GpuCommand::resourceCreateBlob:
+        if (request.size() >= sizeof(protocol::GpuResourceCreateBlob)) {
+            subject.sizeA =
+                loadUnaligned<protocol::GpuResourceCreateBlob>(request.data())
+                    .size;
+        }
+        break;
+    default:
+        break;
+    }
+    return subject;
+}
+
+/* The response type of an error reply, or 0. */
+[[nodiscard]] std::uint32_t errorReplyType(
+    const std::vector<std::uint8_t>& response) noexcept
+{
+    if (response.size() < sizeof(protocol::GpuControlHeader))
+        return 0;
+    const auto type =
+        loadUnaligned<protocol::GpuControlHeader>(response.data()).type;
+    return type >= static_cast<std::uint32_t>(
+                       protocol::GpuResponse::errorUnspecified)
+        ? type
+        : 0;
+}
+
 class GpuVhostUserDevice final : public uml::virtio::VhostUserDevice {
 public:
     GpuVhostUserDevice(
@@ -94,6 +170,7 @@ public:
             {.closeOnExec = true},
             "close-on-exec descriptor");
         addFenceTimer(eventQueue_.get());
+        fences_.publishTo(&waitFiguresOfGpu());
 #if UML_GPU_DEVICE_TESTING
         observeFenceTimer(eventQueue_.get(), [this](std::intptr_t microseconds) {
             dependencies_.fenceTimerArmed(microseconds);
@@ -229,6 +306,12 @@ public:
         }
     }
 
+    [[nodiscard]] uml::platform::GraphicsWaitFigures*
+        waitFigures() noexcept override
+    {
+        return &waitFiguresOfGpu();
+    }
+
     [[nodiscard]] uml::virtio::VhostUserQueueResult processQueue(
         std::uint32_t index,
         std::uint64_t requestId,
@@ -256,8 +339,16 @@ public:
         /* Fences held already have the poll timer running. */
         const bool pollRunning = !fences_.empty();
 
-        auto result = gpu_.processWithDeferredFence(
-            request, cursorQueue, requestId, responseCapacity);
+        auto result = [&] {
+            const auto subject = callSubject(request);
+            const ScopedGraphicsCall call(waitFiguresOfGpu(),
+                GraphicsActivity::command, subject.command, subject.context,
+                subject.sizeA, subject.sizeB);
+            return gpu_.processWithDeferredFence(
+                request, cursorQueue, requestId, responseCapacity);
+        }();
+        if (const auto error = errorReplyType(result.response))
+            waitFiguresOfGpu().noteErrorReply(error);
         if (isMemoryQuery(cursorQueue, request))
             armMemoryDeadline();
         if (result.destroyedContextId) {
@@ -431,7 +522,12 @@ public:
      * command that came from the guest. */
     void runHeldWork() override
     {
-        if (const auto destroyed = gpu_.replayOneSpooled()) {
+        const auto destroyed = [this] {
+            const ScopedGraphicsCall call(
+                waitFiguresOfGpu(), GraphicsActivity::replay);
+            return gpu_.replayOneSpooled();
+        }();
+        if (destroyed) {
             /* As for a context the guest destroyed with the gate open. */
             const bool held = !fences_.empty();
             fences_.forgetContext(*destroyed);
@@ -476,6 +572,8 @@ public:
      * it, and the host's GPU is idle again when the gate opens. */
     void holdBegun() noexcept override
     {
+        const ScopedGraphicsCall call(
+            waitFiguresOfGpu(), GraphicsActivity::hold);
         try {
             (void)fences_.completeAll();
         } catch (const std::exception&) {
@@ -735,6 +833,8 @@ public:
         }
 
         if (resizeReady && display_.drainResizeEvent()) {
+            const ScopedGraphicsCall call(
+                waitFiguresOfGpu(), GraphicsActivity::display);
             gpu_.notifyDisplayChanged();
             configChangePending_ = true;
         }
@@ -743,6 +843,8 @@ public:
              * arms the next evaluation. */
             if (memoryTickReady)
                 memoryTickArmed_.store(false, std::memory_order_release);
+            const ScopedGraphicsCall call(
+                waitFiguresOfGpu(), GraphicsActivity::memory);
             if (gpu_.evaluateMemory(std::chrono::steady_clock::now()))
                 memoryChangePending_ = true;
             armMemoryDeadline();
@@ -750,7 +852,11 @@ public:
         if (idleTrimTimerReady) {
             /* A one-shot timer is gone once it has fired. */
             idleTrimTimerArmed_ = false;
-            gpu_.trimIdleContexts();
+            {
+                const ScopedGraphicsCall call(
+                    waitFiguresOfGpu(), GraphicsActivity::idleTrim);
+                gpu_.trimIdleContexts();
+            }
             /* What a trim gives back reaches the pool's figure without
              * passing the ledger, so the memory report reads it again. */
             armMemoryTick(false);
@@ -767,6 +873,8 @@ public:
              * Keep polling for as long as the renderer owns such work. */
             if (!gpu_.rendererHasPendingWork())
                 return;
+            const ScopedGraphicsCall call(
+                waitFiguresOfGpu(), GraphicsActivity::fencePoll);
             if (gpu_.pollRenderer() != 0)
                 throw std::runtime_error("polling GPU fences failed");
             if (gpu_.rendererHasPendingWork())
@@ -923,6 +1031,8 @@ private:
      * after a look that finds everything busy. Whether a fence retired. */
     bool pollHeldFences(DeferredFences::Clock::time_point now, bool backOff)
     {
+        const ScopedGraphicsCall call(
+            waitFiguresOfGpu(), GraphicsActivity::fencePoll);
         bool polledVirgl = false;
         fences_.forEachContext([this, &polledVirgl](std::uint32_t contextId) {
             if (!gpu_.isVenusContext(contextId)) {
