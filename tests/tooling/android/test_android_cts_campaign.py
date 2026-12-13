@@ -11,6 +11,7 @@ import gc
 import io
 import os
 import pathlib
+import re
 import socket
 import struct
 import subprocess
@@ -378,6 +379,90 @@ class Tradefed(unittest.TestCase):
                 [shim / "adb", "devices"], capture_output=True, text=True, timeout=30
             )
             self.assertEqual(passed.stdout.strip(), "devices")
+
+
+# What tools/cts-tradefed runs to put the testcase jars on the class path.
+JAR_FIND = "find ${CTS_ROOT}/android-cts/testcases -name '*.jar'"
+
+
+def jar_find():
+    """The expression from the script of the package named by
+    UML_ANDROID_CTS_DIRECTORY, else the pinned copy."""
+    package = os.environ.get("UML_ANDROID_CTS_DIRECTORY")
+    if not package or not (script := pathlib.Path(package, "tools/cts-tradefed")).is_file():
+        return JAR_FIND
+    (found,) = re.findall(r"^for j in \$\((find .*)\); do$", script.read_text(), re.M)
+    return found
+
+
+class Testcases(unittest.TestCase):
+    """The campaign's testcases as the package's script and tradefed read them."""
+
+    JARS = ("A/A.jar", "B/x/y/helper.jar", "B/B.jar", "top.jar")
+    OTHERS = (
+        "A/A.config",
+        "A/arm64/A.apk",
+        "B/x/data",
+        "C/arm64/C.apk",
+        "C/C.config",
+        "cts.dynamic",
+    )
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = pathlib.Path(temporary.name).resolve()
+        self.package = self.root / "package"
+        for name in (*self.JARS, *self.OTHERS):
+            path = self.package / "testcases" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+
+    def found(self, suite):
+        listing = subprocess.run(
+            ["/bin/bash", "-c", jar_find()],
+            env={"CTS_ROOT": str(suite), "PATH": "/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        ).stdout.split()
+        testcases = suite / "android-cts/testcases"
+        return sorted(str(pathlib.Path(path).relative_to(testcases)) for path in listing)
+
+    def files(self, directory):
+        """Every file below a directory, links followed, as tradefed looks."""
+        return {
+            str((pathlib.Path(parent) / name).relative_to(directory)): pathlib.Path(parent) / name
+            for parent, _, names in os.walk(directory, followlinks=True)
+            for name in names
+        }
+
+    def test_the_script_finds_every_testcase_jar(self):
+        _, suite = cts_tradefed.install_tools(self.root / "run", "adb", self.package)
+        self.assertEqual(self.found(suite), sorted(self.JARS))
+        files = self.files(suite / "android-cts/testcases")
+        self.assertEqual(sorted(files), sorted((*self.JARS, *self.OTHERS)))
+        for name, path in files.items():
+            self.assertEqual(path.resolve(), self.package / "testcases" / name, "not a link")
+        # A module without a jar is one link: its directory stays the package's.
+        self.assertTrue((suite / "android-cts/testcases/C").is_symlink())
+        # A linked testcases directory, which `find` does not enter.
+        linked = self.root / "linked"
+        (linked / "android-cts").mkdir(parents=True)
+        (linked / "android-cts/testcases").symlink_to(self.package / "testcases")
+        self.assertEqual(self.found(linked), [])
+
+    def test_a_resumed_folder_is_linked_again_and_the_package_is_kept(self):
+        suite = self.root / "run/cts-root/android-cts"
+        suite.mkdir(parents=True)
+        (suite / "testcases").symlink_to(self.package / "testcases")
+        for _ in range(2):
+            cts_tradefed.install_tools(self.root / "run", "adb", self.package)
+            self.assertEqual(self.found(suite.parent), sorted(self.JARS))
+        self.assertEqual(
+            sorted(self.files(self.package / "testcases")), sorted((*self.JARS, *self.OTHERS))
+        )
 
 
 class Results(unittest.TestCase):
