@@ -750,7 +750,10 @@ def main():
         # formatting sweep each takes seconds of a linter. The history stays in
         # this thread, so that its error is reported before one of the tree's
         # lint and an interrupt ends it. Nothing is printed or written for a
-        # baseline whose history does not hold.
+        # baseline whose history does not hold, the tree selection's warnings
+        # among it.
+        warnings = []
+        selection.warn = warnings.append
         stop = threading.Event()
         with ThreadPoolExecutor(max_workers=1) as executor:
             tree = executor.submit(collect, selection, tools, args.language, stop)
@@ -780,7 +783,11 @@ def main():
                         sum(old_fps.values()) - sum(new_fps.values())
                         for old_fps, new_fps in transitions
                     )
-                size, current, locations = tree.result()
+                try:
+                    size, current, locations = tree.result()
+                finally:
+                    for warning in warnings:
+                        print(warning, file=sys.stderr)
             except BaseException:
                 stop.set()
                 raise
