@@ -613,8 +613,6 @@ void carriers_racing_never_lose_an_arming_nor_leave_one_behind()
 	std::mt19937 random{0x5eed};
 	unsigned armed = 0;
 	unsigned quiet = 0;
-	/* The quiet rounds that woke the watch all the same. */
-	unsigned woken = 0;
 	for (int round = 0; round < 60; ++round) {
 		/* Every carrier back inside its idle wait: no timer. */
 		Burst::Plan settled[Burst::carriers]{};
@@ -648,7 +646,6 @@ void carriers_racing_never_lose_an_arming_nor_leave_one_behind()
 			 * watch a wake (settle_timer). The watch then settles
 			 * before it sleeps, and nothing more may come. */
 			if ((wait_for(150).bits & timer) != 0) {
-				++woken;
 				watch_settle();
 				require((wait_for(150).bits & timer) == 0,
 					"every carrier idle and the watch armed after it "
@@ -658,8 +655,22 @@ void carriers_racing_never_lose_an_arming_nor_leave_one_behind()
 		}
 	}
 	require(armed > 10 && quiet > 3, "the bursts did not cover both ends");
-	/* The race is rare; a wake after every burst is a timer left behind. */
-	require(woken < quiet, "every burst that ended idle woke the watch");
+
+	/* Any quiet round may be woken by that race, so the rounds cannot tell a
+	 * wake of it from a timer the last carrier in left behind. In order it
+	 * can be told: with the four in untimed waits, one more carrier starts
+	 * with none outside, which arms the timer, and enters idle last, which
+	 * must remove it. */
+	const Burst::Plan untimed[Burst::carriers]{};
+	require(burst.run(untimed), "the carriers did not settle");
+	require(carriers_outside_idle() == 0);
+	Actor last;
+	last.run([] { carrier_named(Burst::carriers); });
+	require(carriers_outside_idle() == 1u << Burst::carriers);
+	last.run([&] { last.idle.emplace(); });
+	require(carriers_outside_idle() == 0);
+	require(wait_for(150).bits == 0,
+		"the last carrier in left the watch armed");
 }
 
 /* The handoff the timer needs to get right: the last carrier to enter its idle
