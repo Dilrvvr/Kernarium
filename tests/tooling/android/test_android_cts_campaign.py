@@ -318,8 +318,14 @@ class Planner(unittest.TestCase):
         jobs += follow
         records[follow[0]["id"]] = ok(*parsed(xml_report(xml_module("B", [("c#b", "pass")]))))
         alone = cts_plan.followups(jobs, records, {})
-        self.assertEqual({j["kind"] for j in alone}, {"solo"})
-        self.assertEqual({j["memory"] for j in follow + alone}, {"8G"})
+        later = list(alone)
+        for _ in range(cts_plan.ROUNDS):
+            jobs += alone
+            records.update({j["id"]: ok(report("B", {"c#a": "F"})) for j in alone})
+            alone = cts_plan.followups(jobs, records, {})
+            later += alone
+        self.assertEqual([j["kind"] for j in later], ["solo", "solo", "diagnose"])
+        self.assertEqual({j["memory"] for j in follow + later}, {"8G"})
 
 
 class Estimate(unittest.TestCase):
@@ -1407,6 +1413,17 @@ class Host(StandIns):
             self.assertEqual(arguments[arguments.index("--memory") + 1], memory)
             self.assertTrue(worker.fits(guest, job))
             self.assertFalse(worker.fits(guest, other))
+
+    def test_a_running_guest_of_another_size_is_replaced(self):
+        worker = self.worker()
+        plain, own = (
+            cts_plan.plan_main((found,), False)[0]
+            for found in (module("M"), module("N", memory="8G", reason="why"))
+        )
+        first = worker.guest_for(plain)
+        self.assertIs(worker.guest_for(plain), first)
+        second = worker.guest_for(own)
+        self.assertEqual((second.spec.memory, first.alive()), ("8G", False))
 
     def test_a_clean_job_passes(self):
         self.write("dropbox", "SYSTEM_BOOT (text, 319 bytes)\n")
