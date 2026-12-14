@@ -20,17 +20,25 @@ than the first few.
 
 Preserve the upstream client-pointer slab owner. Only wake the reaper
 for the screen slabs it tracks.
+
+The reaper's own lock is a leaf.  A slab_free callback runs under the
+slabs' mutex, releases the slab's buffer into the cache and wakes the
+reaper, so the reaper holds its lock across no call that takes the
+mutex of the slabs or of the cache, and does not wait after a wake-up
+sent while it did not hold the lock.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- .../auxiliary/pipebuffer/pb_cache_reaper.c    |  49 ++-
- .../auxiliary/pipebuffer/pb_cache_reaper.h    |  17 +-
- .../pipebuffer/pb_cache_reaper_test.c         | 319 +++++++++++++++++-
+ .../auxiliary/pipebuffer/pb_cache_reaper.c    |  83 +++-
+ .../auxiliary/pipebuffer/pb_cache_reaper.h    |  23 +-
+ .../pipebuffer/pb_cache_reaper_test.c         | 416 +++++++++++++++++-
  src/gallium/drivers/zink/zink_bo.c            |  26 +-
- src/util/pb_slab.c                            |  66 ++++
+ src/util/pb_slab.c                            |  66 +++
  src/util/pb_slab.h                            |  25 ++
- 6 files changed, 485 insertions(+), 17 deletions(-)
+ 6 files changed, 605 insertions(+), 34 deletions(-)
 
 diff --git a/src/gallium/auxiliary/pipebuffer/pb_cache_reaper.c b/src/gallium/auxiliary/pipebuffer/pb_cache_reaper.c
-index 4ec9753fb7848c3fd0fd3a01c829bee42c83002a..01ac4e76712d093fc53e34885a0891d77be1721c 100644
+index 4ec9753fb7848c3fd0fd3a01c829bee42c83002a..c30860d83d7e5db8c84e0df7f36abd70c6d13563 100644
 --- a/src/gallium/auxiliary/pipebuffer/pb_cache_reaper.c
 +++ b/src/gallium/auxiliary/pipebuffer/pb_cache_reaper.c
 @@ -6,6 +6,7 @@
@@ -41,67 +49,97 @@ index 4ec9753fb7848c3fd0fd3a01c829bee42c83002a..01ac4e76712d093fc53e34885a0891d7
  #include "util/u_atomic.h"
  #include "util/u_memory.h"
  #include "util/u_thread.h"
-@@ -16,6 +17,11 @@ struct pb_cache_reaper {
+@@ -16,17 +17,29 @@ struct pb_cache_reaper {
     struct pb_cache *cache;
     thrd_t thread;
  
+-   /* Guards stop and orders a wake-up after the thread's decision to sleep. */
 +   /* The slab manager whose entries the thread also reclaims once they have
 +    * waited slab_age_ms, or NULL. Read and written under lock. */
 +   struct pb_slabs *slabs;
 +   unsigned slab_age_ms;
 +
-    /* Guards stop and orders a wake-up after the thread's decision to sleep. */
++   /* Guards slabs, slab_age_ms, stop and woken.  Nothing else is locked
++    * while it is held: pb_cache_reaper_wake() takes it under the mutex of the
++    * cache or of the slabs, so the thread drops it to look at either. */
     mtx_t lock;
     struct u_cnd_monotonic wake;
-@@ -53,6 +59,19 @@ reaper_thread(void *data)
+    bool stop;
+ 
+-   /* Whether the thread is waiting with no deadline because the cache was
+-    * empty.  Set under lock before the thread looks at the cache once more
+-    * and waits; read by pb_cache_reaper_wake() after the addition it reports,
+-    * which the cache's own mutex orders against that second look.  An
+-    * addition that comes first is seen by the second look, and one that comes
+-    * later finds the flag set. */
++   /* Set with the signal of pb_cache_reaper_set_slabs() and
++    * pb_cache_reaper_wake(), and cleared as the thread reads the fields above:
++    * it does not wait after a signal sent while it did not hold the lock. */
++   bool woken;
++
++   /* Whether the thread is waiting, or about to, with no deadline because the
++    * cache and the slabs were empty.  Set before the thread looks at both once
++    * more; read by pb_cache_reaper_wake() after the addition it reports, which
++    * the mutex of the cache or of the slabs orders against that second look.
++    * An addition that comes first is seen by the second look, and one that
++    * comes later finds the flag set. */
+    int sleeping;
+ 
+    char name[32];
+@@ -53,24 +66,42 @@ reaper_thread(void *data)
  
     mtx_lock(&reaper->lock);
     while (!reaper->stop) {
++      struct pb_slabs *slabs = reaper->slabs;
++      const unsigned slab_age_ms = reaper->slab_age_ms;
++      reaper->woken = false;
++      mtx_unlock(&reaper->lock);
++
 +      /* An entry that waited long enough is reclaimed first: a slab it
 +       * empties hands its buffer to the cache, which the expiry below
 +       * counts. */
 +      int64_t slab_ms = -1;
-+      struct pb_slabs *slabs = reaper->slabs;
-+      if (slabs) {
-+         mtx_unlock(&reaper->lock);
-+         pb_slabs_reclaim_aged(slabs, reaper->slab_age_ms, &slab_ms);
-+         mtx_lock(&reaper->lock);
-+         if (reaper->stop)
-+            break;
-+      }
++      if (slabs)
++         pb_slabs_reclaim_aged(slabs, slab_age_ms, &slab_ms);
 +
        const int64_t left_ms = pb_cache_next_expiry_ms(reaper->cache);
  
        if (left_ms == 0) {
-@@ -61,16 +80,22 @@ reaper_thread(void *data)
-          mtx_unlock(&reaper->lock);
+-         /* Freeing a buffer hands device memory back, which can take a
+-          * while; nobody who wants the lock should wait for it. */
+-         mtx_unlock(&reaper->lock);
           pb_cache_release_expired(reaper->cache);
           mtx_lock(&reaper->lock);
 -      } else if (left_ms > 0) {
 -         /* A buffer added meanwhile expires after this one, so only the
+-          * deadline, or the end of the reaper, needs to wake us. */
 +      } else if (left_ms > 0 || slab_ms > 0) {
 +         /* A buffer added meanwhile expires after this one, and an entry
 +          * freed meanwhile ages after the ones that wait, so only the nearer
-           * deadline, or the end of the reaper, needs to wake us. */
++          * deadline, or a signal, needs to wake us. */
           struct timespec deadline;
 -         deadline_after_ms(&deadline, left_ms);
+-         u_cnd_monotonic_timedwait(&reaper->wake, &reaper->lock, &deadline);
 +         deadline_after_ms(&deadline,
 +                           left_ms < 0 ? slab_ms :
 +                           slab_ms < 0 || left_ms < slab_ms ? left_ms : slab_ms);
-          u_cnd_monotonic_timedwait(&reaper->wake, &reaper->lock, &deadline);
++         mtx_lock(&reaper->lock);
++         if (!reaper->woken && !reaper->stop)
++            u_cnd_monotonic_timedwait(&reaper->wake, &reaper->lock, &deadline);
        } else {
           p_atomic_set(&reaper->sleeping, 1);
 -         /* An addition that did not see the flag is in the cache by now. */
 -         if (pb_cache_next_expiry_ms(reaper->cache) < 0 && !reaper->stop)
 +         /* An addition that did not see the flag is in the cache by now,
 +          * and a freed entry is on the slabs' list. */
-+         if (pb_cache_next_expiry_ms(reaper->cache) < 0 &&
-+             !(reaper->slabs && pb_slabs_has_waiting(reaper->slabs)) &&
-+             !reaper->stop)
++         const bool empty = pb_cache_next_expiry_ms(reaper->cache) < 0 &&
++                            !(slabs && pb_slabs_has_waiting(slabs));
++         mtx_lock(&reaper->lock);
++         if (empty && !reaper->woken && !reaper->stop)
              u_cnd_monotonic_wait(&reaper->wake, &reaper->lock);
           p_atomic_set(&reaper->sleeping, 0);
        }
-@@ -107,6 +132,20 @@ fail_alloc:
+@@ -107,15 +138,29 @@ fail_alloc:
     return NULL;
  }
  
@@ -115,6 +153,7 @@ index 4ec9753fb7848c3fd0fd3a01c829bee42c83002a..01ac4e76712d093fc53e34885a0891d7
 +   mtx_lock(&reaper->lock);
 +   reaper->slab_age_ms = min_age_ms;
 +   reaper->slabs = slabs;
++   reaper->woken = true;
 +   u_cnd_monotonic_signal(&reaper->wake);
 +   mtx_unlock(&reaper->lock);
 +}
@@ -122,8 +161,18 @@ index 4ec9753fb7848c3fd0fd3a01c829bee42c83002a..01ac4e76712d093fc53e34885a0891d7
  void
  pb_cache_reaper_wake(struct pb_cache_reaper *reaper)
  {
+    if (!reaper || !p_atomic_read(&reaper->sleeping))
+       return;
+ 
+-   /* The thread holds the lock from setting the flag until it waits, so this
+-    * signal cannot fall between the two. */
+    mtx_lock(&reaper->lock);
++   reaper->woken = true;
+    u_cnd_monotonic_signal(&reaper->wake);
+    mtx_unlock(&reaper->lock);
+ }
 diff --git a/src/gallium/auxiliary/pipebuffer/pb_cache_reaper.h b/src/gallium/auxiliary/pipebuffer/pb_cache_reaper.h
-index 2c48a44935698b7e3913e7785bb61fc74aaf7812..a901deb31a3a24631441e0a1070bc8a022f86edd 100644
+index 2c48a44935698b7e3913e7785bb61fc74aaf7812..ff16b31a002d05d46c6554f0493b515c5ac3d004 100644
 --- a/src/gallium/auxiliary/pipebuffer/pb_cache_reaper.h
 +++ b/src/gallium/auxiliary/pipebuffer/pb_cache_reaper.h
 @@ -25,6 +25,7 @@ extern "C" {
@@ -134,7 +183,7 @@ index 2c48a44935698b7e3913e7785bb61fc74aaf7812..a901deb31a3a24631441e0a1070bc8a0
  
  /**
   * Starts a reaper for \p cache, whose thread is named \p name.  The cache
-@@ -34,9 +35,23 @@ struct pb_cache_reaper;
+@@ -34,11 +35,27 @@ struct pb_cache_reaper;
  struct pb_cache_reaper *
  pb_cache_reaper_create(struct pb_cache *cache, const char *name);
  
@@ -154,32 +203,37 @@ index 2c48a44935698b7e3913e7785bb61fc74aaf7812..a901deb31a3a24631441e0a1070bc8a0
  /**
   * Tells the reaper that a buffer was added to its cache, after
 - * pb_cache_add_buffer() returned.  Cheap unless the reaper is asleep with
+- * nothing to wait for.  Accepts NULL, so a caller whose reaper could not be
+- * created needs no test.
 + * pb_cache_add_buffer() returned, or that an entry was freed to its slabs,
 + * after pb_slab_free() returned.  Cheap unless the reaper is asleep with
-  * nothing to wait for.  Accepts NULL, so a caller whose reaper could not be
-  * created needs no test.
++ * nothing to wait for.  The caller may hold the mutex of the cache or of the
++ * slabs, as a slab_free callback does that releases the slab's buffer into
++ * the cache.  Accepts NULL, so a caller whose reaper could not be created
++ * needs no test.
   */
+ void
+ pb_cache_reaper_wake(struct pb_cache_reaper *reaper);
 diff --git a/src/gallium/auxiliary/pipebuffer/pb_cache_reaper_test.c b/src/gallium/auxiliary/pipebuffer/pb_cache_reaper_test.c
-index b6a3eebe72c5dec96e74f34af99cc7010d3e8368..f506b51443eb41006af7576a9f411c643b871c09 100644
+index b6a3eebe72c5dec96e74f34af99cc7010d3e8368..936cb22a60b7f3239a30f2a609da58c3385a6ffa 100644
 --- a/src/gallium/auxiliary/pipebuffer/pb_cache_reaper_test.c
 +++ b/src/gallium/auxiliary/pipebuffer/pb_cache_reaper_test.c
-@@ -3,16 +3,18 @@
+@@ -3,9 +3,11 @@
   */
  
  /* pb_cache_release_expired(), pb_cache_next_expiry_ms() and the reaper that
 - * frees a cache's expired buffers while nothing is added.  The buffers are
 - * heap blocks the cache destroys with free(); every check aborts, so the
 - * test fails in a build without assertions as well.  Built with
-- * -Db_sanitize=thread it covers the reaper's thread against the paths that
-- * add, reclaim and release buffers. */
 + * frees a cache's expired buffers while nothing is added, and the slab
-+ * entries the reaper reclaims once they have been free for a while.  The
-+ * buffers are heap blocks the cache destroys with free(); every check
-+ * aborts, so the test fails in a build without assertions as well.  Built
-+ * with -Db_sanitize=thread it covers the reaper's thread against the paths
-+ * that add, reclaim and release buffers. */
++ * entries the reaper reclaims once they have been free for a while, from
++ * slabs that release their buffers into the cache.  The buffers are heap
++ * blocks the cache destroys with free(); every check aborts, so the test
++ * fails in a build without assertions as well.  Built with
+  * -Db_sanitize=thread it covers the reaper's thread against the paths that
+  * add, reclaim and release buffers. */
  
- #include "c11/threads.h"
+@@ -13,6 +15,7 @@
  #include "pipebuffer/pb_cache.h"
  #include "pipebuffer/pb_cache_reaper.h"
  #include "util/os_time.h"
@@ -187,30 +241,49 @@ index b6a3eebe72c5dec96e74f34af99cc7010d3e8368..f506b51443eb41006af7576a9f411c64
  #include "util/u_atomic.h"
  
  #include <stddef.h>
-@@ -56,6 +58,14 @@ destroy_bo(void *winsys, struct pb_buffer_lean *buf)
-    free(buf);
+@@ -75,18 +78,24 @@ world_init(struct world *world, unsigned usecs, uint64_t max_cache_size)
  }
  
-+static void
-+destroy_bo_unused(void *winsys, struct pb_buffer_lean *buf)
+ static struct test_bo *
+-new_bo(struct world *world, unsigned bucket)
++alloc_bo(struct pb_cache *cache, unsigned bucket)
+ {
+    struct test_bo *bo = calloc(1, sizeof(*bo));
+    CHECK(bo);
+    bo->base.size = BUFFER_SIZE;
+    bo->base.alignment_log2 = 12;
+    pipe_reference_init(&bo->base.reference, 1);
+-   pb_cache_init_entry(&world->cache, &bo->entry, &bo->base, bucket);
+-   p_atomic_inc(&world->created);
++   pb_cache_init_entry(cache, &bo->entry, &bo->base, bucket);
+    return bo;
+ }
+ 
++static struct test_bo *
++new_bo(struct world *world, unsigned bucket)
 +{
-+   (void)winsys;
-+   (void)buf;
-+   CHECK(!"the slab test's cache holds no buffer");
++   p_atomic_inc(&world->created);
++   return alloc_bo(&world->cache, bucket);
 +}
 +
- static bool
- can_reclaim_bo(void *winsys, struct pb_buffer_lean *buf)
- {
-@@ -332,6 +342,298 @@ test_concurrent_add_reclaim_reap(void)
+ /* What bo_destroy_or_cache() does when the last reference goes. */
+ static void
+ release_bo(struct world *world, struct test_bo *bo)
+@@ -332,6 +341,393 @@ test_concurrent_add_reclaim_reap(void)
     pb_cache_deinit(&world.cache);
  }
  
 +
 +/* A slab of SLAB_ENTRIES entries of 64 bytes, as a driver's slab buffer holds
-+ * its sub-allocations; an entry is busy while the device is still using it. */
++ * its sub-allocations; an entry is busy while the device is still using it.
++ * The slab's buffer goes to the cache when the slab is freed and expires there
++ * sooner than an entry ages, as in zink, so a wait for a cached buffer does
++ * not pass over the age of an entry freed during it. */
 +#define SLAB_ENTRIES 4
 +#define SLAB_AGE_MS  150
++#define SLAB_BUFFER_EXPIRY_US (SLAB_AGE_MS * 1000 / 2)
++/* Long enough for the reaper to reach the mutex it is to wait for. */
++#define STAGE_MS 50
 +
 +struct slab_entry {
 +   struct pb_slab_entry base;
@@ -223,12 +296,27 @@ index b6a3eebe72c5dec96e74f34af99cc7010d3e8368..f506b51443eb41006af7576a9f411c64
 +   struct pb_cache_reaper *reaper;
 +   int slabs_made;
 +   int slabs_freed;
++   int buffers_destroyed;
++   /* While staged, only the thread stager reclaims, and its slab_free starts
++    * with the cache's mutex held. */
++   thrd_t stager;
++   int staged;
++   int stage_done;
 +};
 +
 +struct test_slab {
 +   struct pb_slab base;
++   struct test_bo *buffer;
 +   struct slab_entry entries[SLAB_ENTRIES];
 +};
++
++static void
++destroy_slab_bo(void *winsys, struct pb_buffer_lean *buf)
++{
++   struct slab_world *world = winsys;
++   p_atomic_inc(&world->buffers_destroyed);
++   free(buf);
++}
 +
 +static struct pb_slab *
 +slab_alloc(void *priv, unsigned heap, unsigned entry_size, unsigned group_index)
@@ -241,6 +329,7 @@ index b6a3eebe72c5dec96e74f34af99cc7010d3e8368..f506b51443eb41006af7576a9f411c64
 +   slab->base.num_free = SLAB_ENTRIES;
 +   slab->base.group_index = group_index;
 +   slab->base.entry_size = entry_size;
++   slab->buffer = alloc_bo(&world->cache, 0);
 +   list_inithead(&slab->base.free);
 +   for (unsigned i = 0; i < SLAB_ENTRIES; i++) {
 +      slab->entries[i].base.slab = &slab->base;
@@ -250,10 +339,22 @@ index b6a3eebe72c5dec96e74f34af99cc7010d3e8368..f506b51443eb41006af7576a9f411c64
 +   return &slab->base;
 +}
 +
++/* Releases the slab's buffer into the cache and tells the reaper, as zink's
++ * slab_free does, with the slabs' mutex held. */
 +static void
-+slab_free(void *priv, struct pb_slab *slab)
++slab_free(void *priv, struct pb_slab *pslab)
 +{
 +   struct slab_world *world = priv;
++   struct test_slab *slab = (struct test_slab *)pslab;
++
++   if (p_atomic_read(&world->staged)) {
++      /* The reaper gets the cache and goes on to the slabs' mutex. */
++      simple_mtx_unlock(&world->cache.mutex);
++      sleep_ms(STAGE_MS);
++   }
++   pipe_reference_init(&slab->buffer->base.reference, 0);
++   pb_cache_add_buffer(&world->cache, &slab->buffer->entry);
++   pb_cache_reaper_wake(world->reaper);
 +   p_atomic_inc(&world->slabs_freed);
 +   free(slab);
 +}
@@ -261,7 +362,10 @@ index b6a3eebe72c5dec96e74f34af99cc7010d3e8368..f506b51443eb41006af7576a9f411c64
 +static bool
 +slab_can_reclaim(void *priv, struct pb_slab_entry *entry)
 +{
-+   (void)priv;
++   struct slab_world *world = priv;
++   if (p_atomic_read(&world->staged) &&
++       !thrd_equal(thrd_current(), world->stager))
++      return false;
 +   return !p_atomic_read(&((struct slab_entry *)entry)->busy);
 +}
 +
@@ -269,9 +373,9 @@ index b6a3eebe72c5dec96e74f34af99cc7010d3e8368..f506b51443eb41006af7576a9f411c64
 +slab_world_init(struct slab_world *world)
 +{
 +   *world = (struct slab_world){0};
-+   pb_cache_init(&world->cache, BUCKETS, 60u * 1000000u, 1.5f, 0, UINT64_MAX,
-+                 offsetof(struct test_bo, entry), world, destroy_bo_unused,
-+                 can_reclaim_bo);
++   pb_cache_init(&world->cache, BUCKETS, SLAB_BUFFER_EXPIRY_US, 1.5f, 0,
++                 UINT64_MAX, offsetof(struct test_bo, entry), world,
++                 destroy_slab_bo, can_reclaim_bo);
 +   CHECK(world->cache.buckets);
 +   CHECK(pb_slabs_init(&world->slabs, 6, 8, 1, false, world, slab_can_reclaim,
 +                       slab_alloc, slab_free));
@@ -280,14 +384,19 @@ index b6a3eebe72c5dec96e74f34af99cc7010d3e8368..f506b51443eb41006af7576a9f411c64
 +   pb_cache_reaper_set_slabs(world->reaper, &world->slabs, SLAB_AGE_MS);
 +}
 +
++/* In zink_bo_deinit()'s order: the slabs freed here wake no reaper. */
 +static void
 +slab_world_fini(struct slab_world *world)
 +{
-+   pb_cache_reaper_destroy(world->reaper);
++   struct pb_cache_reaper *reaper = world->reaper;
++   world->reaper = NULL;
++   pb_cache_reaper_destroy(reaper);
 +   pb_slabs_deinit(&world->slabs);
 +   pb_cache_deinit(&world->cache);
 +   CHECK(p_atomic_read(&world->slabs_made) ==
 +         p_atomic_read(&world->slabs_freed));
++   CHECK(p_atomic_read(&world->slabs_made) ==
++         p_atomic_read(&world->buffers_destroyed));
 +}
 +
 +static struct slab_entry *
@@ -404,6 +513,59 @@ index b6a3eebe72c5dec96e74f34af99cc7010d3e8368..f506b51443eb41006af7576a9f411c64
 +   slab_world_fini(&world);
 +}
 +
++static int
++reclaim_before_the_reaper_looks(void *data)
++{
++   struct slab_world *world = data;
++   struct slab_entry *entries[SLAB_ENTRIES];
++   for (unsigned i = 0; i < SLAB_ENTRIES; i++)
++      entries[i] = slab_take(world);
++
++   /* The reaper sleeps with nothing to wait for; woken with the cache's mutex
++    * held, it passes its reclaim and waits for the cache. */
++   sleep_ms(STAGE_MS);
++   simple_mtx_lock(&world->cache.mutex);
++   pb_cache_reaper_wake(world->reaper);
++   sleep_ms(STAGE_MS);
++
++   world->stager = thrd_current();
++   p_atomic_set(&world->staged, 1);
++   for (unsigned i = 0; i < SLAB_ENTRIES; i++)
++      slab_give(world, entries[i]);
++   CHECK(pb_slabs_reclaim_all(&world->slabs) == SLAB_ENTRIES);
++   p_atomic_set(&world->staged, 0);
++   p_atomic_set(&world->stage_done, 1);
++   return 0;
++}
++
++/* A slab_free reports the slab's buffer while the reaper is on its way to the
++ * slabs' mutex, which the caller of slab_free holds: neither waits for the
++ * other, and the report is not lost, so the buffer expires.  A reaper that
++ * comes later than the staging allows for makes this a plain reclaim. */
++static void
++test_reaper_hears_a_slab_free(void)
++{
++   struct slab_world world;
++   slab_world_init(&world);
++
++   thrd_t thread;
++   CHECK(thrd_create(&thread, reclaim_before_the_reaper_looks, &world) ==
++         thrd_success);
++   const int64_t start = now_ms();
++   while (!p_atomic_read(&world.stage_done)) {
++      CHECK(now_ms() - start < WAIT_LIMIT_MS);
++      sleep_ms(2);
++   }
++   CHECK(thrd_join(thread, NULL) == thrd_success);
++
++   const int64_t freed_at = now_ms();
++   while (p_atomic_read(&world.buffers_destroyed) == 0) {
++      CHECK(now_ms() - freed_at < WAIT_LIMIT_MS);
++      sleep_ms(2);
++   }
++   slab_world_fini(&world);
++}
++
 +/* The reclaim a host asks for takes every entry that can be reused, though
 + * the oldest are still busy; the allocator's own walk gives up after two. */
 +static void
@@ -501,7 +663,7 @@ index b6a3eebe72c5dec96e74f34af99cc7010d3e8368..f506b51443eb41006af7576a9f411c64
  int
  main(void)
  {
-@@ -340,6 +642,11 @@ main(void)
+@@ -340,6 +736,12 @@ main(void)
     test_reaper_leaves_reclaimed();
     test_reaper_destroy_is_prompt();
     test_concurrent_add_reclaim_reap();
@@ -509,6 +671,7 @@ index b6a3eebe72c5dec96e74f34af99cc7010d3e8368..f506b51443eb41006af7576a9f411c64
 +   test_reaper_frees_an_empty_slab();
 +   test_reaper_keeps_a_slab_in_use();
 +   test_reaper_waits_for_the_device();
++   test_reaper_hears_a_slab_free();
 +   test_reclaim_all_passes_busy_entries();
 +   test_concurrent_slabs_and_reaper();
 +   printf("the reaper frees every expired buffer and slab and no other\n");
