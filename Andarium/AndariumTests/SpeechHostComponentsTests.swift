@@ -450,30 +450,6 @@ struct SpeechHostComponentsTests {
         #expect(SpeechSilentCheck.result(for: next, defaults: defaults) == nil)
     }
 
-    @Test func defaultWriteRequiresUnsetAndKeepsInstanceMarker() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let writer = SpeechDefaultWriter()
-        var commands: [String] = []
-        var setting = "other.engine\n"
-        func shell(_ command: String, _: Duration) -> ShellResult {
-            commands.append(command)
-            return ShellResult(stdout: Data(setting.utf8), exitCode: 0)
-        }
-        await writer.apply(in: directory, offered: true, passed: true, canAskGuest: { true }, shell: shell)
-        #expect(commands.isEmpty)
-        await writer.apply(in: directory, offered: true, passed: true, enabled: true, canAskGuest: { true }, shell: shell)
-        #expect(commands == [SpeechDefaultWrite.read])
-        setting = "null\n"
-        await writer.apply(in: directory, offered: true, passed: true, enabled: true, canAskGuest: { true }, shell: shell)
-        let expected = [SpeechDefaultWrite.read, SpeechDefaultWrite.read, SpeechDefaultWrite.write]
-        #expect(commands == expected)
-        await SpeechDefaultWriter().apply(in: directory, offered: true, passed: true, enabled: true,
-                                          canAskGuest: { true }, shell: shell)
-        #expect(commands == expected)
-    }
-
     @Test func selectedVoiceIsNamedAndMacLeavesTheAudioSessionPropertyAlone() throws {
         var assigned: [Bool] = []
         SpeechRenderer.configureAudioSession(onMac: true) { assigned.append($0) }

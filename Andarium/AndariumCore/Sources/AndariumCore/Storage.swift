@@ -327,6 +327,10 @@ public struct TwoDiskStorage: GuestStorage {
         var created = guest.erased
         created.usedBytes = 0
         try save(created)
+        // Only here: a first start makes the data disk of a guest an earlier
+        // version set up by the same decision. A guest that cannot be marked
+        // keeps Android's own choice.
+        try? files.oweSpeechDefault()
         progress(1)
         return created
     }

@@ -18,6 +18,9 @@ Android release (--android-release):
     below .build/android/releases (install-release.py), whose own layout names
     the digest: a manifest that says accepted over another disk fails. The
     manifests and layouts are read refusing a repeated JSON key;
+  - for a release whose descriptor binds its partitions, every manifest's record
+    is the bound one, the installed and the staged partition layouts state its
+    digests, and each partition of the staged disk hashes to its own;
   - the Magisk root files (a root/ directory and the manifest's root record)
     are the accepted release's: a staged or packaged system with a record the
     installed release lacks or differs from, without the record the installed
@@ -133,6 +136,7 @@ import os
 import re
 import stat
 import struct
+import subprocess  # noqa: E402
 import sys
 import tarfile
 from pathlib import Path, PurePosixPath
@@ -147,6 +151,7 @@ for _tools in (
 ):
     sys.path.insert(0, str(HERE / _tools))
 import acknowledgements as acknowledgements_generator  # noqa: E402
+import android_image  # noqa: E402
 import contract_checks  # noqa: E402
 import deckarium_acknowledgements  # noqa: E402
 import ios_runtime_framework as runtime  # noqa: E402
@@ -420,6 +425,19 @@ def real_system_directories(report, system, label):
     return real_directories(report, system, label, ("", "guest", "boot"))
 
 
+def check_partition_record(report, descriptor, manifest, label):
+    """The manifest's partition record is the one the accepted descriptor binds:
+    both have one from the record's schema on, neither before. Returns (False,
+    None) after reporting, else (True, the record or None)."""
+    try:
+        return True, android_image.check_accepted_record(descriptor, manifest, ValueError)
+    except ValueError as error:
+        report.error(
+            f"{label} records partitions the accepted descriptor does not bind", str(error)
+        )
+        return False, None
+
+
 def check_staged_system(report, release_id, descriptor, system, label):
     """The staged or packaged system is the accepted release; returns its manifest."""
     if not real_system_directories(report, system, label):
@@ -468,6 +486,7 @@ def check_staged_system(report, release_id, descriptor, system, label):
             f"{label} records input trees that differ from the accepted descriptor's",
             f"{manifest_path} is not the release {ANDROID_DESCRIPTOR} accepted",
         )
+    check_partition_record(report, descriptor, manifest, label)
     return manifest
 
 
@@ -500,11 +519,12 @@ def check_packaged_disk(report, staged, packaged, release_id, expected):
 
 
 def installed_release(repo, report, descriptor, release_id):
-    """The system disk digest and the Magisk root record (None for a release
-    without root files) of the accepted release as installed below the work
-    tree, which the accepted descriptor selects by its directory name, or None
-    after reporting why there is none. The staged and the packaged disk and root
-    files are tied to it, not to a digest their own layout or manifest names."""
+    """The system disk digest, the Magisk root record (None for a release without
+    root files) and the partition record (None before its schema) of the accepted
+    release as installed below the work tree, which the accepted descriptor
+    selects by its directory name, or None after reporting why there is none. The
+    staged and the packaged disk and root files are tied to it, not to a digest
+    their own layout or manifest names."""
     name = descriptor.get("LINEAGE24_ACCEPTED_DIRECTORY_NAME")
     if not name or "/" in name or name in (".", ".."):
         report.error("the accepted descriptor names no release directory", ANDROID_DESCRIPTOR)
@@ -538,7 +558,27 @@ def installed_release(repo, report, descriptor, release_id):
         return None
     if not root_binding_holds(report, descriptor, manifest, installed / MANIFEST):
         return None
-    return digest, manifest.get("root")
+    holds, partitions = check_partition_record(
+        report, descriptor, manifest, f"the installed accepted release {release_id}"
+    )
+    if not holds or not layout_holds_record(
+        report, installed / LAYOUT, partitions, f"the installed accepted release {release_id}"
+    ):
+        return None
+    return digest, manifest.get("root"), partitions
+
+
+def layout_holds_record(report, layout, partitions, label):
+    """The partition layout states the recorded digest of every partition; true
+    where there is no record."""
+    if partitions is None:
+        return True
+    try:
+        android_image.check_layout_record(layout.read_bytes(), partitions, ValueError)
+    except (OSError, ValueError) as error:
+        report.error(f"{label} has a partition layout that differs from its record", str(error))
+        return False
+    return True
 
 
 def root_binding_holds(report, descriptor, manifest, installed):
@@ -641,9 +681,11 @@ def check_root_files(report, system, manifest, expected, label):
         )
 
 
-def check_staged_disk(report, staged, label, expected):
+def check_staged_disk(report, staged, label, expected, partitions):
     """The staged system disk is the accepted release's: its layout names the
-    digest and the disk hashes to it."""
+    digest and the disk hashes to it, and where the release records its
+    partitions (`partitions`), the layout states the recorded digests and each
+    partition of the disk hashes to its own."""
     try:
         recorded = read_json(staged / LAYOUT)["system_disk"]["sha256"]
     except (ValueError, KeyError, TypeError) as error:
@@ -654,6 +696,32 @@ def check_staged_disk(report, staged, label, expected):
         report.error(
             f"the system disk of {label} is not the accepted release's",
             f"{disk} does not match the digest of the installed accepted release",
+        )
+        return
+    if partitions is None or not layout_holds_record(report, staged / LAYOUT, partitions, label):
+        return
+    verified = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(HERE / "android/lineage-24/tools/ubd-disk.py"),
+            "verify",
+            "--layout",
+            str(staged / LAYOUT),
+            "--disk",
+            str(disk),
+            "--hash",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    if verified.returncode != 0:
+        reason = (verified.stderr.strip() or verified.stdout.strip()).splitlines()
+        report.error(
+            f"the system disk of {label} does not hash to its partition layout",
+            reason[-1] if reason else "no reason given",
         )
 
 
@@ -711,7 +779,7 @@ def check_android(repo, report, staged_root, app):
         report, release_id, descriptor, staged, f"the staged system ({label})"
     )
     if staged_manifest is not None and expected is not None:
-        check_staged_disk(report, staged, f"the staged system ({label})", expected)
+        check_staged_disk(report, staged, f"the staged system ({label})", expected, installed[2])
     if installed is not None and is_accepted(staged_manifest, release_id):
         check_root_files(
             report, staged, staged_manifest, installed[1], f"the staged system ({label})"

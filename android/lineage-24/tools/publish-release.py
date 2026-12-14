@@ -33,6 +33,7 @@ from release_common import (  # noqa: E402
     error,
     fail,
     parse_env,
+    partition_digests,
     payload_specs,
     read_routes,
     require_release_build_variant,
@@ -708,6 +709,7 @@ def main() -> None:
             }
             if root is not None:
                 manifest["root"] = root
+            manifest["partitions"] = partition_digests(staging / "guest/partition-layout.json")
             for relative, (role, file_format) in sorted(payload_specs(manifest).items()):
                 payload = staging / relative
                 regular_file(payload, f"published payload {relative}")

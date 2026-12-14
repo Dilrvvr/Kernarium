@@ -77,7 +77,12 @@ def make_release(
 ) -> pathlib.Path:
     write_json(
         root / "release-manifest.json",
-        {"release_id": release_id, "directory_name": f"lineage24-mainline6.18-4k-{release_id}"},
+        {
+            "acceptance": "accepted",
+            "schema_version": 8,
+            "release_id": release_id,
+            "directory_name": f"lineage24-mainline6.18-4k-{release_id}",
+        },
     )
     write_json(
         root / "guest/partition-layout.json",
@@ -596,6 +601,52 @@ class ArtifactTests(unittest.TestCase):
                 fsck_erofs=pathlib.Path("fsck.erofs"),
             )
 
+    def test_a_release_that_records_its_partitions_states_them_in_its_layout(self) -> None:
+        names = ("init_boot", "recovery", "system", "system_ext", "product", "vendor", "odm")
+        record = {name: f"{index}" * 64 for index, name in enumerate(names, 1)}
+
+        def release(name: str, *, schema: int = 9, recorded=None, held=None) -> pathlib.Path:
+            root = make_release(self.scratch / name)
+            manifest = json.loads((root / "release-manifest.json").read_text())
+            manifest["schema_version"] = schema
+            manifest["partitions"] = record if recorded is None else recorded
+            write_json(root / "release-manifest.json", manifest)
+            partitions = [
+                {"name": entry, "sha256": digest}
+                for entry, digest in (record if held is None else held).items()
+            ]
+            write_json(
+                root / "guest/partition-layout.json", {"system_disk": {"partitions": partitions}}
+            )
+            return root
+
+        self.assertEqual(
+            R.release_identity(release("whole"))["system_partition_sha256"], record["system"]
+        )
+        cases = {
+            "partition vendor differs": {"held": {**record, "vendor": "a" * 64}},
+            "layout lacks odm": {"held": {n: d for n, d in record.items() if n != "odm"}},
+            "missing: product": {"recorded": {n: d for n, d in record.items() if n != "product"}},
+            "cannot carry a partition record": {"schema": 8},
+        }
+        for number, (refusal, arguments) in enumerate(cases.items()):
+            with self.subTest(refusal), self.assertRaisesRegex(R.ArtifactError, refusal):
+                R.release_identity(release(f"case{number}", **arguments))
+
+    def test_an_accepted_release_without_an_integer_schema_has_no_identity(self) -> None:
+        root = make_release(self.scratch / "typed")
+        path = root / "release-manifest.json"
+        manifest = json.loads(path.read_text())
+        for version in (9.0, "8", None):
+            write_json(path, {**manifest, "schema_version": version})
+            refusal = "no integer schema version"
+            with self.subTest(version=version), self.assertRaisesRegex(R.ArtifactError, refusal):
+                R.release_identity(root)
+        # A proof image is no accepted release: its identity needs no number.
+        del manifest["schema_version"]
+        write_json(path, {**manifest, "acceptance": "unsigned-proof"})
+        self.assertTrue(R.release_identity(root)["release_manifest_sha256"])
+
     def test_other_release_is_refused(self) -> None:
         other = make_release(self.scratch / "other", system_sha="cd" * 32)
         self.refuses("system_partition_sha256", release=other)
@@ -605,7 +656,7 @@ class ArtifactTests(unittest.TestCase):
     def test_changed_manifest_of_the_release_is_refused(self) -> None:
         write_json(
             self.release / "release-manifest.json",
-            {"release_id": RELEASE_ID, "directory_name": "x", "more": 1},
+            {"schema_version": 8, "release_id": RELEASE_ID, "directory_name": "x", "more": 1},
         )
         self.refuses("release_manifest_sha256", release=self.release)
 

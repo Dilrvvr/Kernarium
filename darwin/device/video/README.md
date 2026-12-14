@@ -37,6 +37,8 @@ image aliases `/dev/video-dec0` for CEF). The wire contract is in
   the first `LAST` buffer.
 - **Input and errors.** Input is complete Annex B access units, JPEG images, or
   VP9 packets/superframes; coded packets wait when no capture buffer is free.
+  A coded buffer is as large as the picture needs (at most the 8 MiB packet),
+  or the larger size the client asks for in `SET_PARAMS`, up to 8 MiB.
   VP9 headers are validated across every frame of a packet before reaching
   hardware (`vp9_stream.hpp`, `video_decoder.mm`); intra-only VP9 size changes
   are unsupported. Hardware decode errors fail pictures until the client seeks.

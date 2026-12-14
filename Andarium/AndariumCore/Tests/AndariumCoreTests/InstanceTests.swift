@@ -994,6 +994,79 @@ struct UnsignedProofInstanceTests {
     }
 }
 
+/// The marker of a guest that is still to get its default speech engine
+/// (`SpeechDefaultWrite`): a new guest has it, one an earlier version made
+/// never does, and taking it is what allows the write.
+struct SpeechDefaultMarkerTests {
+    private struct Refused: Error {}
+
+    @Test func aGuestOwesItsDefaultFromSetUpUntilTheMarkerIsTaken() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root)
+        let first = release()
+        try files.apply(files.decide(for: first), release: first)
+        try files.oweSpeechDefault()
+        // The first start makes the data disk by the decision Set Up took: the marker stays.
+        try files.apply(files.decide(for: first), release: first)
+        #expect(files.speechDefaultPending)
+        // Nor do a boot and a clean end take it: the engine can be set at a later start.
+        try Data("data".utf8).write(to: files.data)
+        try files.apply(files.decide(for: first), release: first)
+        try files.booted(release: first)
+        try files.complete(release: first)
+        #expect(files.speechDefaultPending)
+        try files.takeSpeechDefault()
+        #expect(!files.speechDefaultPending)
+        try files.apply(files.decide(for: first), release: first)
+        #expect(!files.speechDefaultPending)
+        #expect(throws: (any Error).self) { try files.takeSpeechDefault() }
+    }
+
+    @Test func noStartMakesAGuestOweOne() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root)
+        let first = release("rel-a", build: 100, sha: String(repeating: "c", count: 64))
+        // A guest an earlier version set up, at its first start and after.
+        try files.apply(files.decide(for: first), release: first)
+        #expect(!files.speechDefaultPending)
+        try Data("data".utf8).write(to: files.data)
+        try files.apply(files.decide(for: first), release: first)
+        #expect(!files.speechDefaultPending)
+        // Nor does an update of its system, or a disk made anew.
+        let newer = release()
+        try files.apply(files.decide(for: newer), release: newer)
+        #expect(!files.speechDefaultPending)
+        try files.apply(files.decide(for: newer, flags: InstanceFlags(reset: true)), release: newer)
+        #expect(!files.speechDefaultPending)
+    }
+
+    @Test func everyVersionsEraseTakesTheMarker() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root)
+        try files.oweSpeechDefault()
+        try files.removeAll()
+        #expect(!files.speechDefaultPending)
+        // An earlier version's erase and new data disk delete what starts like the identity file.
+        #expect(InstanceFiles.speechDefaultMarker.hasPrefix(InstanceFiles.identityFile))
+    }
+
+    @Test func aMarkerThatIsNotSurelyGoneIsNotTaken() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try InstanceFiles(directory: root).oweSpeechDefault()
+        var refusing = SnapshotFileOperations.live
+        refusing.remove = { _ in throw Refused() }
+        #expect(throws: Refused.self) { try InstanceFiles(directory: root, io: refusing).takeSpeechDefault() }
+        #expect(InstanceFiles(directory: root).speechDefaultPending)
+        var unflushed = SnapshotFileOperations.live
+        unflushed.flush = { _ in throw Refused() }
+        #expect(throws: Refused.self) { try InstanceFiles(directory: root, io: unflushed).takeSpeechDefault() }
+    }
+}
+
 /// Whether a guest's first Android boot has been seen to complete, which the
 /// slow-start notice reads to give a first boot its longer time: a persisted
 /// fact, since the plan from the files says only that the data disk exists.

@@ -38,7 +38,8 @@
 //   client sees it (S_FMT and G_FMT, then the plane length REQBUFS
 //   allocates): the tier of each picture size stated, and for a size beyond
 //   the format's range, as a client that states none passes it, the tier of
-//   the largest picture it takes;
+//   the largest picture it takes, and a larger size the client asks for, up to
+//   the largest packet the device takes;
 // - large buffers created with the guest's free memory in blocks of 32 KiB,
 //   none larger, the state a guest that has run for days is in: a 124 MiB
 //   coded buffer, the most the device attaches, is created, exported and
@@ -1882,7 +1883,12 @@ void profileAndLevelMenus(int fd, bool avc)
  * V4L2 HAL passes ui::Size(), -1 x -1, which reaches the driver as 0xFFFFFFFF
  * in both fields) is sized for the largest picture of the format: it must
  * allocate buffers of the size S_FMT answers or QBUF refuses them. The queue
- * allocates the size S_FMT answers, which is the one the client reads. */
+ * allocates the size S_FMT answers, which is the one the client reads. A client
+ * that asks for a larger buffer than its picture's, because its frames outgrow
+ * it, gets the one it asked for up to the 8 MiB packet; one that asks for less
+ * keeps the picture's, and a request lasts only until the next S_FMT. A format
+ * with no plane asks for none, and S_FMT is refused while the queue has
+ * buffers. */
 void codedBufferSizes(const char* device, unsigned coded)
 {
     constexpr unsigned mebibyte = 1u << 20;
@@ -1899,12 +1905,13 @@ void codedBufferSizes(const char* device, unsigned coded)
     range.index = 0; range.pixel_format = coded;
     call(decoder.fd, VIDIOC_ENUM_FRAMESIZES, &range, "ENUM_FRAMESIZES");
     require(range.type == V4L2_FRMSIZE_TYPE_STEPWISE, "frame sizes are not reported stepwise");
-    const auto state = [&decoder, coded](unsigned width, unsigned height) {
+    const auto state = [&decoder, coded](unsigned width, unsigned height, unsigned requested = 0) {
         v4l2_format format {};
         format.type = output;
         format.fmt.pix_mp.width = width; format.fmt.pix_mp.height = height;
         format.fmt.pix_mp.pixelformat = coded;
         format.fmt.pix_mp.num_planes = 1;
+        format.fmt.pix_mp.plane_fmt[0].sizeimage = requested;
         call(decoder.fd, VIDIOC_S_FMT, &format, "S_FMT coded size");
         require(format.fmt.pix_mp.num_planes == 1, "the coded queue is not one plane");
         return format;
@@ -1946,6 +1953,72 @@ void codedBufferSizes(const char* device, unsigned coded)
         require(format.fmt.pix_mp.plane_fmt[0].sizeimage == tier(width, height),
                 "the coded buffer does not follow the clamped picture size");
         queued(tier(width, height), "G_FMT disagrees with S_FMT about the coded buffer size");
+    }
+    // A request above the picture's buffer is the buffer, up to 8 MiB; below it, or none, the picture's.
+    struct Request { unsigned width, height, requested; };
+    unsigned expected = 0;
+    for (const Request request : {Request {4096, 2304, 6 * mebibyte}, Request {1920, 1080, 2 * mebibyte},
+                                  Request {1920, 1080, 3 * mebibyte}, Request {1280, 720, 5 * mebibyte},
+                                  Request {4096, 2304, 12 * mebibyte}, Request {4096, 2304, 8 * mebibyte},
+                                  Request {4096, 2304, 512 * 1024}, Request {1920, 1080, mebibyte},
+                                  Request {4096, 2304, 0}, Request {3840, 2160, 7 * mebibyte},
+                                  Request {4096, 2304, 6 * mebibyte}}) {
+        expected = std::min(8 * mebibyte, std::max(request.requested, tier(request.width, request.height)));
+        const auto format = state(request.width, request.height, request.requested);
+        require(format.fmt.pix_mp.plane_fmt[0].sizeimage == expected,
+                "S_FMT does not answer the coded buffer the client asked for within the limits");
+        queued(expected, "G_FMT disagrees with S_FMT about the requested coded buffer size");
+    }
+    /* TRY_FMT answers with the size the stream has, so a client that asks for
+     * less than that is told the size it must allocate. */
+    {
+        v4l2_format candidate {};
+        candidate.type = output;
+        candidate.fmt.pix_mp.width = 4096; candidate.fmt.pix_mp.height = 2304;
+        candidate.fmt.pix_mp.pixelformat = coded;
+        candidate.fmt.pix_mp.num_planes = 1;
+        call(decoder.fd, VIDIOC_TRY_FMT, &candidate, "TRY_FMT coded size");
+        require(candidate.fmt.pix_mp.plane_fmt[0].sizeimage == expected,
+                "TRY_FMT does not answer the coded buffer size the stream has");
+    }
+    // A format with no plane states no size, whatever its first plane still carries.
+    {
+        v4l2_format format {};
+        format.type = output;
+        format.fmt.pix_mp.width = 1920; format.fmt.pix_mp.height = 1080;
+        format.fmt.pix_mp.pixelformat = coded;
+        format.fmt.pix_mp.plane_fmt[0].sizeimage = 8 * mebibyte;
+        call(decoder.fd, VIDIOC_S_FMT, &format, "S_FMT coded size without planes");
+        require(format.fmt.pix_mp.num_planes == 1 &&
+                    format.fmt.pix_mp.plane_fmt[0].sizeimage == tier(1920, 1080),
+                "a format with no plane is not sized for its picture");
+        queued(tier(1920, 1080), "G_FMT disagrees with S_FMT about a format with no plane");
+    }
+    /* The coded buffers are allocated at the size the format had, so the format
+     * holds while they exist, and can change again once they are released. */
+    {
+        v4l2_requestbuffers request {};
+        request.type = output; request.memory = V4L2_MEMORY_DMABUF; request.count = 1;
+        call(decoder.fd, VIDIOC_REQBUFS, &request, "REQBUFS held format");
+        v4l2_format changed {};
+        changed.type = output;
+        changed.fmt.pix_mp.width = 4096; changed.fmt.pix_mp.height = 2304;
+        changed.fmt.pix_mp.pixelformat = coded;
+        changed.fmt.pix_mp.num_planes = 1;
+        changed.fmt.pix_mp.plane_fmt[0].sizeimage = 6 * mebibyte;
+        require(ioctl(decoder.fd, VIDIOC_S_FMT, &changed) < 0 && errno == EBUSY,
+                "S_FMT changed the coded format under its buffers");
+        v4l2_format current {};
+        current.type = output;
+        call(decoder.fd, VIDIOC_G_FMT, &current, "G_FMT held format");
+        require(current.fmt.pix_mp.width == 1920 && current.fmt.pix_mp.height == 1080 &&
+                    current.fmt.pix_mp.plane_fmt[0].sizeimage == tier(1920, 1080),
+                "G_FMT does not tell the format the coded buffers were allocated for");
+        request.count = 0;
+        call(decoder.fd, VIDIOC_REQBUFS, &request, "REQBUFS release held format");
+        const auto format = state(4096, 2304, 6 * mebibyte);
+        require(format.fmt.pix_mp.plane_fmt[0].sizeimage == std::max(6 * mebibyte, tier(4096, 2304)),
+                "S_FMT does not take a new format once the coded buffers are released");
     }
     std::printf("coded buffer sizes of %.4s follow the stated picture\n", reinterpret_cast<const char*>(&coded));
     std::fflush(stdout);

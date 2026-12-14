@@ -3,34 +3,30 @@
 import AndariumCore
 import Foundation
 
-/// One write attempt at a time. The marker follows the data disk's identity
-/// so the setting can be considered again after the instance is erased.
 @MainActor
 final class SpeechDefaultWriter {
     private var writing = false
-    private var wrote: URL?
 
-    func reset() { wrote = nil }
-
+    /// `shell` runs its `beforeSend` once the guest is connected and before the
+    /// command goes out, and sends nothing where that throws.
     func apply(
-        in instance: URL, offered: Bool, passed: Bool, enabled: Bool = SpeechDefaultWrite.enabled,
-        canAskGuest: @MainActor () -> Bool, shell: @MainActor (String, Duration) async throws -> ShellResult
+        in instance: InstanceFiles, offered: Bool, passed: Bool,
+        canAskGuest: @escaping @MainActor @Sendable () -> Bool,
+        shell:
+            @MainActor (String, Duration, @escaping @MainActor @Sendable () throws -> Void) async throws
+            -> ShellResult
     ) async {
-        let marker = instance.appendingPathComponent(InstanceFiles.identityFile + ".speech-default")
-        guard SpeechDefaultWrite.shouldRead(
-            offered: offered, passed: passed, alreadyWrote: wrote == marker
-                || FileManager.default.fileExists(atPath: marker.path), enabled: enabled),
+        guard SpeechDefaultWrite.shouldSend(offered: offered, passed: passed, pending: instance.speechDefaultPending),
             !writing, canAskGuest()
         else { return }
         writing = true
         defer { writing = false }
-        let limit: Duration = .seconds(5)
-        guard let current = try? await shell(SpeechDefaultWrite.read, limit),
-              current.exitCode == 0, SpeechDefaultWrite.settingIsUnset(current.text),
-              !Task.isCancelled, canAskGuest(),
-              let result = try? await shell(SpeechDefaultWrite.write, limit), result.exitCode == 0
-        else { return }
-        wrote = marker
-        try? Data().write(to: marker, options: .atomic)
+        // The marker is taken as the command goes out: a guest is sent it once,
+        // whatever comes of it, and one it never reached is still owed. Connecting
+        // takes time, so whether it may be asked is put again at that point.
+        _ = try? await shell(SpeechDefaultWrite.command, .seconds(30)) {
+            guard canAskGuest() else { throw CancellationError() }
+            try instance.takeSpeechDefault()
+        }
     }
 }

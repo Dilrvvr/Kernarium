@@ -184,13 +184,60 @@ struct SpeechPolicyTests {
         #expect(!SpeechSilentCheck.canStart(
             home: true, runActive: true, foreground: true, thermal: .nominal,
             triedThisLaunch: false, previous: nil))
-        #expect(SpeechDefaultWrite.shouldRead(offered: true, passed: true, alreadyWrote: false, enabled: true))
-        #expect(!SpeechDefaultWrite.shouldRead(offered: true, passed: true, alreadyWrote: false))
-        #expect(!SpeechDefaultWrite.shouldRead(offered: false, passed: true, alreadyWrote: false, enabled: true))
-        #expect(!SpeechDefaultWrite.shouldRead(offered: true, passed: false, alreadyWrote: false, enabled: true))
-        #expect(!SpeechDefaultWrite.shouldRead(offered: true, passed: true, alreadyWrote: true, enabled: true))
-        #expect(SpeechDefaultWrite.settingIsUnset("null\n"))
-        #expect(!SpeechDefaultWrite.settingIsUnset("android.kernarium.speech\n"))
-        #expect(!SpeechDefaultWrite.settingIsUnset(""))
+        #expect(SpeechDefaultWrite.shouldSend(offered: true, passed: true, pending: true))
+        #expect(!SpeechDefaultWrite.shouldSend(offered: false, passed: true, pending: true))
+        #expect(!SpeechDefaultWrite.shouldSend(offered: true, passed: false, pending: true))
+        #expect(!SpeechDefaultWrite.shouldSend(offered: true, passed: true, pending: false))
+    }
+}
+
+/// The guest's commands as a POSIX shell runs them, against a `settings` that
+/// keeps each value in a file.
+struct SpeechDefaultCommandTests {
+    private let script = """
+        #!/bin/sh
+        [ "$1 $2 $4 $5" = "--user 0 secure tts_default_synth" ] || exit 9
+        if [ "$3" = get ]; then
+            if [ -f "$FAKE/fail-get" ]; then cat "$FAKE/fail-get"; echo failed >&2; exit 1; fi
+            if [ -f "$FAKE/value" ]; then cat "$FAKE/value"; else echo null; fi
+        else
+            printf '%s\\n' "$6" > "$FAKE/value"
+        fi
+
+        """
+
+    /// Runs the command with the setting at `value` (nil for unset) and returns what it then is. A read that fails
+    /// prints `failingGet` first.
+    private func run(value: String?, failingGet: String? = nil) throws -> String? {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("speech-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let settings = directory.appendingPathComponent("settings")
+        try Data(script.utf8).write(to: settings)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: settings.path)
+        let stored = directory.appendingPathComponent("value")
+        if let value { try Data("\(value)\n".utf8).write(to: stored) }
+        if let failingGet { try Data(failingGet.utf8).write(to: directory.appendingPathComponent("fail-get")) }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", SpeechDefaultWrite.command]
+        process.environment = ["PATH": "\(directory.path):/usr/bin:/bin", "FAKE": directory.path]
+        process.standardOutput = Pipe()
+        process.standardError = Pipe()
+        try process.run()
+        process.waitUntilExit()
+        return try? String(contentsOf: stored, encoding: .utf8).trimmingCharacters(in: .newlines)
+    }
+
+    @Test func theCommandSetsOnlyAnUnsetSetting() throws {
+        #expect(try run(value: nil) == "android.kernarium.speech")
+        for chosen in ["com.reecedunn.espeak", "other.engine", "android.kernarium.speech", "", "null and more"] {
+            #expect(try run(value: chosen) == chosen, "\(chosen)")
+        }
+    }
+
+    @Test func aReadThatFailsSetsNothingWhateverItPrints() throws {
+        #expect(try run(value: nil, failingGet: "") == nil)
+        #expect(try run(value: nil, failingGet: "null\n") == nil)
     }
 }
