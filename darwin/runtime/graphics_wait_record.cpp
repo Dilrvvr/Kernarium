@@ -20,8 +20,12 @@ using ::uml::platform::GraphicsRetirement;
 using ::uml::platform::GraphicsWaitFigures;
 using ::uml::platform::GraphicsWaitSnapshot;
 
-/* The longest entry the record writes. */
-constexpr std::size_t entry_bytes = 5120;
+/* The longest entry the record writes: its lines and three whole stacks. */
+constexpr std::size_t entry_bytes = 12288;
+/* The stacks of a slot a later one can point to, and the shortest run of
+ * outermost frames worth a pointer. */
+constexpr std::size_t listed_limit = 24;
+constexpr std::size_t shared_tail_min = 4;
 /* A wait shorter than this is the ordinary run of the queue. */
 constexpr std::uint64_t settled_wait_ns = 500'000'000ULL;
 /* The most a function name takes in a line. */
@@ -47,6 +51,10 @@ static_assert(std::size(phase_names) ==
 	static_cast<std::size_t>(GraphicsPhase::fenceWait) + 1);
 static_assert(std::size(retirement_names) ==
 	::uml::platform::graphicsRetirementReasons);
+constexpr const char *queue_words[] = {"the threaded context's worker",
+	"the driver's submit thread", "a pipeline cache thread"};
+static_assert(std::size(queue_words) ==
+	static_cast<std::size_t>(Queue::pipeline_cache) + 1);
 
 /* The virtio-gpu commands, and the two of the device's own. */
 [[nodiscard]] const char *command_name(std::uint32_t command) noexcept
@@ -162,32 +170,82 @@ void call_subject(FixedText &text, const GraphicsCall &call) noexcept
 	}
 }
 
+[[nodiscard]] bool named(const Frame &frame, std::string_view symbol) noexcept
+{
+	return frame.symbol != nullptr && std::string_view{frame.symbol} == symbol;
+}
+
+[[nodiscard]] bool same_frame(const Frame &one, const Frame &other) noexcept
+{
+	return one.image == other.image && one.offset == other.offset;
+}
+
 [[nodiscard]] bool same_frames(const Stack &one, const Stack &other) noexcept
 {
 	if (one.count != other.count || one.gap_at != other.gap_at ||
 	    one.omitted != other.omitted)
 		return false;
 	for (std::size_t index = 0; index < one.count; ++index)
-		if (one.frames[index].image != other.frames[index].image ||
-		    one.frames[index].offset != other.frames[index].offset)
+		if (!same_frame(one.frames[index], other.frames[index]))
 			return false;
 	return true;
 }
 
-/* `listed` is the last stack the slot holds in full, or null. */
-void stack_lines(FixedText &text, const Stack &stack,
-	const Stack *listed) noexcept
+/* How many outermost frames `one` shares with `listed`, none of them at or
+ * inside what `one` left out, which it writes itself, nor inside what `listed`
+ * left out. */
+[[nodiscard]] std::size_t shared_tail(
+	const Stack &one, const Stack &listed) noexcept
+{
+	const std::size_t floor = one.omitted != 0 ? one.gap_at + 1 : 0;
+	const std::size_t other_floor = listed.omitted != 0 ? listed.gap_at : 0;
+	std::size_t shared = 0;
+	while (one.count - shared > floor &&
+	       listed.count - shared > other_floor &&
+	       same_frame(one.frames[one.count - 1 - shared],
+		       listed.frames[listed.count - 1 - shared]))
+		++shared;
+	return shared;
+}
+
+/* The stacks a slot holds, numbered from 1 in the order it holds them. */
+struct Listed final {
+	std::array<const Stack *, listed_limit> stacks{};
+	std::size_t count{};
+};
+
+/* The lines of a stack, after `whose` it is. What an earlier stack of the slot
+ * already says is pointed to: a waiting thread's stack is often the same from
+ * one call to the next, and its outermost frames almost always. */
+void stack_lines(FixedText &text, std::string_view whose, const Stack &stack,
+	Listed &listed) noexcept
 {
 	if (!stack.taken)
 		return;
-	text.text(" where the service thread was (")
-		.text(stack.waiting ? "waiting" : "running");
-	if (listed != nullptr && same_frames(stack, *listed)) {
-		text.text("): in the same frames as last listed above\n");
-		return;
+	text.text(whose).text(" (").text(stack.waiting ? "waiting" : "running");
+	std::size_t shared = 0;
+	std::size_t shared_with = 0;
+	for (std::size_t index = 0; index < listed.count; ++index) {
+		if (same_frames(stack, *listed.stacks[index])) {
+			text.text("): in the same frames as stack ");
+			count(text, index + 1).text(" above\n");
+			return;
+		}
+		const std::size_t found = shared_tail(stack, *listed.stacks[index]);
+		if (found > shared) {
+			shared = found;
+			shared_with = index;
+		}
+	}
+	if (listed.count < listed.stacks.size()) {
+		listed.stacks[listed.count++] = &stack;
+		text.text(", stack ");
+		count(text, listed.count);
 	}
 	text.text("), innermost first:\n");
-	for (std::size_t index = 0; index < stack.count; ++index) {
+	const std::size_t own =
+		shared >= shared_tail_min ? stack.count - shared : stack.count;
+	for (std::size_t index = 0; index < own; ++index) {
 		const Frame &frame = stack.frames[index];
 		if (stack.omitted != 0 && index == stack.gap_at) {
 			text.text("  ... ");
@@ -206,10 +264,60 @@ void stack_lines(FixedText &text, const Stack &stack,
 		text.text(" [image+");
 		hex(text, frame.offset).text("]\n");
 	}
+	if (own != stack.count) {
+		text.text("  ... then the outermost ");
+		count(text, stack.count - own).text(" frames of stack ");
+		count(text, shared_with + 1).text(" above\n");
+	}
+}
+
+/* How much of an entry's stacks is written: what does not fit is said to be
+ * left out. */
+enum class Detail : std::uint8_t {
+	full,
+	service_thread,
+	none,
+};
+
+void entry_stacks(FixedText &text, const Stack &stack, const Peers &peers,
+	Detail detail, Listed &listed) noexcept
+{
+	if (!stack.taken)
+		return;
+	if (detail == Detail::none) {
+		text.text(" the stacks taken here were left out for room\n");
+		return;
+	}
+	stack_lines(text, " where the service thread was", stack, listed);
+	if (!peers.looked)
+		return;
+	if (peers.busy == 0) {
+		text.text(" the thread it waited for: none of the driver's queue"
+			  " threads was found at a job\n");
+		return;
+	}
+	if (detail == Detail::service_thread) {
+		text.text(" the stacks of the driver's threads at a job were left"
+			  " out for room\n");
+		return;
+	}
+	for (std::size_t index = 0; index < peers.count; ++index) {
+		const Peer &peer = peers.found[index];
+		char whose[96];
+		FixedText made{whose, sizeof(whose)};
+		made.text(" a driver thread at a job then, ")
+			.text(queue_words[static_cast<std::size_t>(peer.queue)]);
+		stack_lines(text, {whose, made.size()}, peer.stack, listed);
+	}
+	if (peers.busy > peers.count) {
+		text.text(" and ");
+		count(text, peers.busy - peers.count)
+			.text(" more driver threads at a job, not listed\n");
+	}
 }
 
 void record_entry(FixedText &text, const Record &record,
-	std::uint64_t start_ns, const Stack *listed) noexcept
+	std::uint64_t start_ns, Detail detail, Listed &listed) noexcept
 {
 	const GraphicsWaitSnapshot &figures = record.figures;
 	text.text("\nstall ");
@@ -326,13 +434,12 @@ void record_entry(FixedText &text, const Record &record,
 		.text(error_reply_name(figures.lastErrorReply)).text("), ");
 	count(text, figures.rendererErrors).text(" renderer errors (last code ");
 	count(text, figures.lastRendererError).text(")\n");
-	stack_lines(text, record.stack, listed);
+	entry_stacks(text, record.stack, record.peers, detail, listed);
 }
 
-/* A slow call is its two lines, and its stack where the slot has room. */
+/* A slow call is its two lines, and its stacks where the slot has room. */
 void long_entry(FixedText &text, const LongCall &kept,
-	std::uint64_t start_ns, bool with_stack,
-	const Stack *listed = nullptr) noexcept
+	std::uint64_t start_ns, Detail detail, Listed &listed) noexcept
 {
 	const GraphicsCall &call = kept.call.call;
 	text.text("\nslow call: ended ").utc(kept.ended_utc_ms / 1000);
@@ -347,48 +454,121 @@ void long_entry(FixedText &text, const LongCall &kept,
 	text.text("\n of that, creating and waiting for fences ");
 	seconds(text, call.fenceNs).text(", reclaiming GPU memory ");
 	seconds(text, call.reclaimNs).text("\n");
-	if (with_stack)
-		stack_lines(text, kept.stack, listed);
+	if (!kept.stack.taken)
+		text.text(" no stack was taken of this call\n");
+	entry_stacks(text, kept.stack, kept.peers, detail, listed);
 }
 
 } // namespace
 
-void keep_frames(Stack &stack, std::span<const Frame> walked) noexcept
+void keep_frames(Stack &stack, std::span<const Frame> walked,
+	std::size_t head, std::size_t limit) noexcept
 {
+	limit = std::min(limit, stack.frames.size());
+	head = std::min(head, limit);
 	std::size_t own = 0;
 	while (own < walked.size() && walked[own].system)
 		++own;
 	/* Nothing to leave out, or nothing further to reach. */
-	const bool deep = walked.size() > stack.frames.size() &&
-		own > stack_head_frames && own < walked.size();
-	const std::size_t head = deep ? stack_head_frames :
-		std::min(walked.size(), stack.frames.size());
-	std::copy_n(walked.begin(), head, stack.frames.begin());
-	stack.count = head;
+	const bool deep = walked.size() > limit && own > head &&
+		own < walked.size();
+	const std::size_t kept = deep ? head : std::min(walked.size(), limit);
+	std::copy_n(walked.begin(), kept, stack.frames.begin());
+	stack.count = kept;
 	stack.gap_at = 0;
 	stack.omitted = 0;
 	if (!deep)
 		return;
-	stack.gap_at = head;
-	stack.omitted = own - head;
+	stack.gap_at = kept;
+	stack.omitted = own - kept;
 	for (std::size_t index = own;
-	     index < walked.size() && stack.count < stack.frames.size(); ++index)
+	     index < walked.size() && stack.count < limit; ++index)
 		stack.frames[stack.count++] = walked[index];
 }
+
+std::optional<Queue> queue_of(std::string_view name) noexcept
+{
+	if (const std::size_t colon = name.rfind(':');
+	    colon != std::string_view::npos)
+		name.remove_prefix(colon + 1);
+	const std::size_t digits = name.find_first_of("0123456789");
+	if (digits == std::string_view::npos ||
+	    name.find_first_not_of("0123456789", digits) !=
+		    std::string_view::npos)
+		return std::nullopt;
+	const std::string_view queue = name.substr(0, digits);
+	if (queue == "gdrv")
+		return Queue::threaded_context;
+	if (queue == "zfq")
+		return Queue::submit;
+	if (queue == "zcfq" || queue == "zcq")
+		return Queue::pipeline_cache;
+	return std::nullopt;
+}
+
+bool at_a_job(std::span<const Frame> walked) noexcept
+{
+	/* The driver's innermost frame below the calls it blocks in. */
+	const Frame *own = nullptr;
+	bool loop = false;
+	for (const Frame &frame : walked) {
+		if (own == nullptr && !frame.system &&
+		    !named(frame, "cnd_wait") && !named(frame, "mtx_lock"))
+			own = &frame;
+		loop = loop || named(frame, "util_queue_thread_func");
+	}
+	if (!loop)
+		return walked.size() >= stack_walk_limit;
+	return own != nullptr && !named(*own, "util_queue_thread_func");
+}
+
+Stack peer_stack(std::span<const Frame> walked, bool waiting) noexcept
+{
+	std::size_t end = 0;
+	while (end < walked.size() &&
+	       !named(walked[end], "util_queue_thread_func"))
+		++end;
+	Stack stack{};
+	stack.taken = true;
+	stack.waiting = waiting;
+	keep_frames(stack, walked.first(end), peer_head_frames,
+		peer_frame_limit);
+	return stack;
+}
+
+bool waits_for_queue(const Stack &stack) noexcept
+{
+	for (std::size_t index = 0; stack.taken && index < stack.count; ++index)
+		if (named(stack.frames[index], "_util_queue_fence_wait") ||
+		    named(stack.frames[index],
+			    "_util_queue_fence_wait_timeout"))
+			return true;
+	return false;
+}
+
+namespace {
+
+/* The thread's stack, and the driver's threads when it waits for one. */
+void sample_with_peers(std::uint32_t thread, Probe &probe, Stack &stack,
+	Peers &peers) noexcept
+{
+	stack = probe.sample(thread);
+	peers = Peers{};
+	if (!waits_for_queue(stack))
+		return;
+	peers.looked = true;
+	peers.busy = probe.sample_busy_queue_threads(thread, peers.found);
+	peers.count = std::min(peers.busy, peers.found.size());
+}
+
+} // namespace
 
 bool Log::collect_long_calls(std::uint64_t now_ns,
 	const GraphicsWaitSnapshot &seen, const GraphicsWaitFigures &figures,
 	Probe &probe) noexcept
 {
-	/* A call that will be kept is sampled once, while it still runs. */
-	const GraphicsCall &call = seen.call;
-	if (call.activity != GraphicsActivity::idle &&
-	    since(now_ns, call.startNs) >= graphicsLongCallNs &&
-	    sampled_start_ != call.startNs && figures.serviceThread() != 0) {
-		sampled_start_ = call.startNs;
-		sampled_ = probe.sample(figures.serviceThread());
-	}
-	/* What the figures no longer keep is gone. */
+	/* The finished calls take their samples first, before a call in progress
+	 * takes the sample's place. What the figures no longer keep is gone. */
 	if (seen.longCalls > long_seen_ + graphicsLongCalls)
 		long_seen_ = seen.longCalls - graphicsLongCalls;
 	bool changed = false;
@@ -396,13 +576,27 @@ bool Log::collect_long_calls(std::uint64_t now_ns,
 		const auto found = figures.longCall(long_seen_);
 		if (!found)
 			continue;
+		const bool sampled = found->call.startNs == sampled_start_;
 		LongCall &kept = long_[long_total_ % long_.size()];
 		kept = LongCall{.call = *found,
 			.ended_utc_ms = found->endedWallMs,
-			.stack = found->call.startNs == sampled_start_ ? sampled_ :
-								 Stack{}};
+			.stack = sampled ? sampled_ : Stack{},
+			.peers = sampled ? sampled_peers_ : Peers{}};
 		++long_total_;
 		changed = true;
+	}
+	/* A call that will be kept is sampled once, while it still runs. */
+	const GraphicsCall &call = seen.call;
+	if (call.activity != GraphicsActivity::idle &&
+	    sampled_start_ != call.startNs && figures.serviceThread() != 0) {
+		const std::uint64_t age = since(now_ns, call.startNs);
+		if (age >= graphicsLongCallNs) {
+			sampled_start_ = call.startNs;
+			sample_with_peers(figures.serviceThread(), probe,
+				sampled_, sampled_peers_);
+		} else if (age >= graphicsLongCallNs - sample_lead_ns) {
+			due_ns_ = call.startNs + graphicsLongCallNs;
+		}
 	}
 	return changed;
 }
@@ -454,7 +648,8 @@ void Log::add(Freeze kind, std::uint64_t now_ns, std::uint64_t waited_ns,
 	/* The thread of a stall that ended is no longer where it waited. */
 	if ((kind == Freeze::first || kind == Freeze::second) &&
 	    figures.serviceThread() != 0)
-		made.stack = probe.sample(figures.serviceThread());
+		sample_with_peers(figures.serviceThread(), probe, made.stack,
+			made.peers);
 	if (stalls_ == 1 && first_count_ < first_.size()) {
 		first_[first_count_++] = made;
 		return;
@@ -466,6 +661,7 @@ void Log::add(Freeze kind, std::uint64_t now_ns, std::uint64_t waited_ns,
 bool Log::look(std::uint64_t now_ns, const GraphicsWaitFigures &figures,
 	Probe &probe) noexcept
 {
+	due_ns_ = 0;
 	if (closed_)
 		return false;
 	const GraphicsWaitSnapshot seen = figures.snapshot();
@@ -593,7 +789,8 @@ std::size_t Log::format(char *slot, std::size_t size, std::int64_t base_unix,
 	std::size_t reserved = 0;
 	for (std::size_t index = 0; index < long_count(); ++index) {
 		FixedText made{entry, sizeof(entry)};
-		long_entry(made, long_call(index), start_ns_, false);
+		Listed none{};
+		long_entry(made, long_call(index), start_ns_, Detail::none, none);
 		reserved += made.size();
 	}
 	const auto append = [&text, capacity, &entry, &reserved](
@@ -604,13 +801,26 @@ std::size_t Log::format(char *slot, std::size_t size, std::int64_t base_unix,
 		return true;
 	};
 	/* The first stall's records in order, then the later ones and the slow
-	 * calls newest first: what a full slot leaves out is the oldest. */
-	const Stack *listed = nullptr;
+	 * calls newest first: what a full slot leaves out is the oldest. An
+	 * entry that does not fit with its stacks is written with fewer. */
+	constexpr Detail details[] = {
+		Detail::full, Detail::service_thread, Detail::none};
+	Listed listed{};
+	const auto append_entry = [&](const auto &write) {
+		for (const Detail detail : details) {
+			FixedText made{entry, sizeof(entry)};
+			Listed with = listed;
+			write(made, detail, with);
+			if (append(made)) {
+				listed = with;
+				return;
+			}
+		}
+	};
 	const auto append_record = [&](const Record &kept) {
-		FixedText made{entry, sizeof(entry)};
-		record_entry(made, kept, start_ns_, listed);
-		if (append(made) && kept.stack.taken)
-			listed = &kept.stack;
+		append_entry([&](FixedText &made, Detail detail, Listed &with) {
+			record_entry(made, kept, start_ns_, detail, with);
+		});
 	};
 	for (std::size_t index = 0; index < first_count_; ++index)
 		append_record(first_[index]);
@@ -618,19 +828,13 @@ std::size_t Log::format(char *slot, std::size_t size, std::int64_t base_unix,
 		append_record(record(index - 1));
 	for (std::size_t index = long_count(); index > 0; --index) {
 		const LongCall &kept = long_call(index - 1);
-		FixedText shorter{entry, sizeof(entry)};
-		long_entry(shorter, kept, start_ns_, false);
-		reserved -= std::min(reserved, shorter.size());
-		FixedText made{entry, sizeof(entry)};
-		long_entry(made, kept, start_ns_, true, listed);
-		if (append(made)) {
-			if (kept.stack.taken)
-				listed = &kept.stack;
-		} else {
-			FixedText again{entry, sizeof(entry)};
-			long_entry(again, kept, start_ns_, false);
-			append(again);
-		}
+		FixedText shortest{entry, sizeof(entry)};
+		Listed none{};
+		long_entry(shortest, kept, start_ns_, Detail::none, none);
+		reserved -= std::min(reserved, shortest.size());
+		append_entry([&](FixedText &made, Detail detail, Listed &with) {
+			long_entry(made, kept, start_ns_, detail, with);
+		});
 	}
 	slot[text.size()] = '\0';
 	return text.size();

@@ -2,14 +2,16 @@
 /*
  * The graphics wait watch (runtime/graphics_wait_watch) on a real thread: what
  * it writes into the session record, that it sleeps when there is nothing to
- * wait for and wakes for work and for a kick nobody reads, and the stacks the
- * host's probe takes.
+ * wait for and wakes for work and for a kick nobody reads, that it looks when
+ * a call turns slow, and the stacks the host's probe takes, the driver's queue
+ * threads' among them.
  */
 #include "graphics_wait_watch.hpp"
 #include "require.hpp"
 #include "scratch_directory.hpp"
 #include "session_record.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -30,6 +32,8 @@ using namespace std::chrono_literals;
 using uml::platform::GraphicsActivity;
 using uml::platform::GraphicsWaitFigures;
 using uml::runtime::GraphicsWaitWatch;
+using uml::runtime::graphics_wait::Peer;
+using uml::runtime::graphics_wait::Queue;
 using uml::runtime::graphics_wait::Stack;
 using uml::testing::require;
 
@@ -196,6 +200,44 @@ void the_watch_records_a_stall_sleeps_and_wakes()
 		"the end recorded nothing");
 }
 
+/* The driver's threads as Mesa runs them: a queue's thread in the queue's
+ * loop, waiting for a job or running one, and a thread in the queue's fence
+ * wait. The record reads the loop's and the fence wait's names, so these carry
+ * Mesa's. Each blocks in the system call itself, as Mesa's waits do. */
+void staged_queue_loop(int next_job, int job) __asm__("_util_queue_thread_func");
+void staged_fence_wait(int fence) __asm__("__util_queue_fence_wait");
+
+void staged_block(int descriptor) noexcept
+{
+	char byte = 0;
+	require(read(descriptor, &byte, 1) == 1);
+}
+
+[[gnu::noinline]] void staged_compile(int job)
+{
+	staged_block(job);
+	/* Keeps the call out of the tail, and this frame on the stack. */
+	require(job >= 0);
+}
+
+[[gnu::noinline]] void staged_queue_loop(int next_job, int job)
+{
+	if (job >= 0) {
+		staged_compile(job);
+	} else {
+		char byte = 0;
+		require(read(next_job, &byte, 1) == 1);
+	}
+	require(next_job >= 0);
+}
+
+[[gnu::noinline]] void staged_fence_wait(int fence)
+{
+	char byte = 0;
+	require(read(fence, &byte, 1) == 1);
+	require(fence >= 0);
+}
+
 /* A thread held in one blocking read until it is released: its stack is the
  * same whenever it is sampled. */
 class Held final {
@@ -284,6 +326,117 @@ void the_host_probe_takes_a_stack_and_leaves_the_thread_running()
 	(void)close(ends[1]);
 }
 
+/* A thread named as `name`, in a queue loop or a fence wait until it is let go
+ * through its pipe; the loop runs a job when `job` is set. */
+class Staged final {
+public:
+	enum class Role { idle, working, waiting };
+
+	Staged(const char *name, Role role)
+	{
+		require(pipe(ends_) == 0);
+		thread_ = std::thread{[this, name, role] {
+			(void)pthread_setname_np(name);
+			port_.store(pthread_mach_thread_np(pthread_self()),
+				std::memory_order_release);
+			if (role == Role::waiting)
+				staged_fence_wait(ends_[0]);
+			else
+				staged_queue_loop(ends_[0],
+					role == Role::working ? ends_[0] : -1);
+		}};
+		require(within(3s, [this] { return port() != 0; }));
+	}
+	~Staged()
+	{
+		require(write(ends_[1], "r", 1) == 1);
+		thread_.join();
+		(void)close(ends_[0]);
+		(void)close(ends_[1]);
+	}
+	Staged(const Staged &) = delete;
+	Staged &operator=(const Staged &) = delete;
+
+	[[nodiscard]] std::uint32_t port() const
+	{
+		return port_.load(std::memory_order_acquire);
+	}
+
+private:
+	int ends_[2]{-1, -1};
+	std::atomic<std::uint32_t> port_{};
+	std::thread thread_;
+};
+
+[[nodiscard]] bool names(const Stack &stack, const char *part)
+{
+	for (std::size_t index = 0; index < stack.count; ++index)
+		if (stack.frames[index].symbol != nullptr &&
+		    std::strstr(stack.frames[index].symbol, part) != nullptr)
+			return true;
+	return false;
+}
+
+/* The wait is in the queue's fence; of the driver's threads only the one at a
+ * job is taken, and no thread that serves no queue. */
+void the_host_probe_takes_the_queue_threads_at_a_job()
+{
+	auto &probe = uml::runtime::host_graphics_probe();
+	const Staged idle{"graphics-test:gdrv0", Staged::Role::idle};
+	const Staged other{"graphics-test:other0", Staged::Role::working};
+	const Staged service{"graphics-test-service", Staged::Role::waiting};
+	Stack wait{};
+	require(within(3s, [&] {
+		wait = probe.sample(service.port());
+		return wait.taken && wait.waiting &&
+			uml::runtime::graphics_wait::waits_for_queue(wait);
+	}),
+		"the fence wait is not told");
+	std::array<Peer, uml::runtime::graphics_wait::peer_limit> found{};
+	std::size_t busy = 99;
+	/* The idle thread is at no job once it has reached its loop's read. */
+	require(within(3s, [&] {
+		busy = probe.sample_busy_queue_threads(service.port(), found);
+		return busy == 0;
+	}),
+		"a thread at no job was taken");
+
+	const Staged worker{"graphics-test:gdrv1", Staged::Role::working};
+	require(within(3s, [&] {
+		busy = probe.sample_busy_queue_threads(service.port(), found);
+		return busy == 1 && names(found[0].stack, "staged_compile");
+	}),
+		"the thread at a job was not taken");
+	require(found[0].queue == Queue::threaded_context &&
+		found[0].stack.waiting &&
+		!names(found[0].stack, "util_queue_thread_func") &&
+		found[0].stack.count <=
+			uml::runtime::graphics_wait::peer_frame_limit);
+	/* The waiter is left out even when it is a queue's thread. */
+	require(probe.sample_busy_queue_threads(worker.port(), found) == 0);
+}
+
+/* A call that turns slow is looked at then, whatever the periodic looks: with
+ * the clock held just short of it, the watch asks again and again. */
+void the_watch_looks_when_a_call_turns_slow()
+{
+	GraphicsWaitFigures figures{&fake_clock};
+	std::uint16_t available = 0;
+	std::uint16_t used = 0;
+	figures.publishRing(&available, &used);
+	const GraphicsWaitWatch watch{figures, [](std::string_view) {}};
+	figures.beginCall(GraphicsActivity::command, 0x207, 3);
+	fake_now += second - 1'000'000;
+	const auto from = clock_reads.load(std::memory_order_acquire);
+	require(within(10s,
+		[&] {
+			return clock_reads.load(std::memory_order_acquire) >=
+				from + 100;
+		}),
+		"no look of its own for a call about to turn slow");
+	figures.endCall();
+}
+
 /* With a session open, the product's watch writes the record's own slot. */
 void the_session_record_gets_the_graphics_slot()
 {
@@ -301,27 +454,32 @@ void the_session_record_gets_the_graphics_slot()
 	auto &figures = uml::platform::graphicsWaitFigures();
 	std::uint16_t available = 1;
 	std::uint16_t used = 0;
-	Held held;
-	/* The service thread, stuck in a call that the guest waits for. */
+	int fence[2] = {-1, -1};
+	require(pipe(fence) == 0);
+	const Staged worker{"graphics-test:gdrv0", Staged::Role::working};
+	/* The service thread, stuck in a call that the guest waits for, in the
+	 * fence of a driver's queue. */
 	std::thread service{[&] {
 		figures.publishRing(&available, &used);
 		figures.noteKick();
 		figures.beginCall(GraphicsActivity::command, 0x207, 3);
-		held.wait();
+		staged_fence_wait(fence[0]);
 		figures.endCall();
 	}};
 	/* A failed check leaves the scope with the thread still in its call. */
 	const struct Joined final {
-		Held &held;
+		int *fence;
 		std::thread &thread;
 		~Joined()
 		{
 			if (thread.joinable()) {
-				held.release();
+				require(write(fence[1], "r", 1) == 1);
 				thread.join();
 			}
+			(void)close(fence[0]);
+			(void)close(fence[1]);
 		}
-	} joined{held, service};
+	} joined{fence, service};
 	const auto record = [&path] {
 		std::ifstream file{path};
 		const std::string text{std::istreambuf_iterator<char>{file},
@@ -337,7 +495,7 @@ void the_session_record_gets_the_graphics_slot()
 				std::string::npos;
 		}),
 			record());
-		held.release();
+		require(write(fence[1], "r", 1) == 1);
 		service.join();
 		set_ring(used, 1);
 		figures.noteCompleted(1);
@@ -349,8 +507,13 @@ void the_session_record_gets_the_graphics_slot()
 	const std::string slot = record();
 	require(slot.find(" service thread: command SUBMIT_3D (0x207) of "
 			  "context 3, for ") != std::string::npos &&
-			slot.find(" where the service thread was (waiting)") !=
+			slot.find(" where the service thread was (waiting, "
+				  "stack 1), innermost first:\n") !=
 				std::string::npos &&
+			slot.find(" a driver thread at a job then, the threaded "
+				  "context's worker (waiting, stack 2)") !=
+				std::string::npos &&
+			slot.find("staged_compile") != std::string::npos &&
 			slot.find("\nslow call: ") != std::string::npos &&
 			slot.back() == '\n',
 		slot);
@@ -369,6 +532,8 @@ int main()
 	try {
 		the_watch_records_a_stall_sleeps_and_wakes();
 		the_host_probe_takes_a_stack_and_leaves_the_thread_running();
+		the_host_probe_takes_the_queue_threads_at_a_job();
+		the_watch_looks_when_a_call_turns_slow();
 		the_session_record_gets_the_graphics_slot();
 	} catch (const std::exception &error) {
 		std::fprintf(stderr, "graphics wait watch test failed: %s\n",
