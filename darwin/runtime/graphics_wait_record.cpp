@@ -589,13 +589,14 @@ bool Log::collect_long_calls(std::uint64_t now_ns,
 	}
 	/* A call that will be kept is sampled once, while it still runs. */
 	const GraphicsCall &call = seen.call;
+	const std::uint32_t service = figures.serviceThread();
 	if (call.activity != GraphicsActivity::idle &&
-	    sampled_start_ != call.startNs && figures.serviceThread() != 0) {
+	    sampled_start_ != call.startNs && service != 0) {
 		const std::uint64_t age = since(now_ns, call.startNs);
 		if (age >= graphicsLongCallNs) {
 			sampled_start_ = call.startNs;
-			sample_with_peers(figures.serviceThread(), probe,
-				sampled_, sampled_peers_);
+			sample_with_peers(service, probe, sampled_,
+				sampled_peers_);
 		} else if (age >= graphicsLongCallNs - sample_lead_ns) {
 			due_ns_ = call.startNs + graphicsLongCallNs;
 		}
@@ -648,10 +649,9 @@ void Log::add(Freeze kind, std::uint64_t now_ns, std::uint64_t waited_ns,
 			seen.fences.retirements[index] - idle_retired_[index];
 	made.pressure = probe.memory_pressure();
 	/* The thread of a stall that ended is no longer where it waited. */
-	if ((kind == Freeze::first || kind == Freeze::second) &&
-	    figures.serviceThread() != 0)
-		sample_with_peers(figures.serviceThread(), probe, made.stack,
-			made.peers);
+	const std::uint32_t service = figures.serviceThread();
+	if ((kind == Freeze::first || kind == Freeze::second) && service != 0)
+		sample_with_peers(service, probe, made.stack, made.peers);
 	if (stalls_ == 1 && first_count_ < first_.size()) {
 		first_[first_count_++] = made;
 		return;

@@ -838,6 +838,48 @@ void a_wait_for_room_in_a_queue_takes_the_driver_threads()
 		scene.text());
 }
 
+/* A slot with room for the service thread's stack but not for the driver
+ * threads' says that theirs were left out; one with less says so of both. */
+void a_full_slot_keeps_the_service_threads_stack_first()
+{
+	Scene scene;
+	scene.probe.stack = queue_wait();
+	scene.probe.busy = 1;
+	Stack work = compiling(0x1000);
+	for (; work.count < peer_frame_limit; ++work.count)
+		work.frames[work.count] = driver_frame(
+			"staged_compile_of_a_long_named_variant0",
+			0x400000 + work.count);
+	scene.probe.threads[0] = {Queue::threaded_context, work};
+	scene.figures.beginCall(GraphicsActivity::command, 0x207, 7);
+	require(!scene.after(graphicsLongCallNs));
+	scene.figures.endCall();
+	require(scene.look());
+	bool service_alone = false;
+	bool neither = false;
+	for (std::size_t size = slot_bytes; size >= 512; size -= 16) {
+		std::string slot(size, '\0');
+		slot.resize(scene.log.format(
+			slot.data(), slot.size(), 1'700'000'000, 1'700'000'100));
+		const bool service = slot.find(" where the service thread was") !=
+			std::string::npos;
+		if (slot.find(" the stacks of the driver's threads at a job were"
+			      " left out for room\n") != std::string::npos) {
+			require(service &&
+					slot.find(" a driver thread at a job") ==
+						std::string::npos,
+				slot);
+			service_alone = true;
+		}
+		if (slot.find(" the stacks taken here were left out for room\n") !=
+			std::string::npos) {
+			require(!service, slot);
+			neither = true;
+		}
+	}
+	require(service_alone && neither);
+}
+
 void more_threads_at_a_job_than_are_kept_are_counted()
 {
 	Scene scene;
@@ -1325,6 +1367,7 @@ int main(int argc, char **argv)
 		a_queue_wait_with_no_thread_at_a_job_says_so();
 		only_a_queue_wait_takes_the_driver_threads();
 		a_wait_for_room_in_a_queue_takes_the_driver_threads();
+		a_full_slot_keeps_the_service_threads_stack_first();
 		more_threads_at_a_job_than_are_kept_are_counted();
 		the_queue_threads_are_told_apart_by_name();
 		a_queue_thread_is_at_a_job_past_its_wait_for_the_next();
@@ -1337,7 +1380,7 @@ int main(int argc, char **argv)
 		an_entry_has_the_wall_time_it_happened_at();
 		only_the_first_stall_and_the_newest_records_are_kept();
 		a_deep_stack_keeps_what_is_not_the_systems();
-	the_slot_holds_whole_entries_and_no_more();
+		the_slot_holds_whole_entries_and_no_more();
 		the_figures_wake_a_parked_watch();
 		a_look_never_mixes_two_writes();
 		an_interrupt_the_guest_did_not_take_is_a_wait();

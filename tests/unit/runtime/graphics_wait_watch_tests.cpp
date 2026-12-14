@@ -554,6 +554,32 @@ void the_host_probe_takes_a_queue_thread_deep_in_a_recursion()
 		"the recursion was folded away");
 }
 
+/* With more threads at a job than a record keeps, the threaded context's comes
+ * first and the submit thread next, whatever order they are found in, and
+ * nothing is written past what was asked for. */
+void the_host_probe_keeps_the_first_queues_of_the_busy_threads()
+{
+	auto &probe = uml::runtime::host_graphics_probe();
+	const Staged service{"graphics-test-service", Staged::Role::waiting};
+	const Staged submit{"graphics-test:zfq0", Staged::Role::working};
+	const Staged context{"graphics-test:gdrv0", Staged::Role::working};
+	const Staged cache{"graphics-test:zcfq0", Staged::Role::working};
+	std::array<Peer, uml::runtime::graphics_wait::peer_limit + 1> found{};
+	const auto kept = std::span{found}.first(
+		uml::runtime::graphics_wait::peer_limit);
+	require(within(3s,
+		[&] {
+			return probe.sample_busy_queue_threads(
+				       service.port(), kept) == 3;
+		}),
+		"not every thread at a job was counted");
+	require(found[0].queue == Queue::threaded_context &&
+			found[1].queue == Queue::submit &&
+			found[0].stack.taken && found[1].stack.taken,
+		"the kept threads are not the first queues'");
+	require(!found.back().stack.taken, "a thread past the room was kept");
+}
+
 /* A call that turns slow is looked at then, whatever the periodic looks: with
  * the clock held just short of it, the watch asks again and again. */
 void the_watch_looks_when_a_call_turns_slow()
@@ -572,6 +598,34 @@ void the_watch_looks_when_a_call_turns_slow()
 				from + 100;
 		}),
 		"no look of its own for a call about to turn slow");
+	figures.endCall();
+}
+
+/* The look of its own comes when the call turns slow and no sooner: with the
+ * clock held 400 ms short of it, the watch looks at its periodic rate, at most
+ * nine looks of two clock reads in two seconds. */
+void the_watch_waits_until_a_call_turns_slow()
+{
+	GraphicsWaitFigures figures{&fake_clock};
+	std::uint16_t available = 0;
+	std::uint16_t used = 0;
+	figures.publishRing(&available, &used);
+	const GraphicsWaitWatch watch{figures, [](std::string_view) {}};
+	figures.beginCall(GraphicsActivity::command, 0x207, 3);
+	fake_now += second / 10 * 6;
+	const auto from = clock_reads.load(std::memory_order_acquire);
+	require(within(10s, [&] {
+		return clock_reads.load(std::memory_order_acquire) >= from + 4;
+	}),
+		"the watch did not look at the call");
+	const auto settled = clock_reads.load(std::memory_order_acquire);
+	std::this_thread::sleep_for(2s);
+	const auto reads =
+		clock_reads.load(std::memory_order_acquire) - settled;
+	if (reads > 30)
+		(void)std::fprintf(stderr, "%llu clock reads in 2 s\n",
+			static_cast<unsigned long long>(reads));
+	require(reads <= 30, "the watch looks before the call turns slow");
 	figures.endCall();
 }
 
@@ -673,7 +727,9 @@ int main()
 		the_host_probe_takes_the_queue_threads_at_a_job();
 		the_host_probe_reads_a_bounded_number_of_frames();
 		the_host_probe_takes_a_queue_thread_deep_in_a_recursion();
+		the_host_probe_keeps_the_first_queues_of_the_busy_threads();
 		the_watch_looks_when_a_call_turns_slow();
+		the_watch_waits_until_a_call_turns_slow();
 		the_session_record_gets_the_graphics_slot();
 	} catch (const std::exception &error) {
 		std::fprintf(stderr, "graphics wait watch test failed: %s\n",
