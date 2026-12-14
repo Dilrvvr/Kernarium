@@ -182,6 +182,16 @@ MUTANTS = {
         "MARKER_MARGIN_MILLIS = 100",
         "MARKER_MARGIN_MILLIS = 0",
     ),
+    "skip the first words of a shared position": (
+        "SpeechCheckpoint.java",
+        "firstAt.merge(marker.sample(), marker.start(), Math::min);",
+        "firstAt.merge(marker.sample(), marker.start(), Math::max);",
+    ),
+    "resume inside a word": (
+        "SpeechCheckpoint.java",
+        "marker.start() < offset && offset < marker.end()",
+        "false",
+    ),
     "inner readiness gates the host": (
         ENGINE_SOURCE,
         "if (route.host().serves(hostLocale))",
