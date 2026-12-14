@@ -737,6 +737,12 @@ class Rows(unittest.TestCase):
         found = cts_verdict.evaluate(modules, [("macos", good[0], lost), ("macos", *good)], {})
         self.assertEqual(found["verdict"], "INCOMPLETE")
 
+    def test_a_row_s_own_memory_is_kept_whichever_share_ran_it(self):
+        rows = (module("A", memory="8G", reason="why"), module("B"))
+        folders = [("macos", cts_plan.plan_main((row,), True), {}) for row in rows]
+        result = cts_verdict.evaluate(rows, folders, {})
+        self.assertEqual([row["memory"] for row in result["modules"]], ["8G", ""])
+
     def test_a_row_two_folders_ran_is_refused(self):
         modules = (module("M"), module("Cam", where="device:camera", flags=("camera",)))
         with tempfile.TemporaryDirectory() as directory:
@@ -1049,6 +1055,35 @@ class Resume(unittest.TestCase):
                 self.campaign(directory, emulator_sha256="another")
             report_text = (pathlib.Path(directory) / "report.md").read_text()
             self.assertIn("INCOMPLETE", report_text)
+
+    def test_a_folder_is_not_resumed_with_another_memory_of_a_row(self):
+        plain = self.modules
+        big = (plain[0], module("N", group="other", memory="8G", reason="why"))
+        bigger = (plain[0], module("N", group="other", memory="12G", reason="why"))
+        for first, others in ((plain, (big,)), (big, (plain, bigger))):
+            with tempfile.TemporaryDirectory() as directory:
+
+                def start(modules):
+                    return runner.Campaign(
+                        pathlib.Path(directory), self.identity(), modules, {}
+                    )
+
+                campaign = start(first)
+                campaign.finish(campaign.claim(), self.attempt())
+                stored = pathlib.Path(directory) / "campaign.json"
+                before = stored.read_text()
+                for other in others:
+                    with self.assertRaisesRegex(
+                        runner.CampaignError, f"another memory of N/{ARM64};"
+                    ):
+                        start(other)
+                self.assertEqual(stored.read_text(), before)
+                self.assertEqual(start(first).claim()["units"][0]["module"], "N")
+                text = (pathlib.Path(directory) / "report.md").read_text()
+                self.assertEqual(
+                    [line for line in text.splitlines() if "guest memory" in line],
+                    [f"- guest memory of `N/{ARM64}`: 8G, its own"] if first == big else [],
+                )
 
     def test_an_interrupted_job_runs_again_and_an_error_twice(self):
         with tempfile.TemporaryDirectory() as directory:

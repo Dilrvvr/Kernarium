@@ -163,6 +163,17 @@ def plan_main(modules: Sequence[cts_list.Module], aot: bool) -> list[Job]:
     return jobs
 
 
+def row_memory(jobs: Sequence[Job]) -> dict[str, str]:
+    """Module row -> the guest memory its planned job states in place of the
+    campaign's, for the rows that state one."""
+    return {
+        unit["key"]: job["memory"]
+        for job in jobs
+        if job["kind"] == "main" and "memory" in job
+        for unit in job["units"]
+    }
+
+
 def unit_of(job: Job, module: str) -> dict[str, Any] | None:
     return next((u for u in job["units"] if u["module"] == base_name(module)), None)
 

@@ -179,6 +179,16 @@ class Campaign:
                 for k in SAME_RUN
                 if state.get("schema") != SCHEMA or state["identity"].get(k) != identity[k]
             ]
+            if not differs:
+                # A stored job keeps the size it was planned with, so a row's
+                # own memory is a setting of the folder too.
+                saved = cts_plan.row_memory(state["jobs"])
+                asked = {module.key: module.memory for module in modules if module.memory}
+                differs = [
+                    f"memory of {key}"
+                    for key in sorted(saved.keys() | asked)
+                    if saved.get(key) != asked.get(key)
+                ]
             if differs:
                 raise CampaignError(
                     f"this folder holds a campaign with another {', '.join(differs)}; give a new --output"
