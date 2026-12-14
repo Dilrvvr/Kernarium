@@ -156,6 +156,11 @@ import android_image  # noqa: E402
 import contract_checks  # noqa: E402
 import deckarium_acknowledgements  # noqa: E402
 import ios_runtime_framework as runtime  # noqa: E402
+import kernel_artifact  # noqa: E402
+import magisk_image  # noqa: E402
+import release_artifact  # noqa: E402
+import release_inputs  # noqa: E402
+import runtime_release_identity  # noqa: E402
 from ios_runtime_framework import (  # noqa: E402
     ELF_SECTION,
     MachOError,
@@ -163,11 +168,6 @@ from ios_runtime_framework import (  # noqa: E402
     macho_section,
     thin_offset,
 )
-import kernel_artifact  # noqa: E402
-import magisk_image  # noqa: E402
-import release_artifact  # noqa: E402
-import release_inputs  # noqa: E402
-import runtime_release_identity  # noqa: E402
 
 DECISION_ENV = "PENDING_INPUTS_DECISION"
 DECKARIUM_PRODUCER = "tools/rootfs/steam-x86_64"

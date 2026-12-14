@@ -19,7 +19,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import plistlib
-import re
+import re  # noqa: E402
 import struct
 from pathlib import Path
 from xml.parsers.expat import ExpatError

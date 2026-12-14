@@ -14,9 +14,9 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
-import argparse
-import sys
-from pathlib import Path
+import argparse  # noqa: E402
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 import ios_runtime_framework as runtime  # noqa: E402
 
