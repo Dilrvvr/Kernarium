@@ -21015,8 +21015,7 @@ def remote_provisioning_topic_problems(added: list[str]) -> list[str]:
     if (
         "PRODUCT_PRODUCT_PROPERTIES := $(filter-out "
         "remote_provisioning.hostname=% remote_provisioning.tee.rkp_only=%, "
-        "$(PRODUCT_PRODUCT_PROPERTIES))"
-        not in statement
+        "$(PRODUCT_PRODUCT_PROPERTIES))" not in statement
     ):
         problems.append("it does not filter the two properties out of PRODUCT_PRODUCT_PROPERTIES")
     if "endif" not in added:
