@@ -156,6 +156,13 @@ import android_image  # noqa: E402
 import contract_checks  # noqa: E402
 import deckarium_acknowledgements  # noqa: E402
 import ios_runtime_framework as runtime  # noqa: E402
+from ios_runtime_framework import (  # noqa: E402
+    ELF_SECTION,
+    MachOError,
+    kernel_banner_releases,
+    macho_section,
+    thin_offset,
+)
 import kernel_artifact  # noqa: E402
 import magisk_image  # noqa: E402
 import release_artifact  # noqa: E402
@@ -194,7 +201,6 @@ MANIFEST = "release-manifest.json"
 LAYOUT = "guest/partition-layout.json"
 SYSTEM_DISK = "guest/system.img"
 ROOT_DIRECTORY = "root"
-ELF_SECTION = ("__TEXT", "__uml_elf")
 # The build user and host build-kernel.sh gives every kernel; any other pair in
 # a banner is the builder's own account and machine.
 NEUTRAL_BUILDER = "kernarium@kernarium"
@@ -1314,53 +1320,6 @@ def config_mismatches(repo, kernel, config_text):
     return problems
 
 
-class MachOError(ValueError):
-    """A Mach-O file that is cut short or lists a load command that is."""
-
-
-def thin_offset(data):
-    if len(data) < 8:
-        return None
-    if struct.unpack_from(">I", data, 0)[0] == 0xCAFEBABE:
-        count = min(struct.unpack_from(">I", data, 4)[0], 16)
-        if len(data) < 8 + 20 * count:
-            raise MachOError("the fat header is cut short")
-        for index in range(count):
-            cpu, _, offset, _, _ = struct.unpack_from(">IIIII", data, 8 + 20 * index)
-            if cpu == 0x0100000C:
-                return offset
-        return None
-    return 0 if struct.unpack_from("<I", data, 0)[0] == 0xFEEDFACF else None
-
-
-def macho_section(path, wanted):
-    """The bytes of one section of an arm64 Mach-O file, or None (a file that
-    is not one, or is cut short, has no such section)."""
-    data = path.read_bytes()
-    try:
-        base = thin_offset(data[:4096])
-        if base is None:
-            return None
-        count = struct.unpack_from("<I", data, base + 16)[0]
-        position = base + 32
-        for _ in range(count):
-            command, size = struct.unpack_from("<II", data, position)
-            if command == 0x19:  # LC_SEGMENT_64
-                sections = struct.unpack_from("<I", data, position + 64)[0]
-                entry = position + 72
-                for _ in range(sections):
-                    name = data[entry : entry + 16].rstrip(b"\0").decode("ascii", "replace")
-                    segment = data[entry + 16 : entry + 32].rstrip(b"\0").decode("ascii", "replace")
-                    length, offset = struct.unpack_from("<QI", data, entry + 40)
-                    if (segment, name) == wanted:
-                        return data[base + offset : base + offset + length]
-                    entry += 80
-            position += size
-    except (MachOError, struct.error):
-        return None
-    return None
-
-
 # The load commands that make dyld refuse to launch an image whose dependency
 # is missing: LC_LOAD_DYLIB, LC_LOAD_UPWARD_DYLIB, LC_REEXPORT_DYLIB and
 # LC_LAZY_LOAD_DYLIB. LC_LOAD_WEAK_DYLIB (0x80000018) lets the image launch.
@@ -1425,15 +1384,6 @@ def runtimes_requiring(app, framework_name):
         except MachOError as error:
             unreadable.append((directory.stem, str(error)))
     return found, unreadable
-
-
-def kernel_banner_releases(image):
-    return sorted(
-        {
-            match.group(1).decode("ascii")
-            for match in re.finditer(rb"Linux version ([0-9][0-9A-Za-z._+~-]*) \(", image)
-        }
-    )
 
 
 def kernel_banner_builders(image):
