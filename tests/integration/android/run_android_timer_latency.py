@@ -21,19 +21,25 @@ again, so an interrupted run resumes.  A failed or interrupted boot is kept in
 failed/ and attempts.jsonl records it.
 
 One guest runs at a time, every wait has a deadline, the guest is stopped on
-any exit and is reached through the shared adb server, always named with `-s`.
+any exit, SIGINT, SIGTERM and SIGHUP included, and is reached through the
+shared adb server, always named with `-s`.  guest.json in --out names the
+running guest.  A runner that was killed, or that could not reap its guest,
+leaves it, and a later run refuses to start while that process group lives.
 usage: run_android_timer_latency.py --arm-a BIN [--arm-b BIN] --out DIR
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gzip
 import hashlib
 import json
+import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -63,6 +69,8 @@ QUIET_SHARE = 0.10
 QUIET_WINDOW_SECONDS = 3
 QUIET_LIMIT_SECONDS = 180
 PRESSURE_LIMIT_SECONDS = 600
+GUEST_RECORD = "guest.json"
+INTERRUPTS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 COMPILE_SECONDS = 240
 DEFAULT_CELLS = ["gadgets:4"]
 DEFAULT_BLOCKS = 4
@@ -92,6 +100,122 @@ FATAL = re.compile(
     r"rcu.*(?:detected stall|stall on CPU|self-detected stall)|soft lockup",
     re.IGNORECASE,
 )
+
+
+class Interrupted(BaseException):
+    """A signal asked the runner to stop."""
+
+    def __init__(self, signum: int) -> None:
+        super().__init__(signum)
+        self.signum = signum
+
+
+class Guests:
+    """The guest that is running, from its spawn until it is reaped.
+
+    The first of INTERRUPTS raises Interrupted, which unwinds to stop(); one
+    that arrives while a guest is being spawned or stopped is held until that
+    is done, and later ones are ignored."""
+
+    def __init__(self, out: pathlib.Path, adb: str) -> None:
+        self.out, self.adb = out, adb
+        self.process, self.serial, self.private = None, "", None
+        self.held, self.pending, self.raised = 0, None, False
+
+    def handle(self, signum: int, _frame: object) -> None:
+        if self.raised:
+            return
+        if self.held:
+            self.pending = signum
+            return
+        self.raised = True
+        raise Interrupted(signum)
+
+    @contextlib.contextmanager
+    def deferred(self):
+        self.held += 1
+        try:
+            yield
+        finally:
+            self.held -= 1
+            if not self.held and self.pending is not None and not self.raised:
+                self.raised = True
+                raise Interrupted(self.pending)
+
+    @contextlib.contextmanager
+    def installed(self):
+        previous = {signum: signal.signal(signum, self.handle) for signum in INTERRUPTS}
+        try:
+            yield
+        finally:
+            for signum, handler in previous.items():
+                signal.signal(signum, handler)
+
+    def expect(self, private: pathlib.Path) -> None:
+        self.private = private
+
+    def started(self, process: subprocess.Popen, serial: str) -> None:
+        self.process, self.serial = process, serial
+        record = {"pid": process.pid, "serial": serial, "private": str(self.private)}
+        temporary = self.out / f"{GUEST_RECORD}.partial"
+        temporary.write_text(json.dumps(record) + "\n")
+        temporary.rename(self.out / GUEST_RECORD)
+
+    def stop(self) -> str | None:
+        """Stops the guest, if one runs, and removes its files once it is
+        reaped.  Returns why it could not be; its record and files then stay."""
+        with self.deferred():
+            if self.process is not None:
+                process, self.process = self.process, None
+                boot_android.disconnect_adb(self.adb, self.serial)
+                try:
+                    boot_android.stop_guest(process)
+                except boot_android.LauncherError as problem:
+                    message = (
+                        f"{problem}; its record is {self.out / GUEST_RECORD} "
+                        f"and its files are in {self.private}"
+                    )
+                    print(message, file=sys.stderr, flush=True)
+                    self.private = None
+                    return message
+                (self.out / GUEST_RECORD).unlink(missing_ok=True)
+            if self.private is not None:
+                shutil.rmtree(self.private, ignore_errors=True)
+                self.private = None
+        return None
+
+
+def group_alive(group: int) -> bool:
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def check_left_behind(out: pathlib.Path) -> None:
+    """Refuses to start beside the guest that an earlier run left running."""
+    path = out / GUEST_RECORD
+    try:
+        held = json.loads(path.read_text())
+        group = int(held["pid"])
+        if group <= 1:
+            raise ValueError(f"process group {group}")
+    except FileNotFoundError:
+        return
+    except (ValueError, KeyError, TypeError) as problem:
+        raise timer_latency.Refused(
+            f"{path} cannot be read ({problem!r}): see that no guest of this comparison "
+            "runs, then remove it"
+        ) from None
+    if group_alive(group):
+        raise timer_latency.Refused(
+            f"a guest of an earlier run may still be running (process group {group}, files "
+            f"in {held.get('private')}): stop it, then remove {path}"
+        )
+    path.unlink()
 
 
 def build_probe(clang: str, lld: str, scratch: pathlib.Path) -> pathlib.Path:
@@ -323,11 +447,14 @@ def collect(guest, options, work: pathlib.Path, cpus: int) -> None:
     pull(guest, f"{PROBE_PATH}.trace", work / "trace.txt")
 
 
-def run_boot(options, adb: str, probe: pathlib.Path, directory: pathlib.Path, meta: dict) -> None:
+def run_boot(
+    options, adb: str, probe: pathlib.Path, directory: pathlib.Path, meta: dict, guests: Guests
+) -> None:
     """One boot: settle, provision, trace the probe and keep what it gave.  A
     failure leaves the boot's `.partial` directory and raises BootFailed."""
     meta["load_start"] = None
     private = pathlib.Path(tempfile.mkdtemp(prefix="uml-tl-"))
+    guests.expect(private)
     work = directory.with_name(directory.name + ".partial")
     work.mkdir()
     guest = None
@@ -346,7 +473,9 @@ def run_boot(options, adb: str, probe: pathlib.Path, directory: pathlib.Path, me
             boot_timeout=options.boot_timeout,
         )
         stage = "guest"
-        guest = home.start_guest(arm, adb, private)
+        guest = home.start_guest(
+            arm, adb, private, on_start=guests.started, spawning=guests.deferred
+        )
         meta["boot_seconds"] = round(time.monotonic() - started, 1)
         if guest.shell("nproc").strip() != str(meta["cpus"]):
             raise Failure("the guest does not have the vCPUs asked for")
@@ -386,11 +515,10 @@ def run_boot(options, adb: str, probe: pathlib.Path, directory: pathlib.Path, me
         category = "harness" if isinstance(problem, TraceFailed) else stage
         raise BootFailed(category, reason) from problem
     finally:
-        try:
-            if guest is not None:
-                home.stop(guest)
-        finally:
-            shutil.rmtree(private, ignore_errors=True)
+        # A failure above goes on to the caller; the guest's record says more.
+        unreaped = guests.stop()
+    if unreaped:
+        raise BootFailed("harness", unreaped)
     # Judging the boot now stops the run on evidence that cannot be judged,
     # before the boot counts as finished.
     try:
@@ -408,7 +536,7 @@ def run_boot(options, adb: str, probe: pathlib.Path, directory: pathlib.Path, me
     work.rename(directory)
 
 
-def run_cells(options, adb: str, probe: pathlib.Path, manifest: dict) -> None:
+def run_cells(options, adb: str, probe: pathlib.Path, manifest: dict, guests: Guests) -> None:
     """Runs every planned boot that --out does not hold yet."""
     out = options.out
     for engine, cpus in options.only or options.cell:
@@ -446,7 +574,7 @@ def run_cells(options, adb: str, probe: pathlib.Path, manifest: dict) -> None:
                 }
                 record(out, name, "started")
                 try:
-                    run_boot(options, adb, probe, directory, meta)
+                    run_boot(options, adb, probe, directory, meta, guests)
                     if digest(options.arms[arm]) != launcher:
                         raise timer_latency.Refused(f"arm {arm}'s launcher changed during a boot")
                 except BootFailed as problem:
@@ -543,10 +671,20 @@ def main(argv: list[str]) -> int:
     try:
         adb = str(boot_android.resolve_executable(options.adb, sdk_fallback=True))
         options.out.mkdir(parents=True, exist_ok=True)
-        probe = build_probe(clang, lld, scratch)
-        manifest = plan(options, probe)
-        adopt_plan(options.out, manifest)
-        run_cells(options, adb, probe, manifest)
+        guests = Guests(options.out, adb)
+        with guests.installed():
+            try:
+                check_left_behind(options.out)
+                probe = build_probe(clang, lld, scratch)
+                manifest = plan(options, probe)
+                adopt_plan(options.out, manifest)
+                run_cells(options, adb, probe, manifest, guests)
+            finally:
+                guests.stop()
+    except Interrupted as stopped:
+        name = signal.Signals(stopped.signum).name
+        print(f"VERDICT INCONCLUSIVE: stopped by {name}", flush=True)
+        return timer_latency.INCONCLUSIVE
     except timer_latency.Refused as problem:
         print(f"REFUSED: {problem}", file=sys.stderr)
         return timer_latency.REFUSED

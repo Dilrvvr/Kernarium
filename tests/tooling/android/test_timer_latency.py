@@ -16,10 +16,13 @@ import contextlib
 import gzip
 import io
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -798,7 +801,7 @@ class ComparisonRunnerTests(TemporaryComparison):
         self.boots: list[str] = []
         self.problem: Exception | None = None
 
-    def fake_boot(self, _options, _adb, _probe, directory: Path, meta: dict) -> None:
+    def fake_boot(self, _options, _adb, _probe, directory: Path, meta: dict, _guests) -> None:
         work = directory.with_name(directory.name + ".partial")
         work.mkdir()
         (work / "run.txt").write_text("what the boot left")
@@ -905,6 +908,287 @@ class ComparisonRunnerTests(TemporaryComparison):
                 runner.check_probe_status(f"probe={status}\n")
             self.assertEqual(raised.exception.category, category)
         runner.check_probe_status("probe=0\n")
+
+
+# A runner whose guest is a sleeping process, stopped where it waits for boot.
+DRIVER = """
+import contextlib, subprocess, sys, time
+from pathlib import Path
+sys.dont_write_bytecode = True
+integration, out, marker, arm = sys.argv[1:]
+sys.path[:0] = [integration, str(Path(integration).parent / "support")]
+import run_android_timer_latency as runner
+
+def start_guest(options, adb, private, on_start=None, spawning=contextlib.nullcontext):
+    with spawning():
+        guest = subprocess.Popen(
+            ["sleep", "300"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        if on_start:
+            on_start(guest, "127.0.0.1:1")
+    Path(marker).write_text(str(guest.pid))
+    time.sleep(300)
+
+def build_probe(_clang, _lld, scratch):
+    (scratch / "probe").write_bytes(b"probe")
+    return scratch / "probe"
+
+runner.home.start_guest = start_guest
+runner.build_probe = build_probe
+runner.release_identity = lambda _release: {"name": "r1", "manifest_sha256": "r" * 64}
+runner.wait_for_memory = lambda: None
+runner.sysctl = lambda _name: "0"
+runner.boot_android.resolve_executable = lambda *_a, **_k: "adb"
+runner.boot_android.disconnect_adb = lambda *_a: None
+raise SystemExit(runner.main(["--arm-a", arm, "--out", out, "--clang", "c", "--lld", "l"]))
+"""
+
+
+def group_running(group: int) -> bool:
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+class BootingGuest:
+    """A guest that answers what a boot asks of it."""
+
+    log = Path("/nonexistent/emulator.log")
+    serial = "127.0.0.1:1"
+
+    def shell(self, command: str) -> str:
+        return "4\n" if command == "nproc" else ""
+
+    def adb_run(self, *_arguments: str, timeout: float = 30):
+        return SimpleNamespace(returncode=0, stdout="")
+
+    def alive(self) -> None:
+        pass
+
+    def log_text(self) -> str:
+        return ""
+
+
+class LifecycleTests(TemporaryComparison):
+    def setUp(self) -> None:
+        super().setUp()
+        self.arm = self.out / "arm"
+        self.arm.write_bytes(b"control")
+        self.comparison = self.out / "comparison"
+
+    def sleeper(self) -> subprocess.Popen:
+        process = subprocess.Popen(
+            ["sleep", "300"], stdout=subprocess.DEVNULL, start_new_session=True
+        )
+        self.addCleanup(process.wait, 30)
+        self.addCleanup(process.kill)
+        return process
+
+    def run_runner(self, start_guest, stop_guest=None) -> tuple[int, str]:
+        """The runner and its boot, on a stand-in for the guest."""
+
+        def probe(_clang, _lld, scratch: Path) -> Path:
+            (scratch / "probe").write_bytes(b"probe")
+            return scratch / "probe"
+
+        def collect(_guest, _options, work: Path, cpus: int) -> None:
+            text, trace = synthetic(reps=1)
+            (work / "run.txt").write_text(run_report(cpus))
+            (work / "probe.txt").write_text(text)
+            (work / "trace.txt").write_text(trace)
+
+        patches = [
+            mock.patch.object(runner, "build_probe", probe),
+            mock.patch.object(runner, "collect", collect),
+            mock.patch.object(runner, "release_identity", lambda _release: RELEASE),
+            mock.patch.object(runner, "wait_for_memory", lambda: None),
+            mock.patch.object(runner, "sysctl", lambda _name: "0"),
+            mock.patch.object(runner, "wait_until_quiet", lambda _guest: (0.0, 0.0)),
+            mock.patch.object(runner.home, "start_guest", start_guest),
+            mock.patch.object(runner.home, "SETTLE_SECONDS", 0),
+            mock.patch.object(runner.boot_android, "provision_guest", lambda *_a: None),
+            mock.patch.object(runner.boot_android, "disconnect_adb", lambda *_a: None),
+            mock.patch.object(runner.boot_android, "resolve_executable", lambda *_a, **_k: "adb"),
+        ]
+        if stop_guest:
+            patches.append(mock.patch.object(runner.boot_android, "stop_guest", stop_guest))
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+            for patch in patches:
+                patch.start()
+            try:
+                status = runner.main(
+                    ["--arm-a", str(self.arm), "--out", str(self.comparison), "--blocks", "2"]
+                    + ["--reps", "1", "--clang", "c", "--lld", "l"]
+                )
+            finally:
+                for patch in reversed(patches):
+                    patch.stop()
+        return status, printed.getvalue()
+
+    def booting(self, processes: list):
+        def start_guest(_options, _adb, private, on_start, spawning):
+            with spawning():
+                processes.append((self.sleeper(), private))
+                on_start(processes[-1][0], "127.0.0.1:1")
+            return BootingGuest()
+
+        return start_guest
+
+    def test_a_terminated_runner_stops_its_guest(self) -> None:
+        marker_ = self.out / "guest.pid"
+        driver = subprocess.Popen(
+            [sys.executable, "-B", "-c", DRIVER]
+            + [str(INTEGRATION), str(self.comparison), str(marker_), str(self.arm)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        record = self.comparison / "guest.json"
+        guest, held, alive = 0, None, False
+        try:
+            deadline = time.monotonic() + 60
+            while not (marker_.exists() and marker_.read_text()):
+                self.assertIsNone(driver.poll())
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+            guest = int(marker_.read_text())
+            held = json.loads(record.read_text()) if record.exists() else None
+            driver.send_signal(signal.SIGTERM)
+            printed = driver.communicate(timeout=60)[0]
+        finally:
+            if driver.poll() is None:
+                driver.kill()
+                driver.communicate(timeout=30)
+            if guest and group_running(guest):
+                alive = True
+                os.killpg(guest, signal.SIGKILL)
+        self.assertFalse(alive, "the guest outlived the runner")
+        self.assertEqual(driver.returncode, judge.INCONCLUSIVE, printed)
+        self.assertIn("stopped by SIGTERM", printed)
+        self.assertEqual(held["pid"], guest)
+        self.assertFalse(record.exists())
+        self.assertFalse(Path(held["private"]).exists())
+        self.assertEqual(judge.load_attempts(self.comparison)[-1]["category"], "harness")
+
+    def test_a_signal_is_held_while_a_guest_is_spawned_or_stopped(self) -> None:
+        guests = runner.Guests(self.out, "adb")
+        before = signal.getsignal(signal.SIGTERM)
+        reached = []
+        with guests.installed():
+            with self.assertRaises(runner.Interrupted):
+                with guests.deferred():
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    time.sleep(0.05)
+                    reached.append("end of the spawn")
+            self.assertEqual(reached, ["end of the spawn"])
+            # A second one leaves the cleanup of the first alone.
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.05)
+        self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+
+    def test_the_guest_is_named_before_a_held_signal_is_let_in(self) -> None:
+        order = []
+
+        @contextlib.contextmanager
+        def spawning():
+            order.append("held")
+            yield
+            order.append("let in")
+
+        def spawn(*_arguments, **_keywords):
+            order.append("spawn")
+            return object()
+
+        boot_android = runner.home.boot_android
+        parsed = SimpleNamespace(release=None, emulator="emulator")
+        options = SimpleNamespace(
+            release=None,
+            emulator=None,
+            adb_port=1,
+            cpus=4,
+            memory="4G",
+            engine="jit",
+            boot_timeout=1,
+        )
+        with (
+            mock.patch.object(boot_android, "parse_arguments", return_value=parsed),
+            mock.patch.object(boot_android, "resolve_executable"),
+            mock.patch.object(boot_android, "release_path"),
+            mock.patch.object(boot_android.android_instance, "read_release"),
+            mock.patch.object(boot_android, "plan_start"),
+            mock.patch.object(boot_android.android_instance, "apply"),
+            mock.patch.object(boot_android, "emulator_command", return_value=["emulator"]),
+            mock.patch.object(boot_android, "data_capacity"),
+            mock.patch.object(boot_android, "wait_for_adb", side_effect=RuntimeError("no adb")),
+            mock.patch.object(boot_android, "disconnect_adb"),
+            mock.patch.object(boot_android, "stop_guest"),
+            mock.patch.object(runner.home.subprocess, "Popen", spawn),
+            self.assertRaisesRegex(RuntimeError, "no adb"),
+        ):
+            runner.home.start_guest(
+                options,
+                "adb",
+                self.out / "private",
+                on_start=lambda _process, _serial: order.append("named"),
+                spawning=spawning,
+            )
+        self.assertEqual(order, ["held", "spawn", "named", "let in"])
+
+    def test_a_boot_names_its_guest_until_it_is_reaped(self) -> None:
+        processes: list = []
+        status, printed = self.run_runner(self.booting(processes))
+        self.assertEqual(status, judge.PASS, printed)
+        self.assertEqual(len(processes), 8)
+        for process, private in processes:
+            self.assertIsNotNone(process.poll())
+            self.assertFalse(private.exists())
+        self.assertFalse((self.comparison / "guest.json").exists())
+
+    def test_a_guest_that_cannot_be_reaped_keeps_its_record(self) -> None:
+        def unreaped(_process):
+            raise runner.boot_android.LauncherError("did not end after SIGKILL")
+
+        processes: list = []
+        status, printed = self.run_runner(self.booting(processes), unreaped)
+        self.assertEqual((status, len(processes)), (judge.INCONCLUSIVE, 1), printed)
+        process, private = processes[0]
+        self.addCleanup(shutil.rmtree, private, ignore_errors=True)
+        record = self.comparison / "guest.json"
+        self.assertEqual(json.loads(record.read_text())["pid"], process.pid)
+        self.assertTrue(private.is_dir())
+        self.assertIn(str(private), printed)
+        self.assertEqual(judge.load_attempts(self.comparison)[-1]["category"], "harness")
+        # While that process group lives nothing runs beside it.
+        status, printed = self.run_runner(self.booting(processes))
+        self.assertEqual((status, len(processes)), (judge.REFUSED, 1), printed)
+        process.kill()
+        process.wait(30)
+        runner.check_left_behind(self.comparison)
+        self.assertFalse(record.exists())
+
+    def test_a_failed_stop_leaves_the_boots_own_failure_on_record(self) -> None:
+        def start_guest(_options, _adb, _private, on_start, spawning):
+            with spawning():
+                on_start(self.sleeper(), "127.0.0.1:1")
+            raise runner.boot_android.LauncherError("ADB did not become ready")
+
+        def unreaped(_process):
+            raise runner.boot_android.LauncherError("did not end after SIGKILL")
+
+        status, printed = self.run_runner(start_guest, unreaped)
+        self.assertEqual(status, judge.INCONCLUSIVE, printed)
+        attempt = judge.load_attempts(self.comparison)[-1]
+        self.assertEqual(attempt["category"], "guest")
+        self.assertIn("ADB did not become ready", attempt["reason"])
+        held = json.loads((self.comparison / "guest.json").read_text())
+        shutil.rmtree(held["private"], ignore_errors=True)
 
 
 class RunnerTests(unittest.TestCase):

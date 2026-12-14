@@ -1091,6 +1091,22 @@ class BootAndroidTests(unittest.TestCase):
         )
         self.assertEqual(guest.wait.call_count, 3)
 
+    def test_a_guest_that_sigkill_does_not_end_is_reported_not_waited_for(self) -> None:
+        guest = mock.Mock()
+        guest.pid = 123
+        guest.poll.return_value = None
+        guest.wait.side_effect = subprocess.TimeoutExpired("guest", 1)
+        with (
+            mock.patch.object(boot_android.os, "killpg"),
+            mock.patch.object(boot_android, "remove_emulator_run_directories") as remove,
+            self.assertRaisesRegex(boot_android.LauncherError, "after SIGKILL"),
+        ):
+            boot_android.stop_guest(guest)
+        self.assertEqual(
+            guest.wait.call_args_list[-1], mock.call(timeout=boot_android.GUEST_KILL_SECONDS)
+        )
+        remove.assert_not_called()
+
     def test_a_killed_emulator_leaves_no_run_directories(self) -> None:
         with tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
             root = Path(temporary)
