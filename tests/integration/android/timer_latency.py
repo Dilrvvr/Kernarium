@@ -53,6 +53,10 @@ SAMPLES = 96
 BOUND_NS = 1_000_000
 # The trace is stamped in microseconds, the probe in nanoseconds.
 CLOCK_TOLERANCE_NS = 3_000
+# An interval timer's deadline that is known less well than this leaves its
+# sample out, and a boot with a larger share of them out cannot be judged.
+UNCERTAINTY_LIMIT_NS = 100_000
+LEFT_OUT_SHARE = 0.01
 STATISTICS = ("max", "p99", "p95", "p50")
 # Two-sided 95% Student t quantiles by degrees of freedom.
 T95 = {
@@ -206,7 +210,8 @@ def split_samples(samples: list[Sample], states: list[tuple[int, str]]) -> list[
     waking_at, interval_at = 0, 0
     for sample in samples:
         start, end = sample.deadline, sample.stamp
-        if end < start - CLOCK_TOLERANCE_NS:
+        slack = CLOCK_TOLERANCE_NS + max(sample.uncertainty, 0)
+        if sample.uncertainty <= UNCERTAINTY_LIMIT_NS and end < start - slack:
             raise Invalid(f"a stamp {start - end} ns before its deadline")
         while waking_at < len(wakings) and wakings[waking_at] < start - CLOCK_TOLERANCE_NS:
             waking_at += 1
@@ -223,7 +228,7 @@ def split_samples(samples: list[Sample], states: list[tuple[int, str]]) -> list[
             scan += 1
         lateness = end - start
         latency = lateness - scheduling
-        if latency < -CLOCK_TOLERANCE_NS:
+        if sample.uncertainty <= UNCERTAINTY_LIMIT_NS and latency < -slack:
             raise Invalid(f"a latency of {latency} ns: the clocks of probe and trace differ")
         result.append(Split(lateness, scheduling, latency, delivery))
     return result
@@ -266,6 +271,10 @@ def judge_boot(probe: str, trace: str, meta: dict) -> Boot:
     if cpus != meta["cpus"]:
         raise Invalid(f"the probe ran on {cpus} CPUs, not {meta['cpus']}")
     splits = split_samples(samples, parse_trace(trace.splitlines(), tid))
+    kept = [i for i, s in enumerate(samples) if s.uncertainty <= UNCERTAINTY_LIMIT_NS]
+    if len(samples) - len(kept) > LEFT_OUT_SHARE * len(samples):
+        raise Invalid(f"{len(samples) - len(kept)} of {len(samples)} deadlines are uncertain")
+    samples, splits = [samples[i] for i in kept], [splits[i] for i in kept]
     tables = {
         name: {
             kind: boot_statistics(samples, [getattr(split, name) for split in splits], kind)
@@ -387,7 +396,11 @@ def main(arguments: list[str]) -> int:
     if len(arguments) != 1:
         print("usage: timer_latency.py OUT_DIR", file=sys.stderr)
         return 2
-    directories = sorted(p.parent for p in pathlib.Path(arguments[0]).glob("*/boot.json"))
+    directories = sorted(
+        p.parent
+        for p in pathlib.Path(arguments[0]).glob("*/boot.json")
+        if not p.parent.name.endswith(".partial")
+    )
     boots = [load_boot(directory) for directory in directories]
     if not boots:
         print("no boots", file=sys.stderr)

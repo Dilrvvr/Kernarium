@@ -178,18 +178,33 @@ struct Deadline {
     long uncertainty;
 };
 
-// The kernel's own next expiry of ITIMER_REAL: the remaining time, added to
-// the middle of the window it was read in. An expired one-shot timer, or a
-// periodic one whose signal is still pending, has none.
+// The kernel's own next expiry of ITIMER_REAL.  The remaining time it reports
+// counts from the moment of the reading, which lies between the stamps around
+// the call, and is cut to whole microseconds.  Each further reading narrows the
+// window the expiry lies in, so a stall during one reading does not matter.  An
+// expired one-shot timer, or a periodic one whose signal is still pending, has
+// no expiry left to read.
 Deadline read_interval(long fallback) {
-    IntervalTimer value{};
-    const long before = now();
-    require(call(sys_getitimer, 0, address(&value)) == 0, 19);
-    const long after = now();
-    const long remaining = from_microseconds(value.first);
-    if (remaining == 0)
+    long low = 0, high = 0;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        IntervalTimer value{};
+        const long before = now();
+        require(call(sys_getitimer, 0, address(&value)) == 0, 19);
+        const long after = now();
+        const long remaining = from_microseconds(value.first);
+        if (remaining == 0)
+            break;
+        const long first = before + remaining, last = after + remaining + microsecond;
+        if (low == 0 || first > low)
+            low = first;
+        if (high == 0 || last < high)
+            high = last;
+        if (high - low <= 10 * microsecond)
+            break;
+    }
+    if (low == 0)
         return {fallback, -1};
-    return {before + (after - before) / 2 + remaining, after - before};
+    return {low + (high - low) / 2, high - low};
 }
 
 void interval_rows(long rep, bool periodic) {

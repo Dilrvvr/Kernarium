@@ -228,12 +228,15 @@ def run_boot(options, adb: str, probe: pathlib.Path, directory: pathlib.Path, me
                 home.stop(guest)
         finally:
             shutil.rmtree(private, ignore_errors=True)
+    # Judging the boot now stops the run on evidence that cannot be judged,
+    # before the boot counts as finished.
+    timer_latency.judge_boot(
+        (work / "probe.txt").read_text(), (work / "trace.txt").read_text(errors="replace"), meta
+    )
     with (work / "trace.txt").open("rb") as source, gzip.open(work / "trace.txt.gz", "wb") as sink:
         shutil.copyfileobj(source, sink)
     (work / "trace.txt").unlink()
     (work / "boot.json").write_text(json.dumps(meta, indent=1) + "\n")
-    # Judging the boot now stops the run on evidence that cannot be judged.
-    timer_latency.load_boot(work)
     work.rename(directory)
 
 

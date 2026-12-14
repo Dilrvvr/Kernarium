@@ -221,6 +221,38 @@ class SplitTests(unittest.TestCase):
             judge.parse_probe("")
 
 
+def uncertain(probe: str, indices: list[int], uncertainty: int, early: int) -> str:
+    """The probe's output with those setitimer periodic samples stamped
+    `early` before their deadlines, which are known to `uncertainty`."""
+    lines = probe.splitlines()
+    for index in indices:
+        at = next(n for n, line in enumerate(lines) if line.startswith(f"S 0 4 {index} "))
+        fields = lines[at].split()
+        fields[5], fields[7] = str(int(fields[4]) - early), str(uncertainty)
+        lines[at] = " ".join(fields)
+    return "\n".join(lines) + "\n"
+
+
+class UncertaintyTests(unittest.TestCase):
+    meta = {"arm": "A", "block": 1, "position": 1, "engine": "jit", "cpus": 4}
+
+    def test_an_uncertain_deadline_leaves_its_sample_out(self) -> None:
+        probe, trace = synthetic(reps=1)
+        boot_ = judge.judge_boot(uncertain(probe, [57], 700_000, 288_000), trace, self.meta)
+        self.assertEqual(boot_.latency[4]["max"], 25_000)
+
+    def test_a_boot_with_many_uncertain_deadlines_is_refused(self) -> None:
+        probe, trace = synthetic(reps=1)
+        with self.assertRaisesRegex(judge.Invalid, "uncertain"):
+            judge.judge_boot(uncertain(probe, [1, 2, 3, 4, 5], 700_000, 0), trace, self.meta)
+
+    def test_a_stamp_may_precede_its_deadline_only_as_far_as_it_is_known(self) -> None:
+        probe, trace = synthetic(reps=1)
+        judge.judge_boot(uncertain(probe, [57], 50_000, 30_000), trace, self.meta)
+        with self.assertRaisesRegex(judge.Invalid, "before its deadline"):
+            judge.judge_boot(uncertain(probe, [57], 10_000, 30_000), trace, self.meta)
+
+
 class JudgeTests(unittest.TestCase):
     def test_a_shift_past_the_bound_is_decided(self) -> None:
         past = row(judge.judge(blocks(3, {"delivery": 20_000 + judge.BOUND_NS + 1_000})))
@@ -228,6 +260,9 @@ class JudgeTests(unittest.TestCase):
         at = row(judge.judge(blocks(3, {"delivery": 20_000 + judge.BOUND_NS})))
         self.assertEqual(at["bound"], "WITHIN")
         self.assertEqual(at["change"], "WORSE")
+        # The probe stamps in nanoseconds: one past the bound is past it.
+        exact = row(judge.judge(blocks(3, {"after": 5_000 + judge.BOUND_NS + 1})))
+        self.assertEqual((exact["bound"], exact["change"]), ("EXCEEDS", "WORSE"))
 
     def test_one_nanosecond_past_the_bound_is_past_it(self) -> None:
         self.assertEqual(judge.bound_verdict(judge.BOUND_NS + 1, judge.BOUND_NS + 1), "EXCEEDS")
