@@ -5,7 +5,7 @@
 # so the gadget engine, the JIT and the semantic library can all link it; it
 # includes no engine.
 # The decoder and its unit-test variant differ in one definition: the variant
-# also has decode_t16_by_tree() (decode_reference.hpp), which its test holds
+# also has decode_thumb_by_tree() (decode_reference.hpp), which its test holds
 # decode_thumb() to. Products and the other tests use the library below.
 set(_uml_arm64_aarch32_decoder_sources
     a32_encodings.cpp
