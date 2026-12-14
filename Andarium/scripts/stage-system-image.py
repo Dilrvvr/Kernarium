@@ -209,24 +209,15 @@ def check_release(
     # The accepted descriptor, where there is one, binds the record of every
     # partition; without it the manifest's own record is what the disk must match.
     if accepted is None:
-        record = android_image.manifest_partition_record(manifest, StageError)
-    else:
-        record = android_image.check_accepted_record(accepted, manifest, StageError)
-    if record is not None:
-        check_partition_layout(release, record)
-    return record
-
-
-def check_partition_layout(release: Path, record: dict[str, str]) -> None:
-    """The partition layout states the recorded digest of every partition."""
-    layout = (release / PARTITION_LAYOUT).read_bytes()
-    android_image.check_layout_record(layout, record, StageError)
+        return android_image.manifest_partition_record(manifest, StageError)
+    return android_image.check_accepted_record(accepted, manifest, StageError)
 
 
 def verify_partitions(staged: Path, record: dict[str, str]) -> None:
     """Every partition of the staged disk hashes to the recorded digest: the layout
     states the record's, and ubd-disk.py hashes each partition against the layout."""
-    check_partition_layout(staged, record)
+    layout = (staged / PARTITION_LAYOUT).read_bytes()
+    android_image.check_layout_record(layout, record, StageError)
     verify_disk_hashes(staged)
 
 

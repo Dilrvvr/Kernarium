@@ -599,7 +599,31 @@ class PartitionRecordTests(unittest.TestCase):
             lambda system: system["partitions"][3].update(sha256="a" * 64),
         )
         self.repackage()
-        self.fails(self.run_check(), "differs from its record")
+        self.fails(self.run_check(), "has a partition layout that differs from its record")
+
+    def test_a_staged_layout_that_follows_a_changed_disk_fails(self) -> None:
+        # The installed layout keeps the recorded digests over a disk that no longer
+        # hashes to them; the staged layout states what the disk holds. Only the
+        # comparison of the staged layout with the record can refuse.
+        disk = self.installed / "guest/system.img"
+        layout = json.loads((self.installed / "guest/partition-layout.json").read_text())
+        vendor = next(p for p in layout["system_disk"]["partitions"] if p["name"] == "vendor")
+        data = bytearray(disk.read_bytes())
+        data[vendor["start_bytes"] + 11] ^= 0x5A
+        digest = hashlib.sha256(bytes(data)).hexdigest()
+        start = vendor["start_bytes"]
+        changed = hashlib.sha256(bytes(data[start : start + vendor["size_bytes"]])).hexdigest()
+        for directory in (self.installed, self.staged):
+            (directory / "guest/system.img").write_bytes(bytes(data))
+            self.edit_layout(directory, lambda system, digest=digest: system.update(sha256=digest))
+        self.edit_layout(
+            self.staged,
+            lambda system: next(p for p in system["partitions"] if p["name"] == "vendor").update(
+                sha256=changed
+            ),
+        )
+        self.repackage()
+        self.fails(self.run_check(), "has a partition layout that differs from its record")
 
     def test_a_record_the_descriptor_does_not_bind_fails(self) -> None:
         other = {**self.record, "product": "a" * 64}
