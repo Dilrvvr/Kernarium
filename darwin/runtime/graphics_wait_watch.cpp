@@ -56,7 +56,9 @@ constexpr uintptr_t due_event = 3;
 
 /* The return addresses of the thread's frames, innermost first: what it is
  * stopped at, its link register and then each saved one. No lock is taken and
- * nothing allocated while the thread is held. */
+ * nothing allocated while the thread is held, and no more frames are read than
+ * a walk has room for, whatever the chain holds. A recursion fills the walk
+ * with one address, so that it still ends inside it. */
 [[nodiscard]] std::size_t frames_of(thread_act_t thread,
 	std::array<std::uint64_t, graphics_wait::stack_walk_limit> &addresses)
 	noexcept
@@ -74,17 +76,19 @@ constexpr uintptr_t due_event = 3;
 	if (thread_get_state(thread, ARM_THREAD_STATE64,
 		    reinterpret_cast<thread_state_t>(&state), &words) ==
 	    KERN_SUCCESS) {
-		const auto keep = [&](std::uint64_t address) noexcept {
-			if (address != 0 && count < addresses.size() &&
-			    (count == 0 || addresses[count - 1] != address))
-				addresses[count++] = address;
-		};
-		keep(arm_thread_state64_get_pc(state));
-		keep(strip_signature(arm_thread_state64_get_lr(state)));
+		const std::uint64_t pc = arm_thread_state64_get_pc(state);
+		const std::uint64_t lr =
+			strip_signature(arm_thread_state64_get_lr(state));
+		if (pc != 0)
+			addresses[count++] = pc;
+		if (lr != 0 && lr != pc)
+			addresses[count++] = lr;
 		auto frame = static_cast<std::uintptr_t>(
 			arm_thread_state64_get_fp(state));
-		while (count < addresses.size() && frame != 0 &&
-		       (frame & 0xf) == 0) {
+		for (std::size_t steps = 0; steps < addresses.size() &&
+		     count < addresses.size() && frame != 0 &&
+		     (frame & 0xf) == 0;
+		     ++steps) {
 			std::uint64_t record[2] = {};
 			vm_size_t read = 0;
 			if (vm_read_overwrite(mach_task_self(), frame,
@@ -93,7 +97,13 @@ constexpr uintptr_t due_event = 3;
 				    &read) != KERN_SUCCESS ||
 			    read != sizeof record)
 				break;
-			keep(strip_signature(record[1]));
+			const std::uint64_t saved = strip_signature(record[1]);
+			if (saved == 0)
+				break;
+			/* The first record can hold what the link register
+			 * still does. */
+			if (steps != 0 || saved != lr)
+				addresses[count++] = saved;
 			if (record[0] <= frame)
 				break;
 			frame = static_cast<std::uintptr_t>(record[0]);

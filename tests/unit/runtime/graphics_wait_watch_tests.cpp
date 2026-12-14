@@ -14,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,10 +22,34 @@
 #include <iterator>
 #include <mutex>
 #include <pthread.h>
+#include <span>
 #include <string>
 #include <thread>
 #include <unistd.h>
 #include <vector>
+
+/* A frame record as a chain of frame pointers links them. */
+struct alignas(16) Link final {
+	const Link *next{};
+	std::uint64_t saved{};
+};
+
+/* Runs with its frame pointer at `chain`, so that a walk of the thread reads
+ * the chain's records: sets `entered`, then returns once `stop` is set. */
+void staged_spin_on_chain(const Link *chain, std::uint32_t *entered,
+	const std::uint32_t *stop) __asm__("_staged_spin_on_chain");
+__asm__(".text\n"
+	".globl _staged_spin_on_chain\n"
+	".p2align 2\n"
+	"_staged_spin_on_chain:\n"
+	"	stp x29, x30, [sp, #-16]!\n"
+	"	mov x29, x0\n"
+	"	mov w3, #1\n"
+	"	stlr w3, [x1]\n"
+	"1:	ldar w3, [x2]\n"
+	"	cbz w3, 1b\n"
+	"	ldp x29, x30, [sp], #16\n"
+	"	ret\n");
 
 namespace {
 
@@ -204,8 +229,21 @@ void the_watch_records_a_stall_sleeps_and_wakes()
  * loop, waiting for a job or running one, and a thread in the queue's fence
  * wait. The record reads the loop's and the fence wait's names, so these carry
  * Mesa's. Each blocks in the system call itself, as Mesa's waits do. */
-void staged_queue_loop(int next_job, int job) __asm__("_util_queue_thread_func");
+void staged_queue_loop(int next_job, int job, int depth)
+	__asm__("_util_queue_thread_func");
 void staged_fence_wait(int fence) __asm__("__util_queue_fence_wait");
+void staged_marker_first() __asm__("_staged_marker_first");
+void staged_marker_second() __asm__("_staged_marker_second");
+
+[[gnu::noinline]] void staged_marker_first()
+{
+	__asm__ volatile("nop\n\tnop");
+}
+
+[[gnu::noinline]] void staged_marker_second()
+{
+	__asm__ volatile("nop\n\tnop\n\tnop");
+}
 
 void staged_block(int descriptor) noexcept
 {
@@ -220,9 +258,22 @@ void staged_block(int descriptor) noexcept
 	require(job >= 0);
 }
 
-[[gnu::noinline]] void staged_queue_loop(int next_job, int job)
+[[gnu::noinline]] void staged_recurse(int job, int depth)
 {
-	if (job >= 0) {
+	/* Read after the call, so that each level keeps its frame. */
+	const volatile int level = depth;
+	if (depth > 0)
+		staged_recurse(job, depth - 1);
+	else
+		staged_block(job);
+	require(level == depth);
+}
+
+[[gnu::noinline]] void staged_queue_loop(int next_job, int job, int depth)
+{
+	if (job >= 0 && depth > 0) {
+		staged_recurse(job, depth);
+	} else if (job >= 0) {
 		staged_compile(job);
 	} else {
 		char byte = 0;
@@ -330,7 +381,7 @@ void the_host_probe_takes_a_stack_and_leaves_the_thread_running()
  * through its pipe; the loop runs a job when `job` is set. */
 class Staged final {
 public:
-	enum class Role { idle, working, waiting };
+	enum class Role { idle, working, recursing, waiting };
 
 	Staged(const char *name, Role role)
 	{
@@ -343,7 +394,8 @@ public:
 				staged_fence_wait(ends_[0]);
 			else
 				staged_queue_loop(ends_[0],
-					role == Role::working ? ends_[0] : -1);
+					role == Role::idle ? -1 : ends_[0],
+					role == Role::recursing ? 100 : 0);
 		}};
 		require(within(3s, [this] { return port() != 0; }));
 	}
@@ -364,6 +416,40 @@ public:
 
 private:
 	int ends_[2]{-1, -1};
+	std::atomic<std::uint32_t> port_{};
+	std::thread thread_;
+};
+
+/* A thread that spins on a chain of frame records until it goes. */
+class Spinning final {
+public:
+	explicit Spinning(const Link *chain)
+	{
+		thread_ = std::thread{[this, chain] {
+			port_.store(pthread_mach_thread_np(pthread_self()),
+				std::memory_order_release);
+			staged_spin_on_chain(chain, &entered_, &stop_);
+		}};
+		require(within(3s, [this] {
+			return __atomic_load_n(&entered_, __ATOMIC_ACQUIRE) != 0;
+		}));
+	}
+	~Spinning()
+	{
+		__atomic_store_n(&stop_, 1U, __ATOMIC_RELEASE);
+		thread_.join();
+	}
+	Spinning(const Spinning &) = delete;
+	Spinning &operator=(const Spinning &) = delete;
+
+	[[nodiscard]] std::uint32_t port() const
+	{
+		return port_.load(std::memory_order_acquire);
+	}
+
+private:
+	std::uint32_t entered_{};
+	std::uint32_t stop_{};
 	std::atomic<std::uint32_t> port_{};
 	std::thread thread_;
 };
@@ -414,6 +500,58 @@ void the_host_probe_takes_the_queue_threads_at_a_job()
 			uml::runtime::graphics_wait::peer_frame_limit);
 	/* The waiter is left out even when it is a queue's thread. */
 	require(probe.sample_busy_queue_threads(worker.port(), found) == 0);
+}
+
+/* A walk reads no more frames than it has room for, whatever the chain holds:
+ * a record that saves no return address ends it, and one address saved again
+ * and again, as a recursion saves it, counts every time. */
+void the_host_probe_reads_a_bounded_number_of_frames()
+{
+	const auto inside = [](void (*function)()) {
+		return reinterpret_cast<std::uint64_t>(function) + 4;
+	};
+	std::array<Link, 200> chain{};
+	for (std::size_t index = 0; index < chain.size(); ++index)
+		chain[index] = {index + 1 < chain.size() ? &chain[index + 1] :
+							   nullptr,
+			inside(&staged_marker_first)};
+	const Spinning spinning{chain.data()};
+	auto &probe = uml::runtime::host_graphics_probe();
+	const Stack recursion = probe.sample(spinning.port());
+	require(recursion.taken &&
+			recursion.count ==
+				uml::runtime::graphics_wait::stack_frame_limit &&
+			names(recursion, "staged_marker_first"),
+		"a repeated return address is not counted each time");
+
+	chain[1].saved = 0;
+	for (std::size_t index = 2; index < chain.size(); ++index)
+		chain[index].saved = inside(&staged_marker_second);
+	const Stack ended = probe.sample(spinning.port());
+	/* Where it spins, what called it, and the first record. */
+	require(ended.taken && ended.count == 3 &&
+			names(ended, "staged_marker_first") &&
+			!names(ended, "staged_marker_second"),
+		"the walk goes on past a record without a return address");
+}
+
+/* A job deep in a recursion, past what a walk reaches, is still a job. */
+void the_host_probe_takes_a_queue_thread_deep_in_a_recursion()
+{
+	auto &probe = uml::runtime::host_graphics_probe();
+	const Staged service{"graphics-test-service", Staged::Role::waiting};
+	const Staged worker{"graphics-test:gdrv0", Staged::Role::recursing};
+	std::array<Peer, uml::runtime::graphics_wait::peer_limit> found{};
+	require(within(3s,
+		[&] {
+			return probe.sample_busy_queue_threads(
+				       service.port(), found) == 1 &&
+				names(found[0].stack, "staged_recurse");
+		}),
+		"the recursing thread was not taken");
+	require(found[0].stack.count ==
+			uml::runtime::graphics_wait::peer_frame_limit,
+		"the recursion was folded away");
 }
 
 /* A call that turns slow is looked at then, whatever the periodic looks: with
@@ -533,6 +671,8 @@ int main()
 		the_watch_records_a_stall_sleeps_and_wakes();
 		the_host_probe_takes_a_stack_and_leaves_the_thread_running();
 		the_host_probe_takes_the_queue_threads_at_a_job();
+		the_host_probe_reads_a_bounded_number_of_frames();
+		the_host_probe_takes_a_queue_thread_deep_in_a_recursion();
 		the_watch_looks_when_a_call_turns_slow();
 		the_session_record_gets_the_graphics_slot();
 	} catch (const std::exception &error) {
