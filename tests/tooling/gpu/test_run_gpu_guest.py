@@ -935,16 +935,13 @@ class GpuGuestSafetyTests(unittest.TestCase):
 
                 # A client that reads nothing is left at the bound, without an error.
                 errors: list[BaseException] = []
-
-                def leave() -> None:
-                    try:
-                        serial.finish_output(0.05)
-                    except BaseException as error:
-                        errors.append(error)
-
-                left = threading.Thread(target=leave, daemon=True)
-                left.start()
-                left.join(timeout=WEDGE_BOUND_SECONDS)
+                # What a thread raises is only printed, unless the test takes it.
+                with mock.patch.object(
+                    threading, "excepthook", lambda raised: errors.append(raised.exc_value)
+                ):
+                    left = threading.Thread(target=serial.finish_output, args=(0.05,), daemon=True)
+                    left.start()
+                    left.join(timeout=WEDGE_BOUND_SECONDS)
                 self.assertFalse(left.is_alive())
                 self.assertEqual(errors, [])
                 self.assertTrue(serial.output)
