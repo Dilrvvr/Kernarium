@@ -1273,20 +1273,32 @@ void a_look_reads_contexts_no_older_than_their_count()
 		     ++made)
 			figures.noteVenusContexts(made);
 	}};
+	/* Bounded by what was looked at, not by time: on a loaded host the
+	 * threads may run little for long. The time is only against a hang. */
+	constexpr std::uint64_t wanted_looks = 2'000'000;
+	constexpr std::uint64_t wanted_moves = 1'000;
 	std::uint64_t older = 0;
 	std::uint64_t looks = 0;
-	const std::uint64_t until = figures.now() + 300 * millisecond;
-	while (figures.now() < until) {
+	/* Looks that found the writer further on than the one before. */
+	std::uint64_t moves = 0;
+	std::uint64_t last = 0;
+	const std::uint64_t guard = figures.now() + 120 * second;
+	while ((looks < wanted_looks || moves < wanted_moves) &&
+	       figures.now() < guard) {
 		const auto seen = figures.snapshot();
 		++looks;
 		older += seen.venusContexts < seen.venusRingChanges ? 1 : 0;
+		moves += seen.venusRingChanges != last ? 1 : 0;
+		last = seen.venusRingChanges;
 	}
 	stop = true;
 	writer.join();
 	require(older == 0, std::to_string(older) + " of " +
 				    std::to_string(looks) +
 				    " looks read older contexts");
-	require(looks > 1000, "hardly a look was made");
+	require(looks >= wanted_looks && moves >= wanted_moves,
+		"hang guard of 120 s: " + std::to_string(looks) + " looks, " +
+			std::to_string(moves) + " after a new change");
 }
 
 /* A guest that restarts is served by a new connection. A first kick that
