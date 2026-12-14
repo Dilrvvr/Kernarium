@@ -5,7 +5,9 @@
 The judge (tests/integration/android/timer_latency.py) must charge the timer
 with what happens between a deadline and the wake-up and after the switch in,
 and with nothing of the time the woken thread waits for a CPU; a shift of one
-nanosecond more than the bound must be decided as past it.
+nanosecond more than the bound must be decided as past it.  Samples whose
+deadline is unknown, and runs that did not complete, must not turn into a
+verdict.  The probe's handling of its spinners is checked on a host build.
 """
 
 from __future__ import annotations
@@ -14,10 +16,13 @@ import contextlib
 import gzip
 import io
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 # Tests must not leave source-adjacent bytecode caches.
@@ -53,6 +58,19 @@ def waking(time: int, pid: int, cpu: int = 0) -> str:
     )
 
 
+def marker(time: int, name: str) -> str:
+    return f"      sh-100     [000] .....   {stamp(time)}: tracing_mark_write: {name}"
+
+
+def run_report(cpus: int = 4) -> str:
+    """What a traced run that went well reports."""
+    lines = ["probe=0", "[mono]", "cat=0"]
+    for cpu in range(cpus):
+        lines += [f"cpustats cpu{cpu}", "entries: 9", "overrun: 0", "commit overrun: 0"]
+        lines += ["bytes: 0", "dropped events: 0", "read events: 0"]
+    return "\n".join([*lines, "tl-done"]) + "\n"
+
+
 def synthetic(
     reps: int = 2,
     delivery: int = 20_000,
@@ -63,8 +81,8 @@ def synthetic(
     """A probe's output and its trace: every sample woken `delivery` after its
     deadline, switched in `queued` later and stamped `after` that; the last
     sample of each repetition is `wobble` later still."""
-    probe, trace = [f"P {TID} 4"], []
     clock = 100 * MILLISECOND * 1000
+    probe, trace = [f"P {TID} 4"], [marker(clock, "tl-start")]
     for rep in range(reps):
         for kind in range(len(judge.KINDS)):
             for index in range(judge.SAMPLES):
@@ -79,13 +97,15 @@ def synthetic(
                     switch(run, 7, "R+", TID),
                 ]
                 probe.append(f"S {rep} {kind} {index} {clock} {end} 1 0")
+    probe.append(f"E {reps} 4")
+    trace.append(marker(end + MILLISECOND, "tl-end"))
     return "\n".join(probe) + "\n", "\n".join(trace) + "\n"
 
 
 def boot(arm: str, block: int, position: int, **shape) -> judge.Boot:
     probe, trace = synthetic(**shape)
     meta = {"arm": arm, "block": block, "position": position, "engine": "gadgets", "cpus": 4}
-    return judge.judge_boot(probe, trace, meta)
+    return judge.judge_boot(probe, trace, {**meta, "reps": shape.get("reps", 2)})
 
 
 def blocks(count: int, candidate: dict, noise: int = 0) -> list[judge.Boot]:
@@ -214,11 +234,11 @@ class SplitTests(unittest.TestCase):
 
     def test_a_probe_that_lost_samples_is_refused(self) -> None:
         probe, _trace = synthetic(reps=1)
-        judge.parse_probe(probe)
+        judge.parse_probe(probe, 1)
         with self.assertRaisesRegex(judge.Invalid, "samples"):
-            judge.parse_probe(probe.replace("S 0 2 3 ", "X 0 2 3 "))
+            judge.parse_probe(probe.replace("S 0 2 3 ", "X 0 2 3 "), 1)
         with self.assertRaisesRegex(judge.Invalid, "header"):
-            judge.parse_probe("")
+            judge.parse_probe("", 1)
 
 
 def uncertain(probe: str, indices: list[int], uncertainty: int, early: int) -> str:
@@ -234,17 +254,23 @@ def uncertain(probe: str, indices: list[int], uncertainty: int, early: int) -> s
 
 
 class UncertaintyTests(unittest.TestCase):
-    meta = {"arm": "A", "block": 1, "position": 1, "engine": "jit", "cpus": 4}
+    meta = {"arm": "A", "block": 1, "position": 1, "engine": "jit", "cpus": 4, "reps": 1}
 
     def test_an_uncertain_deadline_leaves_its_sample_out(self) -> None:
         probe, trace = synthetic(reps=1)
         boot_ = judge.judge_boot(uncertain(probe, [57], 700_000, 288_000), trace, self.meta)
         self.assertEqual(boot_.latency[4]["max"], 25_000)
 
-    def test_a_boot_with_many_uncertain_deadlines_is_refused(self) -> None:
+    def test_an_unreadable_or_inconsistent_window_is_unknown(self) -> None:
         probe, trace = synthetic(reps=1)
-        with self.assertRaisesRegex(judge.Invalid, "uncertain"):
-            judge.judge_boot(uncertain(probe, [1, 2, 3, 4, 5], 700_000, 0), trace, self.meta)
+        for width in (-1, -5):
+            # Stamped 5 ms after the deadline it reports, and 2 ms before it.
+            for early in (-5 * MILLISECOND, 2 * MILLISECOND):
+                with self.subTest(width=width, early=early):
+                    boot_ = judge.judge_boot(uncertain(probe, [57], width, early), trace, self.meta)
+                    self.assertEqual(boot_.latency[4]["max"], 25_000)
+                    self.assertEqual(boot_.peak[4], 25_000)
+                    self.assertEqual(boot_.missing, {(4, 0): 1})
 
     def test_a_stamp_may_precede_its_deadline_only_as_far_as_it_is_known(self) -> None:
         probe, trace = synthetic(reps=1)
@@ -291,7 +317,7 @@ class JudgeTests(unittest.TestCase):
 
     def test_the_maximum_is_the_median_of_the_repetitions(self) -> None:
         probe, trace = synthetic(reps=3, wobble=MILLISECOND)
-        samples = judge.parse_probe(probe)[2]
+        samples = judge.parse_probe(probe, 3)[2]
         values = [
             split.latency
             for split in judge.split_samples(samples, judge.parse_trace(trace.splitlines(), TID))
@@ -355,6 +381,7 @@ def write_boot(out: Path, plan: dict, meta: dict, shape: dict) -> Path:
     directory.mkdir()
     probe, trace = synthetic(reps=1, **shape)
     (directory / "probe.txt").write_text(probe)
+    (directory / "run.txt").write_text(run_report(meta["cpus"]))
     with gzip.open(directory / "trace.txt.gz", "wt") as stream:
         stream.write(trace)
     full = {
@@ -517,6 +544,199 @@ class VerdictTests(TemporaryComparison):
         self.assertIn("before its deadline", printed)
 
 
+def rewrite(path: Path, change) -> None:
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt") as stream:
+            held = stream.read()
+        with gzip.open(path, "wt") as stream:
+            stream.write(change(held))
+    else:
+        path.write_text(change(path.read_text()))
+
+
+class SampleIntegrityTests(TemporaryComparison):
+    def leave_out(self, name: str, indices: list[int]) -> None:
+        rewrite(self.out / name / "probe.txt", lambda held: uncertain(held, indices, -1, 0))
+
+    def rows(self) -> list[dict]:
+        plan, boots, _attempts = judge.load_comparison(self.out)
+        return judge.judge_comparison(plan, boots, []).rows
+
+    def test_exclusions_are_reported_by_arm_kind_and_repetition(self) -> None:
+        comparison(self.out)
+        self.leave_out("jit-4-b01-2B", [3, 9])
+        printed = run_judge(self.out)[1]
+        self.assertIn("left out: jit 4 arm B setitimer-periodic repetition 0: 2 samples", printed)
+        self.assertEqual(row(self.rows(), "p50", "setitimer-periodic")["missing"], 2)
+
+    def test_no_verdict_where_the_left_out_value_could_change_it(self) -> None:
+        comparison(self.out)
+        self.leave_out("jit-4-b01-2B", [57])
+        maximum = row(self.rows(), "max", "setitimer-periodic")
+        median = row(self.rows(), "p50", "setitimer-periodic")
+        self.assertEqual((maximum["bound"], maximum["change"]), ("UNDECIDED", "NONE"))
+        self.assertEqual((median["bound"], median["change"]), ("WITHIN", "NONE"))
+        status, printed = run_judge(self.out)
+        self.assertEqual(status, judge.INCONCLUSIVE, printed)
+        self.assertIn("setitimer-periodic max UNDECIDED", printed)
+
+    def test_a_shift_that_holds_whatever_was_left_out_still_fails(self) -> None:
+        comparison(self.out, later(2))
+        self.leave_out("jit-4-b01-2B", [57])
+        median = row(self.rows(), "p50", "setitimer-periodic")
+        self.assertEqual((median["bound"], median["change"]), ("EXCEEDS", "WORSE"))
+        self.assertEqual(run_judge(self.out)[0], judge.FAIL)
+
+    def test_a_verdict_over_too_many_open_blocks_is_not_worked_out(self) -> None:
+        differences = [0.0] * (judge.MAX_OPEN_BLOCKS + 1)
+        self.assertEqual(judge.robust_verdicts(differences, differences), ("WITHIN", "NONE"))
+        higher = [1.0] * len(differences)
+        self.assertEqual(judge.robust_verdicts(differences, higher), ("UNDECIDED", "NONE"))
+        self.assertEqual(judge.robust_verdicts(differences[:2], higher[:2])[0], "WITHIN")
+
+    def test_every_repetition_and_the_end_line_must_be_there(self) -> None:
+        probe, trace = synthetic(reps=1)
+        meta = {"arm": "A", "block": 1, "position": 1, "engine": "jit", "cpus": 4, "reps": 1}
+        for held, wanted, problem in (
+            (probe, 2, "end line"),
+            (probe.replace("E 1 4", "E 2 4"), 2, "repetitions"),
+            (probe.replace("E 1 4\n", ""), 1, "end"),
+            (probe.replace("E 1 4", "E 1 2"), 1, "end line"),
+        ):
+            with self.subTest(problem=problem), self.assertRaisesRegex(judge.Invalid, problem):
+                judge.judge_boot(held, trace, {**meta, "reps": wanted})
+
+    def test_the_trace_must_cover_the_run(self) -> None:
+        probe, trace = synthetic(reps=1)
+        meta = {"arm": "A", "block": 1, "position": 1, "engine": "jit", "cpus": 4, "reps": 1}
+        lines = trace.splitlines()
+        first, last = lines[0], lines[-1]
+        judge.judge_boot(probe, trace, meta)
+        for held, problem in (
+            (lines[1:], "marker"),
+            (lines[:-1], "marker"),
+            ([marker(101_000_000_000, "tl-start"), *lines[1:]], "cover"),
+            ([first, *lines[1:-1], marker(101_000_000_000, "tl-end")], "cover"),
+        ):
+            with self.subTest(problem=problem), self.assertRaisesRegex(judge.Invalid, problem):
+                judge.judge_boot(probe, "\n".join(held) + "\n", meta)
+        self.assertIn("tl-end", last)
+
+    def test_every_cpu_must_report_that_nothing_was_lost(self) -> None:
+        good = run_report()
+        judge.check_trace_run(good, 4)
+        three = run_report(3)
+        for name, bad in {
+            "probe": good.replace("probe=0", "probe=21"),
+            "clock": good.replace("[mono]\n", ""),
+            "copy": good.replace("cat=0", "cat=1"),
+            "overrun": good.replace("overrun: 0\ncommit", "overrun: 4\ncommit", 1),
+            "commit overrun": good.replace("commit overrun: 0", "commit overrun: 2", 1),
+            "dropped": good.replace("dropped events: 0", "dropped events: 1", 1),
+            "a CPU is missing": three,
+            "a counter is missing": good.replace("dropped events: 0\n", "", 1),
+            "another CPU lost": good.replace(
+                "tl-done",
+                "cpustats cpu4\noverrun: 1\ncommit overrun: 0\ndropped events: 0\ntl-done",
+            ),
+            "the script stopped": good.replace("tl-done\n", ""),
+        }.items():
+            with self.subTest(name), self.assertRaises(judge.Invalid):
+                judge.check_trace_run(bad, 4)
+
+    def test_the_runs_report_is_checked_again_at_judgement(self) -> None:
+        comparison(self.out)
+        rewrite(
+            self.out / "jit-4-b01-2B" / "run.txt",
+            lambda held: held.replace("dropped events: 0", "dropped events: 7", 1),
+        )
+        status, printed = run_judge(self.out)
+        self.assertEqual(status, judge.INCONCLUSIVE, printed)
+        self.assertIn("lost events", printed)
+
+
+class CollectTests(TemporaryComparison):
+    """The traced run on a guest that answers as told."""
+
+    def collect(self, output: str, returncode: int = 0) -> None:
+        class Guest:
+            def adb_run(self, *arguments: str, timeout: float = 30):
+                if arguments[0] == "pull":
+                    Path(arguments[2]).write_text("pulled")
+                    return SimpleNamespace(returncode=0, stdout="")
+                return SimpleNamespace(returncode=returncode, stdout=output)
+
+        runner.collect(Guest(), SimpleNamespace(reps=1, spinner="syscall"), self.out, 4)
+
+    def test_a_good_run_is_pulled(self) -> None:
+        self.collect(run_report())
+        self.assertEqual((self.out / "trace.txt").read_text(), "pulled")
+        self.assertEqual((self.out / "run.txt").read_text(), run_report())
+
+    def test_adb_and_the_trace_steps_must_succeed(self) -> None:
+        with self.assertRaisesRegex(runner.Failure, "exited 1"):
+            self.collect(run_report(), 1)
+        with self.assertRaises(runner.TraceFailed):
+            self.collect(run_report(3))
+        with self.assertRaises(runner.BootFailed) as raised:
+            self.collect(run_report().replace("probe=0", "probe=32"))
+        self.assertEqual(raised.exception.category, "guest")
+        self.assertFalse((self.out / "probe.txt").exists())
+
+
+class ProbeSpinnerTests(unittest.TestCase):
+    """The probe itself, built for the host on a stand-in for its system calls."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        compiler = shutil.which("c++")
+        if not compiler:
+            raise unittest.SkipTest("no host C++ compiler")
+        temporary = tempfile.TemporaryDirectory(prefix="timer-probe-")
+        cls.addClassCleanup(temporary.cleanup)
+        cls.shim = Path(temporary.name) / "shim"
+        subprocess.run(
+            [
+                compiler,
+                "-std=c++20",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-DTIMER_PROBE_HOST_TEST",
+                str(INTEGRATION.parent / "kernel/timer_latency_probe.cpp"),
+                str(Path(__file__).with_name("timer_probe_shim.cpp")),
+                "-o",
+                str(cls.shim),
+            ],
+            stdin=subprocess.DEVNULL,
+            timeout=180,
+            check=True,
+        )
+
+    def probe(self, *fault: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [str(self.shim), *fault],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    def test_spinners_in_order_let_the_probe_start(self) -> None:
+        result = self.probe()
+        # The stand-in has no timers: the first one is where it stops.
+        self.assertEqual(result.returncode, 12)
+        self.assertRegex(result.stdout, r"^P \d+ 2\n$")
+
+    def test_a_spinner_that_never_reports_stops_the_probe(self) -> None:
+        result = self.probe("affinity")
+        self.assertEqual((result.returncode, result.stdout), (31, ""))
+
+    def test_a_spinner_that_ended_stops_the_probe(self) -> None:
+        self.assertEqual(self.probe("exit").returncode, 32)
+
+
 class RefusalTests(TemporaryComparison):
     def change(self, name: str, **fields) -> None:
         path = self.out / name / "boot.json"
@@ -587,6 +807,7 @@ class ComparisonRunnerTests(TemporaryComparison):
             problem, self.problem = self.problem, None
             raise problem
         probe, trace = synthetic(reps=1)
+        (work / "run.txt").write_text(run_report())
         (work / "probe.txt").write_text(probe)
         with gzip.open(work / "trace.txt.gz", "wt") as stream:
             stream.write(trace)
@@ -702,27 +923,15 @@ class RunnerTests(unittest.TestCase):
                 "sched/sched_switch/enable",
                 "sched/sched_waking/enable",
                 "echo 1 > /sys/kernel/tracing/tracing_on",
+                "echo tl-start > /sys/kernel/tracing/trace_marker",
                 f"{runner.PROBE_PATH} 5 syscall",
+                "echo tl-end > /sys/kernel/tracing/trace_marker",
                 "echo 0 > /sys/kernel/tracing/tracing_on; grep",
+                "per_cpu/cpu*",
+                "echo tl-done",
             )
         ]
         self.assertEqual(order, sorted(order))
-
-    def test_a_run_that_lost_events_or_failed_is_refused(self) -> None:
-        good = (
-            "probe=0\n[mono]\ncat=0\nentries: 9\noverrun: 0\ncommit overrun: 0\ndropped events: 0\n"
-        )
-        runner.check_trace_run(good)
-        for bad in (
-            good.replace("probe=0", "probe=21"),
-            good.replace("[mono]\n", ""),
-            good.replace("cat=0", "cat=1"),
-            good.replace("overrun: 0\ncommit", "overrun: 4\ncommit"),
-            good.replace("dropped events: 0", "dropped events: 1"),
-            "probe=0\n[mono]\ncat=0\n",
-        ):
-            with self.subTest(bad=bad), self.assertRaises(runner.Failure):
-                runner.check_trace_run(bad)
 
     def test_the_guest_is_waited_for_until_two_idle_windows(self) -> None:
         class Guest:

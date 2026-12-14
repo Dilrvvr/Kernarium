@@ -11,11 +11,17 @@
 // Output, one line each:
 //   P <tid> <cpus>
 //   S <rep> <kind> <index> <deadline> <stamp> <count> <uncertainty>
+//   E <reps> <cpus>
+// P follows once every spinner has reported that it holds its CPU and policy,
+// and E only when every one of them still ran at the end.
 // Times are in nanoseconds. <kind> is 0 timerfd one-shot, 1 timerfd periodic,
 // 2 nanosleep, 3 setitimer one-shot, 4 setitimer periodic. <uncertainty> is
 // the width of the window the deadline was read in (0 when the deadline is an
 // absolute argument, -1 when the interval timer could not be read and the
 // deadline is the one implied by the previous one).
+//
+// tests/tooling/android/timer_probe_shim.cpp builds this file for the host, on
+// a stand-in for the system calls, to check the handling of the spinners.
 
 using u64 = unsigned long;
 
@@ -26,14 +32,22 @@ constexpr long sys_read = 63, sys_write = 64, sys_close = 57, sys_ppoll = 73, sy
                sys_getaffinity = 123, sys_setscheduler = 119, sys_kill = 129, sys_sigprocmask = 135,
                sys_sigtimedwait = 137, sys_getppid = 173, sys_gettid = 178, sys_clone = 220,
                sys_wait4 = 260, sys_setitimer = 103, sys_getitimer = 102, sys_timerfd_create = 85,
-               sys_timerfd_settime = 86;
+               sys_timerfd_settime = 86, sys_pipe2 = 59;
 constexpr long clock_monotonic = 1, sig_alarm = 14, sig_child = 17, sig_kill = 9, sched_idle = 5,
-               abs_time = 1, nonblock = 04000, error_again = 11;
+               abs_time = 1, nonblock = 04000, error_again = 11, no_hang = 1;
 constexpr long second = 1000000000, millisecond = 1000000, microsecond = 1000;
 constexpr long period = 11 * millisecond;
+constexpr long ready_limit = 5 * second;
 constexpr int samples = 96, max_cpus = 64;
 constexpr u64 alarm_set = 1UL << (sig_alarm - 1);
 
+#ifdef TIMER_PROBE_HOST_TEST
+extern "C" long probe_test_call(long number, long a, long b, long c, long d, long e);
+
+long call(long number, long a = 0, long b = 0, long c = 0, long d = 0, long e = 0) {
+    return probe_test_call(number, a, b, c, d, e);
+}
+#else
 long call(long number, long a = 0, long b = 0, long c = 0, long d = 0, long e = 0) {
     register long x0 asm("x0") = a;
     register long x1 asm("x1") = b;
@@ -44,6 +58,7 @@ long call(long number, long a = 0, long b = 0, long c = 0, long d = 0, long e = 
     asm volatile("svc 0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x8) : "memory");
     return x0;
 }
+#endif
 
 template <typename T> long address(T* pointer) {
     return reinterpret_cast<long>(pointer);
@@ -249,6 +264,29 @@ void interval_rows(long rep, bool periodic) {
         call(sys_getppid);
 }
 
+// Waits, no longer than ready_limit, for a byte from every spinner.
+void wait_for_spinners(int descriptor, long count) {
+    const long limit = now() + ready_limit;
+    long ready = 0;
+    while (ready < count) {
+        const long left = limit - now();
+        require(left > 0, 31);
+        PollEntry entry{descriptor, 1, 0};
+        const TimeSpec timeout = nanoseconds(left);
+        require(call(sys_ppoll, address(&entry), 1, address(&timeout)) == 1, 31);
+        char bytes[max_cpus];
+        const long got = call(sys_read, descriptor, address(bytes), count - ready);
+        require(got > 0, 31);
+        ready += got;
+    }
+}
+
+// A spinner that ended no longer keeps its CPU busy: the run gives no evidence.
+void check_spinners() {
+    int status = 0;
+    require(call(sys_wait4, -1, address(&status), no_hang) == 0, 32);
+}
+
 long parse(const char* text) {
     long value = 0;
     for (; *text >= '0' && *text <= '9'; ++text)
@@ -268,6 +306,8 @@ extern "C" [[noreturn]] void probe_main(long* stack) {
     require(call(sys_getaffinity, 0, sizeof(eligible), address(&eligible)) > 0, 24);
     require(eligible != 0 && reps > 0, 25);
     long cpus = 0;
+    int ready[2] = {-1, -1};
+    require(call(sys_pipe2, address(ready)) == 0, 31);
     for (u64 remaining = eligible; remaining; remaining &= remaining - 1) {
         const u64 cpu = remaining & -remaining;
         const long pid = call(sys_clone, sig_child);
@@ -277,6 +317,8 @@ extern "C" [[noreturn]] void probe_main(long* stack) {
             const int priority = 0;
             require(call(sys_setaffinity, 0, sizeof(cpu), address(&cpu)) == 0, 27);
             require(call(sys_setscheduler, 0, sched_idle, address(&priority)) == 0, 28);
+            const char report = 'r';
+            require(call(sys_write, ready[1], address(&report), 1) == 1, 31);
             spin(compute);
         }
         spinners[spinner_count++] = pid;
@@ -285,21 +327,32 @@ extern "C" [[noreturn]] void probe_main(long* stack) {
     const u64 first = eligible & -eligible;
     require(call(sys_setaffinity, 0, sizeof(first), address(&first)) == 0, 29);
     require(call(sys_sigprocmask, 0, address(&alarm_set), 0, sizeof(alarm_set)) == 0, 30);
+    wait_for_spinners(ready[0], cpus);
     const long header[] = {call(sys_gettid), cpus};
     emit('P', header, 2);
     for (long rep = 0; rep < reps; ++rep) {
+        check_spinners();
         timerfd_rows(rep, false);
+        check_spinners();
         timerfd_rows(rep, true);
+        check_spinners();
         sleep_rows(rep);
+        check_spinners();
         interval_rows(rep, false);
+        check_spinners();
         interval_rows(rep, true);
     }
+    check_spinners();
+    const long trailer[] = {reps, cpus};
+    emit('E', trailer, 2);
     finish(0);
 }
 
+#ifndef TIMER_PROBE_HOST_TEST
 asm(".global _start\n"
     ".type _start, %function\n"
     "_start:\n"
     "    mov x0, sp\n"
     "    and sp, x0, #-16\n"
     "    b probe_main\n");
+#endif

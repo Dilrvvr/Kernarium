@@ -25,6 +25,15 @@ differences decides the bound of BOUND_NS added latency:
 
 and the change: BETTER below zero, WORSE above zero, NONE around zero.
 
+A sample whose deadline is not known (the interval timer could not be read, or
+only to a window wider than UNCERTAINTY_LIMIT_NS or an inconsistent one) is
+left out and reported.  A verdict stands only if it holds whatever the left-out
+values were, from none late at all to MISSING_HIGH_NS.
+
+A boot is judged only when its run completed: the probe's every repetition and
+its end line, a trace that covers the run from the start marker to the end one,
+and no lost event on any CPU.
+
 A directory holds one comparison, planned before its first boot in
 manifest.json: the arms, the cells (engine and vCPU count), the blocks of each
 cell, the required statistics and every other input.  Every boot must match the
@@ -47,6 +56,7 @@ from __future__ import annotations
 
 import dataclasses
 import gzip
+import itertools
 import json
 import math
 import pathlib
@@ -69,9 +79,13 @@ BOUND_NS = 1_000_000
 # The trace is stamped in microseconds, the probe in nanoseconds.
 CLOCK_TOLERANCE_NS = 3_000
 # An interval timer's deadline that is known less well than this leaves its
-# sample out, and a boot with a larger share of them out cannot be judged.
+# sample out.
 UNCERTAINTY_LIMIT_NS = 100_000
-LEFT_OUT_SHARE = 0.01
+# The most a left-out sample can have been late: the probe gives a timer no
+# longer before it stops.
+MISSING_HIGH_NS = 2_000_000_000
+# Beyond this many blocks with a left-out value a verdict is not worked out.
+MAX_OPEN_BLOCKS = 12
 STATISTICS = ("max", "p99", "p95", "p50")
 # Two-sided 95% Student t quantiles by degrees of freedom.
 T95 = {
@@ -157,19 +171,37 @@ class Boot:
     lateness: dict
     # kind -> ns, the largest lateness of any sample
     peak: dict
+    # kind -> statistic -> (low, high) ns, the latency's range over every value
+    # a left-out sample can have had
+    bounds: dict
+    # (kind, rep) -> the number of left-out samples
+    missing: dict
     uname: str = ""
 
 
-def parse_probe(text: str) -> tuple[int, int, list[Sample]]:
-    """The probe's thread id, CPU count and samples."""
+def known(sample: Sample) -> bool:
+    """Whether the sample's deadline is known: -1 and every other negative
+    window is an interval timer that could not be read consistently."""
+    return 0 <= sample.uncertainty <= UNCERTAINTY_LIMIT_NS
+
+
+def parse_probe(text: str, repetitions: int) -> tuple[int, int, list[Sample]]:
+    """The probe's thread id, CPU count and samples of the repetitions asked."""
     header = re.search(r"^P (\d+) (\d+)\s*$", text, re.M)
     if not header:
         raise Invalid("the probe printed no header")
+    trailer = re.search(r"^E (\d+) (\d+)\s*$", text, re.M)
+    if not trailer:
+        raise Invalid("the probe did not reach its end")
+    if (int(trailer[1]), int(trailer[2])) != (repetitions, int(header[2])):
+        raise Invalid("the probe's end line does not fit its run")
     samples = [
         Sample(*map(int, fields.split()))
         for fields in re.findall(r"^S ((?:-?\d+ ){6}-?\d+)\s*$", text, re.M)
     ]
     reps = sorted({sample.rep for sample in samples})
+    if reps != list(range(repetitions)):
+        raise Invalid(f"the probe ran repetitions {reps}, not {repetitions}")
     for rep in reps:
         for kind in range(len(KINDS)):
             found = [s.index for s in samples if s.rep == rep and s.kind == kind]
@@ -177,14 +209,44 @@ def parse_probe(text: str) -> tuple[int, int, list[Sample]]:
                 raise Invalid(
                     f"rep {rep} {KINDS[kind]}: {len(found)} samples, not {SAMPLES} in order"
                 )
-    if not reps:
-        raise Invalid("the probe printed no samples")
     return int(header[1]), int(header[2]), samples
 
 
 TRACE_LINE = re.compile(
     r"^\s*.+-(\d+)\s+\[(\d+)\]\s+\S+\s+(\d+)\.(\d{6}): (sched_switch|sched_waking): (.*)$"
 )
+
+
+MARKER_LINE = re.compile(r"\s(\d+)\.(\d{6}): tracing_mark_write: (tl-start|tl-end)\s*$")
+
+
+def trace_markers(lines) -> tuple[int, int]:
+    """When the run's start and end markers were written."""
+    found = {}
+    for line in lines:
+        match = MARKER_LINE.search(line)
+        if match:
+            found[match[3]] = int(match[1]) * 1_000_000_000 + int(match[2]) * 1_000
+    if set(found) != {"tl-start", "tl-end"}:
+        raise Invalid("the trace lacks its start or its end marker")
+    return found["tl-start"], found["tl-end"]
+
+
+def check_trace_run(output: str, cpus: int) -> None:
+    """The traced run's own report: every step succeeded and no CPU lost an
+    event.  Every CPU of the guest must report its counters."""
+    for wanted in ("probe=0", "[mono]", "cat=0", "tl-done"):
+        if wanted not in output.split():
+            raise Invalid(f"the traced run did not report {wanted}: {output[-800:]}")
+    parts = re.split(r"^cpustats (cpu\d+)\s*$", output, flags=re.M)
+    stats = dict(zip(parts[1::2], parts[2::2], strict=True))
+    for cpu in sorted({f"cpu{number}" for number in range(cpus)} | set(stats)):
+        for counter in ("overrun", "commit overrun", "dropped events"):
+            value = re.search(rf"^{counter}: (\d+)", stats.get(cpu, ""), re.M)
+            if not value:
+                raise Invalid(f"the traced run did not report {counter} of {cpu}")
+            if int(value[1]):
+                raise Invalid(f"the trace of {cpu} lost events: {counter} {value[1]}")
 
 
 def parse_trace(lines, tid: int) -> list[tuple[int, str]]:
@@ -246,7 +308,7 @@ def split_samples(samples: list[Sample], states: list[tuple[int, str]]) -> list[
     for sample in samples:
         start, end = sample.deadline, sample.stamp
         slack = CLOCK_TOLERANCE_NS + max(sample.uncertainty, 0)
-        if sample.uncertainty <= UNCERTAINTY_LIMIT_NS and end < start - slack:
+        if known(sample) and end < start - slack:
             raise Early(f"a stamp {start - end} ns before its deadline")
         while waking_at < len(wakings) and wakings[waking_at] < start - CLOCK_TOLERANCE_NS:
             waking_at += 1
@@ -263,7 +325,7 @@ def split_samples(samples: list[Sample], states: list[tuple[int, str]]) -> list[
             scan += 1
         lateness = end - start
         latency = lateness - scheduling
-        if sample.uncertainty <= UNCERTAINTY_LIMIT_NS and latency < -slack:
+        if known(sample) and latency < -slack:
             raise Invalid(f"a latency of {latency} ns: the clocks of probe and trace differ")
         result.append(Split(lateness, scheduling, latency, delivery))
     return result
@@ -300,23 +362,46 @@ def read_text(path: pathlib.Path) -> str:
     return path.read_text(errors="replace")
 
 
+def bounded_statistics(samples: list[Sample], values: list[int], kind: int) -> tuple[dict, dict]:
+    """The statistics of one kind's known values, and the range of each over
+    every value the left-out samples can have had."""
+
+    def assume(missing: int) -> dict:
+        assumed = [v if known(s) else missing for s, v in zip(samples, values, strict=True)]
+        return boot_statistics(samples, assumed, kind)
+
+    low, high = assume(0), assume(MISSING_HIGH_NS)
+    kept = [(s, v) for s, v in zip(samples, values, strict=True) if known(s) and s.kind == kind]
+    point = boot_statistics(*map(list, zip(*kept, strict=True)), kind) if kept else high
+    return point, {name: (low[name], high[name]) for name in STATISTICS}
+
+
 def judge_boot(probe: str, trace: str, meta: dict) -> Boot:
     """One boot's statistics from the probe's output and the trace."""
-    tid, cpus, samples = parse_probe(probe)
+    tid, cpus, samples = parse_probe(probe, meta["reps"])
     if cpus != meta["cpus"]:
         raise Invalid(f"the probe ran on {cpus} CPUs, not {meta['cpus']}")
-    splits = split_samples(samples, parse_trace(trace.splitlines(), tid))
-    kept = [i for i, s in enumerate(samples) if s.uncertainty <= UNCERTAINTY_LIMIT_NS]
-    if len(samples) - len(kept) > LEFT_OUT_SHARE * len(samples):
-        raise Invalid(f"{len(samples) - len(kept)} of {len(samples)} deadlines are uncertain")
-    samples, splits = [samples[i] for i in kept], [splits[i] for i in kept]
-    tables = {
-        name: {
-            kind: boot_statistics(samples, [getattr(split, name) for split in splits], kind)
-            for kind in range(len(KINDS))
-        }
-        for name in ("latency", "scheduling", "lateness")
-    }
+    lines = trace.splitlines()
+    begun, ended = trace_markers(lines)
+    if begun > min(s.deadline for s in samples) or ended + CLOCK_TOLERANCE_NS < max(
+        s.stamp for s in samples
+    ):
+        raise Invalid("the trace does not cover the run from its first sample to its last")
+    splits = split_samples(samples, parse_trace(lines, tid))
+    tables, bounds = {}, {}
+    for name in ("latency", "scheduling", "lateness"):
+        values = [getattr(split, name) for split in splits]
+        tables[name] = {}
+        for kind in range(len(KINDS)):
+            tables[name][kind], ranges = bounded_statistics(samples, values, kind)
+            if name == "latency":
+                bounds[kind] = ranges
+    missing, peak = {}, dict.fromkeys(range(len(KINDS)), 0)
+    for sample, split in zip(samples, splits, strict=True):
+        if known(sample):
+            peak[sample.kind] = max(peak[sample.kind], split.lateness)
+        else:
+            missing[sample.kind, sample.rep] = missing.get((sample.kind, sample.rep), 0) + 1
     return Boot(
         arm=meta["arm"],
         block=meta["block"],
@@ -324,20 +409,16 @@ def judge_boot(probe: str, trace: str, meta: dict) -> Boot:
         engine=meta["engine"],
         cpus=meta["cpus"],
         uname=meta.get("uname", ""),
-        peak={
-            kind: max(
-                split.lateness
-                for sample, split in zip(samples, splits, strict=True)
-                if sample.kind == kind
-            )
-            for kind in range(len(KINDS))
-        },
+        peak=peak,
+        bounds=bounds,
+        missing=missing,
         **tables,
     )
 
 
 def load_boot(directory: pathlib.Path) -> Boot:
     meta = json.loads((directory / "boot.json").read_text())
+    check_trace_run((directory / "run.txt").read_text(errors="replace"), meta["cpus"])
     trace = directory / "trace.txt.gz"
     return judge_boot((directory / "probe.txt").read_text(), read_text(trace), meta)
 
@@ -390,6 +471,30 @@ def mean_difference(boots: list[Boot], table: str, kind: int, statistic: str) ->
     return block_differences(boots, lambda boot: getattr(boot, table)[kind][statistic])
 
 
+def robust_verdicts(lows: list[float], highs: list[float]) -> tuple[str, str]:
+    """The bound and change verdicts that hold for every block difference
+    between its low and its high.  The interval's upper end is convex and its
+    lower end concave in the differences, so their extremes are at the corners."""
+    if sum(low != high for low, high in zip(lows, highs, strict=True)) > MAX_OPEN_BLOCKS:
+        return "UNDECIDED", "NONE"
+    choices = [{low, high} for low, high in zip(lows, highs, strict=True)]
+    ends = [interval(list(corner))[1:] for corner in itertools.product(*choices)]
+    lowest, highest = min(low for low, _ in ends), max(high for _, high in ends)
+    return bound_verdict(lowest, highest), change_verdict(lowest, highest)
+
+
+def box_differences(boots: list[Boot], kind: int, statistic: str) -> tuple[list, list]:
+    """Each block difference's least and greatest value over the left-out ones."""
+
+    def differences(of_b: int, of_a: int) -> list[float]:
+        return block_differences(
+            boots,
+            lambda boot: boot.bounds[kind][statistic][of_b if boot.arm == "B" else of_a],
+        )
+
+    return differences(0, 1), differences(1, 0)
+
+
 def judge_row(boots: list[Boot], kind: int, statistic: str) -> dict | None:
     """The row of one kind and statistic, or None with fewer than two blocks."""
     differences = mean_difference(boots, "latency", kind, statistic)
@@ -399,15 +504,16 @@ def judge_row(boots: list[Boot], kind: int, statistic: str) -> dict | None:
     scheduling = statistics.mean(mean_difference(boots, "scheduling", kind, statistic))
     lateness = statistics.mean(mean_difference(boots, "lateness", kind, statistic))
     blocks = complete_blocks(boots)
-    peaks = {
-        arm: max(b.peak[kind] for b in boots if b.block in blocks and b.arm == arm) for arm in "AB"
-    }
+    judged = [b for b in boots if b.block in blocks]
+    peaks = {arm: max(b.peak[kind] for b in judged if b.arm == arm) for arm in "AB"}
+    bound, change = robust_verdicts(*box_differences(boots, kind, statistic))
     return {
         "engine": boots[0].engine,
         "cpus": boots[0].cpus,
         "kind": KINDS[kind],
         "statistic": statistic,
         "blocks": len(differences),
+        "missing": sum(n for b in judged for (k, _), n in b.missing.items() if k == kind),
         "mean_ms": mean / 1e6,
         "low_ms": low / 1e6,
         "high_ms": high / 1e6,
@@ -415,8 +521,8 @@ def judge_row(boots: list[Boot], kind: int, statistic: str) -> dict | None:
         "lateness_mean_ms": lateness / 1e6,
         "peak_a_ms": peaks["A"] / 1e6,
         "peak_b_ms": peaks["B"] / 1e6,
-        "bound": bound_verdict(low, high),
-        "change": change_verdict(low, high),
+        "bound": bound,
+        "change": change,
     }
 
 
@@ -535,6 +641,19 @@ class Verdict:
     notes: list[str]
 
 
+def left_out(boots: list[Boot]) -> list[str]:
+    """The left-out samples, per cell, arm, timer kind and repetition."""
+    counts: dict = {}
+    for boot in boots:
+        for (kind, rep), number in boot.missing.items():
+            key = boot.engine, boot.cpus, boot.arm, kind, rep
+            counts[key] = counts.get(key, 0) + number
+    return [
+        f"left out: {engine} {cpus} arm {arm} {KINDS[kind]} repetition {rep}: {number} samples"
+        for (engine, cpus, arm, kind, rep), number in sorted(counts.items())
+    ]
+
+
 def judge_comparison(
     manifest: dict, boots: list[Boot], attempts: list[dict], exploratory: bool = False
 ) -> Verdict:
@@ -563,7 +682,7 @@ def judge_comparison(
                     failed.append(f"{name} EXCEEDS")
                 elif row["bound"] != "WITHIN":
                     open_.append(f"{name} {row['bound']}")
-    notes = []
+    notes = left_out(boots)
     for attempt in attempts:
         if attempt.get("event") != "failed":
             continue

@@ -116,6 +116,10 @@ def build_probe(clang: str, lld: str, scratch: pathlib.Path) -> pathlib.Path:
     return out
 
 
+class TraceFailed(Failure):
+    """The traced run's own evidence is bad: a failure of the harness."""
+
+
 class BootFailed(Exception):
     """A boot that gave no evidence.  `category` is "fatal" (the guest showed a
     fault), "guest" (the guest failed some other way) or "harness"."""
@@ -242,15 +246,32 @@ def wait_until_quiet(guest) -> tuple[float, float]:
 
 
 def trace_script(reps: int, spinner: str) -> str:
+    """The traced run: the probe between a start and an end marker, then the
+    trace and every CPU's counters.  Any step but the probe's own that fails
+    ends the script before its last line."""
     enable = "; ".join(f"echo 1 > {TRACING}/events/{event}/enable" for event in EVENTS)
-    return (
-        f"set -e; echo 0 > {TRACING}/tracing_on; echo mono > {TRACING}/trace_clock; "
-        f"echo {BUFFER_KB} > {TRACING}/buffer_size_kb; {enable}; : > {TRACING}/trace; "
-        f"echo 1 > {TRACING}/tracing_on; set +e; "
-        f"{PROBE_PATH} {reps} {spinner} > {PROBE_PATH}.txt; echo probe=$?; "
-        f"echo 0 > {TRACING}/tracing_on; grep -o '\\[mono\\]' {TRACING}/trace_clock; "
-        f"cat {TRACING}/trace > {PROBE_PATH}.trace; echo cat=$?; "
-        f"cat {TRACING}/per_cpu/cpu*/stats"
+    return "; ".join(
+        (
+            "set -e",
+            f"echo 0 > {TRACING}/tracing_on",
+            f"echo mono > {TRACING}/trace_clock",
+            f"echo {BUFFER_KB} > {TRACING}/buffer_size_kb",
+            enable,
+            f": > {TRACING}/trace",
+            f"echo 1 > {TRACING}/tracing_on",
+            f"echo tl-start > {TRACING}/trace_marker",
+            "set +e",
+            f"{PROBE_PATH} {reps} {spinner} > {PROBE_PATH}.txt",
+            "echo probe=$?",
+            "set -e",
+            f"echo tl-end > {TRACING}/trace_marker",
+            f"echo 0 > {TRACING}/tracing_on",
+            f"grep -o '\\[mono\\]' {TRACING}/trace_clock",
+            f"cat {TRACING}/trace > {PROBE_PATH}.trace",
+            "echo cat=$?",
+            f'for c in {TRACING}/per_cpu/cpu*; do echo "cpustats ${{c##*/}}"; cat $c/stats; done',
+            "echo tl-done",
+        )
     )
 
 
@@ -261,15 +282,6 @@ def check_probe_status(output: str) -> None:
         if fault:
             raise BootFailed("fatal", fault)
         raise BootFailed("guest", f"the probe exited with status {status[1]}")
-
-
-def check_trace_run(output: str) -> None:
-    for wanted in ("probe=0", "[mono]", "cat=0"):
-        if wanted not in output.split():
-            raise Failure(f"the traced run did not report {wanted}: {output[-800:]}")
-    lost = re.findall(r"^(?:commit )?(?:overrun|dropped events): (\d+)", output, re.M)
-    if not lost or any(int(v) for v in lost):
-        raise Failure(f"the trace lost events: {output[-800:]}")
 
 
 def keep_guest_log(guest, private: pathlib.Path, work: pathlib.Path) -> str | None:
@@ -291,6 +303,24 @@ def pull(guest, remote: str, local: pathlib.Path) -> None:
     result = guest.adb_run("pull", remote, str(local), timeout=180)
     if result.returncode != 0:
         raise Failure(f"pull {remote} failed: {result.stdout[-500:]}")
+
+
+def collect(guest, options, work: pathlib.Path, cpus: int) -> None:
+    """Runs the probe under the trace and keeps the run's report, the probe's
+    output and the trace.  Every adb step must succeed."""
+    result = guest.adb_run(
+        "shell", trace_script(options.reps, options.spinner), timeout=60 + 30 * options.reps
+    )
+    (work / "run.txt").write_text(result.stdout)
+    check_probe_status(result.stdout)
+    if result.returncode != 0:
+        raise Failure(f"the traced run exited {result.returncode}: {result.stdout[-800:]}")
+    try:
+        timer_latency.check_trace_run(result.stdout, cpus)
+    except timer_latency.Invalid as problem:
+        raise TraceFailed(str(problem)) from problem
+    pull(guest, f"{PROBE_PATH}.txt", work / "probe.txt")
+    pull(guest, f"{PROBE_PATH}.trace", work / "trace.txt")
 
 
 def run_boot(options, adb: str, probe: pathlib.Path, directory: pathlib.Path, meta: dict) -> None:
@@ -332,18 +362,7 @@ def run_boot(options, adb: str, probe: pathlib.Path, directory: pathlib.Path, me
         if pushed.returncode != 0:
             raise Failure(f"push failed: {pushed.stdout[-500:]}")
         guest.shell(f"chmod 755 {PROBE_PATH}")
-        stage = "guest"
-        output = guest.adb_run(
-            "shell",
-            trace_script(options.reps, options.spinner),
-            timeout=60 + 30 * options.reps,
-        ).stdout
-        (work / "run.txt").write_text(output)
-        check_probe_status(output)
-        stage = "harness"
-        check_trace_run(output)
-        pull(guest, f"{PROBE_PATH}.txt", work / "probe.txt")
-        pull(guest, f"{PROBE_PATH}.trace", work / "trace.txt")
+        collect(guest, options, work, meta["cpus"])
         stage = "guest"
         guest.alive()
         fault = keep_guest_log(guest, private, work)
@@ -364,7 +383,8 @@ def run_boot(options, adb: str, probe: pathlib.Path, directory: pathlib.Path, me
         fault = keep_guest_log(guest, private, work)
         if fault:
             raise BootFailed("fatal", f"the guest logged: {fault}; {reason}") from problem
-        raise BootFailed(stage, reason) from problem
+        category = "harness" if isinstance(problem, TraceFailed) else stage
+        raise BootFailed(category, reason) from problem
     finally:
         try:
             if guest is not None:
