@@ -1511,6 +1511,26 @@ class LifecycleTests(TemporaryComparison):
         held = json.loads((self.comparison / "guest.json").read_text())
         shutil.rmtree(held["private"], ignore_errors=True)
 
+    def test_a_guest_fault_outlives_a_stop_that_raises(self) -> None:
+        class Faulty(BootingGuest):
+            def log_text(self) -> str:
+                return "rcu: INFO: rcu_sched detected stalls on CPUs/tasks:\n"
+
+        def start_guest(_options, _adb, _private, on_start, spawning):
+            with spawning():
+                process = self.sleeper()
+                on_start(process, "127.0.0.1:1")
+            return Faulty(process)
+
+        def refused(_process):
+            raise PermissionError(1, "Operation not permitted")
+
+        status, printed = self.run_runner(start_guest, refused)
+        self.assertEqual(status, judge.FAIL, printed)
+        self.assertEqual(judge.load_attempts(self.comparison)[-1]["category"], "fatal")
+        held = json.loads((self.comparison / "guest.json").read_text())
+        shutil.rmtree(held["private"], ignore_errors=True)
+
 
 class RunnerTests(unittest.TestCase):
     def test_arm_b_is_arm_a_unless_named(self) -> None:

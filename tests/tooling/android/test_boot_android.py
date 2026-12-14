@@ -1071,25 +1071,45 @@ class BootAndroidTests(unittest.TestCase):
         self.assertTrue(popen.call_args.kwargs["start_new_session"])
 
     def test_guest_that_leads_no_group_is_still_stopped(self) -> None:
-        guest = mock.Mock()
-        guest.pid = 123
-        guest.poll.return_value = None
-        guest.wait.side_effect = (
-            subprocess.TimeoutExpired("guest", 10),
-            subprocess.TimeoutExpired("guest", 5),
-            0,
-        )
-        with mock.patch.object(boot_android.os, "killpg", side_effect=ProcessLookupError):
-            boot_android.stop_guest(guest)
-        self.assertEqual(
-            guest.send_signal.call_args_list,
-            [
-                mock.call(boot_android.signal.SIGINT),
-                mock.call(boot_android.signal.SIGTERM),
-                mock.call(boot_android.signal.SIGKILL),
-            ],
-        )
-        self.assertEqual(guest.wait.call_count, 3)
+        # No group has the emulator's ID, or (macOS) the group holds only the
+        # emulator, ended and not yet reaped.
+        for refusal in (ProcessLookupError, PermissionError):
+            with self.subTest(refusal.__name__):
+                guest = mock.Mock()
+                guest.pid = 123
+                guest.poll.return_value = None
+                guest.wait.side_effect = (
+                    subprocess.TimeoutExpired("guest", 10),
+                    subprocess.TimeoutExpired("guest", 5),
+                    0,
+                )
+                with mock.patch.object(boot_android.os, "killpg", side_effect=refusal):
+                    boot_android.stop_guest(guest)
+                self.assertEqual(
+                    guest.send_signal.call_args_list,
+                    [
+                        mock.call(boot_android.signal.SIGINT),
+                        mock.call(boot_android.signal.SIGTERM),
+                        mock.call(boot_android.signal.SIGKILL),
+                    ],
+                )
+                self.assertEqual(guest.wait.call_count, 3)
+
+    def test_an_emulator_that_ended_before_the_signal_is_reaped(self) -> None:
+        guest = subprocess.Popen(["/usr/bin/true"], start_new_session=True)
+        try:
+            # Nothing waits for it, so its group holds an ended process alone.
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    os.killpg(guest.pid, 0)
+                except PermissionError:
+                    break
+                time.sleep(0.01)
+            boot_android.signal_guest(guest, signal.SIGINT)
+        finally:
+            status = guest.wait(timeout=5)
+        self.assertEqual(status, 0)
 
     def test_a_guest_that_sigkill_does_not_end_is_reported_not_waited_for(self) -> None:
         guest = mock.Mock()

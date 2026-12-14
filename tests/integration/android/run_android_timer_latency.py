@@ -178,7 +178,8 @@ class Guests:
                 boot_android.disconnect_adb(self.adb, self.serial)
                 try:
                     boot_android.stop_guest(process)
-                except boot_android.LauncherError as problem:
+                except (boot_android.LauncherError, OSError) as problem:
+                    # Returned, not raised: the boot's own failure must stand.
                     message = (
                         f"{problem}; its record is {self.out / GUEST_RECORD} "
                         f"and its files are in {self.private}"

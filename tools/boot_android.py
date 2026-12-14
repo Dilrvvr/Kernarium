@@ -653,9 +653,10 @@ def start_guest(command: list[str]) -> subprocess.Popen[bytes]:
 def signal_guest(guest: subprocess.Popen[bytes], signum: int) -> None:
     try:
         os.killpg(guest.pid, signum)
-    except ProcessLookupError:
-        # No group has the emulator's ID, so it leads none. That is no
-        # evidence it exited: signal the emulator itself.
+    except (ProcessLookupError, PermissionError):
+        # No group has the emulator's ID, or (macOS) the group holds only an
+        # ended process that nothing has reaped. Neither says the emulator
+        # exited: signal the emulator itself, which reaps one that did.
         guest.send_signal(signum)
 
 
