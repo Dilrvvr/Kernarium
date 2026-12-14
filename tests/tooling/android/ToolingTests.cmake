@@ -245,6 +245,17 @@ uml_add_tooling_test(
     TIMEOUT 30
 )
 
+# The timer latency proof's judge and runner, on synthetic probe output and
+# traces: a shift past the bound is decided, and a wait for a CPU is not
+# charged to the timer.
+uml_add_tooling_test(
+    NAME android17-timer-latency
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_timer_latency.py
+    LABELS android
+    TIMEOUT 60
+)
+
 uml_add_tooling_test(
     NAME android17-guest-proc-runner
     COMMAND ${Python3_EXECUTABLE} -B

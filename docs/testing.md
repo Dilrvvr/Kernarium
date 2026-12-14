@@ -630,6 +630,14 @@ qualification of speed and memory use is judged and bound to its commit by
 [`qualify_judge.py`](../tests/perf/README.md#release-qualification). GPU
 capabilities and unsupported Vulkan work are in [`graphics.md`](graphics.md).
 
+The guest timer latency proof compares two Android launchers, each carrying a
+kernel:
+[`run_android_timer_latency.py`](../tests/integration/android/run_android_timer_latency.py)
+boots them by turns in paired blocks, and
+[`timer_latency.py`](../tests/integration/android/timer_latency.py) passes a
+timer when the part of its lateness that is not the wait for a CPU grows by at
+most 1 ms. Its rows of record need an otherwise idle host.
+
 ## Graphics conformance campaigns
 
 Guest CTS qualification is opt-in, receipt-bound and separate from the
