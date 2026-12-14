@@ -838,6 +838,50 @@ void a_wait_for_room_in_a_queue_takes_the_driver_threads()
 		scene.text());
 }
 
+/* A thread only passing through the enqueue waits for nobody: running in it,
+ * woken in its condition wait, or blocked in an allocation or a thread's
+ * creation inside it. */
+void passing_through_an_enqueue_takes_no_driver_threads()
+{
+	const Frame enqueue =
+		driver_frame("util_queue_add_job_locked", 0x20000);
+	const Frame flush = driver_frame("staged_flush", 0x330000);
+	const Frame condition = driver_frame("cnd_wait", 0x10000);
+	const Frame allocation{
+		"libsystem_malloc.dylib", 0x4000, "calloc", 0x10, true};
+	const Stack passing[] = {
+		stack_of(false, {enqueue, flush}),
+		stack_of(false, {condition, enqueue, flush}),
+		stack_of(true,
+			{system_frame(0x2000), allocation, enqueue, flush}),
+		stack_of(true,
+			{system_frame(0x2000),
+				driver_frame("staged_thread_create", 0x30000),
+				enqueue, flush}),
+		/* The condition wait has to be inside the enqueue. */
+		stack_of(true,
+			{system_frame(0x2000), enqueue, condition, flush}),
+	};
+	for (const Stack &stack : passing) {
+		Scene scene;
+		scene.probe.stack = stack;
+		scene.probe.busy = 1;
+		scene.probe.threads[0] = {
+			Queue::threaded_context, compiling(0x1000)};
+		scene.post();
+		(void)scene.look();
+		require(scene.after(3 * second));
+		require(scene.probe.sweeps == 0 &&
+				!scene.log.record(0).peers.looked,
+			scene.text());
+		require(scene.text().find("thread it waited for") ==
+					std::string::npos &&
+				scene.text().find("a driver thread at a job") ==
+					std::string::npos,
+			scene.text());
+	}
+}
+
 /* A slot with room for the service thread's stack but not for the driver
  * threads' says that theirs were left out; one with less says so of both. */
 void a_full_slot_keeps_the_service_threads_stack_first()
@@ -1367,6 +1411,7 @@ int main(int argc, char **argv)
 		a_queue_wait_with_no_thread_at_a_job_says_so();
 		only_a_queue_wait_takes_the_driver_threads();
 		a_wait_for_room_in_a_queue_takes_the_driver_threads();
+		passing_through_an_enqueue_takes_no_driver_threads();
 		a_full_slot_keeps_the_service_threads_stack_first();
 		more_threads_at_a_job_than_are_kept_are_counted();
 		the_queue_threads_are_told_apart_by_name();

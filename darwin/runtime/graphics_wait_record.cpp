@@ -538,13 +538,20 @@ Stack peer_stack(std::span<const Frame> walked, bool waiting) noexcept
 
 bool waits_for_queue(const Stack &stack) noexcept
 {
-	/* The fence of a job, or room in a full queue. */
-	for (std::size_t index = 0; stack.taken && index < stack.count; ++index)
-		if (named(stack.frames[index], "_util_queue_fence_wait") ||
-		    named(stack.frames[index],
-			    "_util_queue_fence_wait_timeout") ||
-		    named(stack.frames[index], "util_queue_add_job_locked"))
+	/* The fence of a job, or room in a full queue. An enqueue is also
+	 * passed through without waiting: it waits for room only while the
+	 * thread waits in a condition wait inside it. */
+	bool condition = false;
+	for (std::size_t index = 0; stack.taken && index < stack.count;
+	     ++index) {
+		const Frame &frame = stack.frames[index];
+		if (named(frame, "_util_queue_fence_wait") ||
+		    named(frame, "_util_queue_fence_wait_timeout") ||
+		    (stack.waiting && condition &&
+			    named(frame, "util_queue_add_job_locked")))
 			return true;
+		condition = condition || named(frame, "cnd_wait");
+	}
 	return false;
 }
 
