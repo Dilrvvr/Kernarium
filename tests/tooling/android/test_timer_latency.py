@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The timer latency judge and runner, on synthetic probe output and traces.
 
-The judge (tests/integration/android/timer_latency.py) must charge the timer
-with what happens between a deadline and the wake-up and after the switch in,
-and with nothing of the time the woken thread waits for a CPU; a shift of one
-nanosecond more than the bound must be decided as past it.  Samples whose
-deadline is unknown, and runs that did not complete, must not turn into a
-verdict.  The probe's handling of its spinners is checked on a host build.
+The judge (tests/integration/android/timer_latency.py) must judge the time
+from a timer's programmed deadline to its expiry, and nothing that happens
+after it; a shift of one nanosecond more than the bound must be decided as past
+it.  The return latency reported beside it must hold nothing of the time the
+woken thread waits for a CPU.  Samples whose expiry was not observed, and runs
+that did not complete, must not turn into a verdict.  The probe's handling of
+its spinners is checked on a host build.
 """
 
 from __future__ import annotations
@@ -74,20 +75,39 @@ def run_report(cpus: int = 4) -> str:
     return "\n".join([*lines, "tl-done"]) + "\n"
 
 
+def arm(time: int, pointer: str, function: str, expires: int, pid: int = TID) -> str:
+    return (
+        f"     app_process-{pid}     [000] d....   {stamp(time)}: hrtimer_start: "
+        f"hrtimer={pointer} function={function} expires={expires + 50_000} "
+        f"softexpires={expires} mode=ABS was_armed=0"
+    )
+
+
+def expiry(time: int, pointer: str, function: str) -> str:
+    return (
+        f"          <idle>-0       [000] d.h..   {stamp(time)}: hrtimer_expire_entry: "
+        f"hrtimer={pointer} function={function} now={time}"
+    )
+
+
 def synthetic(
     reps: int = 2,
     delivery: int = 20_000,
     queued: int = 0,
     after: int = 5_000,
     wobble: int = 0,
+    handoff: int = 10_000,
 ) -> tuple[str, str]:
-    """A probe's output and its trace: every sample woken `delivery` after its
-    deadline, switched in `queued` later and stamped `after` that; the last
-    sample of each repetition is `wobble` later still."""
+    """A probe's output and its trace: every sample's timer armed for its
+    deadline, expired `handoff` before the wake-up `delivery` after it, switched
+    in `queued` later and stamped `after` that; the last sample of each
+    repetition is `wobble` later still."""
     clock = 100 * MILLISECOND * 1000
     probe, trace = [f"P {TID} 4"], [marker(clock, "tl-start")]
     for rep in range(reps):
         for kind in range(len(judge.KINDS)):
+            # One timer for all samples of a kind, as the kernel reuses them.
+            pointer, function = f"{0xAD00 + kind:016x}", judge.FUNCTIONS[kind]
             for index in range(judge.SAMPLES):
                 clock += 20 * MILLISECOND
                 extra = wobble if index == judge.SAMPLES - 1 else 0
@@ -95,14 +115,38 @@ def synthetic(
                 run = wake + queued
                 end = run + after
                 trace += [
+                    arm(clock - 2 * MILLISECOND, pointer, function, clock),
                     switch(clock - MILLISECOND, TID, "S", 7),
+                    expiry(wake - handoff, pointer, function),
                     waking(wake, TID),
                     switch(run, 7, "R+", TID),
                 ]
                 probe.append(f"S {rep} {kind} {index} {clock} {end} 1 0")
+            if judge.KINDS[kind] == "setitimer-periodic":
+                # The arm after the last signal, which the probe cancels.
+                trace.append(arm(end, pointer, function, clock + 20 * MILLISECOND))
     probe.append(f"E {reps} 4")
     trace.append(marker(end + MILLISECOND, "tl-end"))
     return "\n".join(probe) + "\n", "\n".join(trace) + "\n"
+
+
+def arm_of(trace: list[str], kind: int, index: int) -> int:
+    """The line of the trace that arms that sample's timer in the first
+    repetition."""
+    pointer = f"hrtimer={0xAD00 + kind:016x} "
+    arms = [n for n, line in enumerate(trace) if pointer in line and ": hrtimer_start:" in line]
+    return arms[index]
+
+
+def unobserved(trace: str, indices: list[int], kind: int = 4) -> str:
+    """The trace without the expiries of those samples' timers."""
+    lines = trace.splitlines()
+    pointer = f"hrtimer={0xAD00 + kind:016x} "
+    expiries = [
+        n for n, line in enumerate(lines) if pointer in line and ": hrtimer_expire_entry:" in line
+    ]
+    gone = {expiries[index] for index in indices}
+    return "\n".join(line for n, line in enumerate(lines) if n not in gone) + "\n"
 
 
 def boot(arm: str, block: int, position: int, **shape) -> judge.Boot:
@@ -244,6 +288,16 @@ class SplitTests(unittest.TestCase):
             judge.parse_probe("", 1)
 
 
+def moved(probe: str, index: int, by: int) -> str:
+    """The probe's output with that setitimer periodic sample's window moved."""
+    lines = probe.splitlines()
+    at = next(n for n, line in enumerate(lines) if line.startswith(f"S 0 4 {index} "))
+    fields = lines[at].split()
+    fields[4] = str(int(fields[4]) + by)
+    lines[at] = " ".join(fields)
+    return "\n".join(lines) + "\n"
+
+
 def uncertain(probe: str, indices: list[int], uncertainty: int, early: int) -> str:
     """The probe's output with those setitimer periodic samples stamped
     `early` before their deadlines, which are known to `uncertainty`."""
@@ -256,30 +310,122 @@ def uncertain(probe: str, indices: list[int], uncertainty: int, early: int) -> s
     return "\n".join(lines) + "\n"
 
 
-class UncertaintyTests(unittest.TestCase):
+class ExpiryTests(unittest.TestCase):
     meta = {"arm": "A", "block": 1, "position": 1, "engine": "jit", "cpus": 4, "reps": 1}
 
-    def test_an_uncertain_deadline_leaves_its_sample_out(self) -> None:
+    def test_the_judged_latency_ends_at_the_expiry(self) -> None:
         probe, trace = synthetic(reps=1)
-        boot_ = judge.judge_boot(uncertain(probe, [57], 700_000, 288_000), trace, self.meta)
-        self.assertEqual(boot_.latency[4]["max"], 25_000)
+        boot_ = judge.judge_boot(probe, trace, self.meta)
+        for kind, name in enumerate(judge.KINDS):
+            with self.subTest(name):
+                self.assertEqual(boot_.expiry[kind]["max"], 10_000)
+                self.assertEqual(boot_.latency[kind]["max"], 25_000)
+                self.assertEqual(boot_.delivery[kind]["max"], 20_000)
+                self.assertEqual(boot_.bounds[kind]["max"], (10_000, 10_000))
 
-    def test_an_unreadable_or_inconsistent_window_is_unknown(self) -> None:
+    def test_the_trace_lines_are_read_as_the_kernel_prints_them(self) -> None:
+        lines = [
+            "             app-490     [001] d....    38.782227: hrtimer_start: "
+            "hrtimer=0000000004db8154 function=timerfd_tmrproc expires=38798712483 "
+            "softexpires=38798712483 mode=ABS was_armed=0",
+            "           sleep-5168    [001] d.h..    38.798800: hrtimer_expire_entry: "
+            "hrtimer=0000000004db8154 function=timerfd_tmrproc now=38798780000",
+            "  RE Completion-1083    [000] d....    38.784287: hrtimer_start: "
+            "hrtimer=00000000007fa8e6 function=hrtimer_wakeup expires=41784331840 "
+            "softexpires=41784281840 mode=ABS|HARD was_armed=0",
+            "     app_process-5149    [000] dnh..    41.784300: hrtimer_expire_entry: "
+            "hrtimer=00000000007fa8e6 function=hrtimer_wakeup now=41784299000",
+        ]
+        rest = [
+            f"x-1 [000] d.... 1.000000: hrtimer_start: hrtimer=i{n} function=it_real_fn "
+            "expires=1 softexpires=1 mode=REL was_armed=0"
+            for n in range(judge.INTERVAL_ARMS)
+        ]
+        samples = [
+            judge.Sample(0, 0, 0, 38_798_712_483, 0, 1, 0),
+            judge.Sample(0, 2, 0, 41_784_281_840, 0, 1, 0),
+        ]
+        ours = [line.replace("x-1 ", "x-490 ") for line in rest]
+        for tid, sample, wanted in (
+            (490, samples[0], (38_798_712_483, 38_798_780_000)),
+            (1083, samples[1], (41_784_281_840, 41_784_299_000)),
+        ):
+            with self.subTest(tid):
+                own = ours if tid == 490 else [line.replace("x-1 ", "x-1083 ") for line in rest]
+                self.assertEqual(judge.observe_expiries([sample], own + lines, tid), [wanted])
+
+    def test_a_timer_armed_again_by_another_thread_is_not_the_probes(self) -> None:
+        probe, trace = synthetic(reps=1)
+        lines = trace.splitlines()
+        at = arm_of(lines, 2, 57)
+        deadline = int(lines[at].split("softexpires=")[1].split()[0])
+        # The sleep's timer is freed and another thread's sleep reuses it.
+        lines.insert(
+            at + 1,
+            arm(
+                deadline - MILLISECOND,
+                "000000000000ad02",
+                "hrtimer_wakeup",
+                deadline - 500_000,
+                pid=7,
+            ),
+        )
+        boot_ = judge.judge_boot(probe, "\n".join(lines) + "\n", self.meta)
+        self.assertEqual(boot_.missing, {(2, 0): 1})
+
+    def test_another_threads_interval_timer_is_not_the_probes(self) -> None:
+        probe, trace = synthetic(reps=1)
+        lines = trace.splitlines()
+        at = arm_of(lines, 3, 12)
+        deadline = int(lines[at].split("softexpires=")[1].split()[0])
+        lines.insert(
+            at, arm(deadline - 3 * MILLISECOND, "00000000000070ff", "it_real_fn", deadline, pid=7)
+        )
+        boot_ = judge.judge_boot(probe, "\n".join(lines) + "\n", self.meta)
+        self.assertEqual(boot_.missing, {})
+
+    def test_an_unobserved_expiry_leaves_its_sample_out(self) -> None:
+        probe, trace = synthetic(reps=1)
+        boot_ = judge.judge_boot(probe, unobserved(trace, [57]), self.meta)
+        self.assertEqual(boot_.missing, {(4, 0): 1})
+        self.assertEqual(boot_.expiry[4]["max"], 10_000)
+        low, high = boot_.bounds[4]["max"]
+        self.assertEqual((low, high), (10_000, judge.MISSING_HIGH_NS))
+        self.assertEqual(boot_.peak[4], 25_000)
+
+    def test_an_observed_expiry_needs_no_window_of_the_probes(self) -> None:
         probe, trace = synthetic(reps=1)
         for width in (-1, -5):
-            # Stamped 5 ms after the deadline it reports, and 2 ms before it.
-            for early in (-5 * MILLISECOND, 2 * MILLISECOND):
-                with self.subTest(width=width, early=early):
-                    boot_ = judge.judge_boot(uncertain(probe, [57], width, early), trace, self.meta)
-                    self.assertEqual(boot_.latency[4]["max"], 25_000)
-                    self.assertEqual(boot_.peak[4], 25_000)
-                    self.assertEqual(boot_.missing, {(4, 0): 1})
+            with self.subTest(width=width):
+                held = uncertain(probe, [57], width, -5 * MILLISECOND)
+                boot_ = judge.judge_boot(held, trace, self.meta)
+                self.assertEqual(boot_.missing, {})
+                self.assertEqual(boot_.expiry[4]["max"], 10_000)
+                self.assertEqual(boot_.peak[4], 5 * MILLISECOND)
 
-    def test_a_stamp_may_precede_its_deadline_only_as_far_as_it_is_known(self) -> None:
+    def test_a_window_must_hold_the_arm_taken_for_its_sample(self) -> None:
         probe, trace = synthetic(reps=1)
-        judge.judge_boot(uncertain(probe, [57], 50_000, 30_000), trace, self.meta)
+        judge.judge_boot(moved(probe, 57, 2_000), trace, self.meta)
+        with self.assertRaisesRegex(judge.Invalid, "misses its arm"):
+            judge.judge_boot(moved(probe, 57, 10_000), trace, self.meta)
+
+    def test_every_arm_of_the_interval_timer_must_be_there(self) -> None:
+        probe, trace = synthetic(reps=1)
+        lines = trace.splitlines()
+        del lines[arm_of(lines, 3, 12)]
+        with self.assertRaisesRegex(judge.Invalid, "192 arms of ITIMER_REAL, not 193"):
+            judge.judge_boot(probe, "\n".join(lines) + "\n", self.meta)
+
+    def test_an_expiry_before_its_deadline_is_a_fault(self) -> None:
+        probe, trace = synthetic(reps=1, handoff=20_001)
+        with self.assertRaisesRegex(judge.Early, "expired 1 ns before"):
+            judge.judge_boot(probe, trace, self.meta)
+
+    def test_a_return_may_precede_its_deadline_only_by_the_clocks_difference(self) -> None:
+        probe, trace = synthetic(reps=1)
+        judge.judge_boot(uncertain(probe, [57], 0, 2_000), trace, self.meta)
         with self.assertRaisesRegex(judge.Invalid, "before its deadline"):
-            judge.judge_boot(uncertain(probe, [57], 10_000, 30_000), trace, self.meta)
+            judge.judge_boot(uncertain(probe, [57], 0, 30_000), trace, self.meta)
 
 
 class JudgeTests(unittest.TestCase):
@@ -290,8 +436,18 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual(at["bound"], "WITHIN")
         self.assertEqual(at["change"], "WORSE")
         # The probe stamps in nanoseconds: one past the bound is past it.
-        exact = row(judge.judge(blocks(3, {"after": 5_000 + judge.BOUND_NS + 1})))
+        exact = row(judge.judge(blocks(3, {"delivery": 20_000 + judge.BOUND_NS + 1})))
         self.assertEqual((exact["bound"], exact["change"]), ("EXCEEDS", "WORSE"))
+
+    def test_a_later_wake_up_and_return_are_not_charged_to_the_timer(self) -> None:
+        slow = 5 * MILLISECOND
+        shape = {"delivery": 20_000 + slow, "handoff": 10_000 + slow, "after": 5_000 + slow}
+        worst = row(judge.judge(blocks(3, shape, noise=10_000)))
+        self.assertEqual((worst["bound"], worst["change"]), ("WITHIN", "NONE"))
+        self.assertAlmostEqual(worst["mean_ms"], 0, delta=0.05)
+        self.assertAlmostEqual(worst["delivery_mean_ms"], 5, delta=0.05)
+        self.assertAlmostEqual(worst["return_mean_ms"], 10, delta=0.05)
+        self.assertAlmostEqual(worst["lateness_mean_ms"], 10, delta=0.05)
 
     def test_one_nanosecond_past_the_bound_is_past_it(self) -> None:
         self.assertEqual(judge.bound_verdict(judge.BOUND_NS + 1, judge.BOUND_NS + 1), "EXCEEDS")
@@ -596,7 +752,7 @@ def rewrite(path: Path, change) -> None:
 
 class SampleIntegrityTests(TemporaryComparison):
     def leave_out(self, name: str, indices: list[int]) -> None:
-        rewrite(self.out / name / "probe.txt", lambda held: uncertain(held, indices, -1, 0))
+        rewrite(self.out / name / "trace.txt.gz", lambda held: unobserved(held, indices))
 
     def rows(self) -> list[dict]:
         plan, boots, _attempts = judge.load_comparison(self.out)
@@ -1004,11 +1160,92 @@ class BootingGuest:
     def adb_run(self, *_arguments: str, timeout: float = 30):
         return SimpleNamespace(returncode=0, stdout="")
 
+    def __init__(self, process=None) -> None:
+        self.process = process or SimpleNamespace(poll=lambda: None)
+
     def alive(self) -> None:
         pass
 
     def log_text(self) -> str:
         return ""
+
+
+class RootTests(unittest.TestCase):
+    """The root the timer events need, on a guest that answers as told."""
+
+    def setUp(self) -> None:
+        self.steps: list = []
+        self.enabled = "1\n1"
+        self.identity = "uid=0(root) context=u:r:magisk:s0"
+        self.setup_failure = None
+        test = self
+
+        def set_up(_app, options):
+            test.steps.append(("app", str(options.release)))
+            if test.setup_failure:
+                raise test.setup_failure
+
+        def grant(_app):
+            test.steps.append(("grant",))
+            return test.identity
+
+        def su(_app, command, timeout=60):
+            test.steps.append(("su", command))
+            return test.enabled
+
+        for target, name, value in (
+            (runner.rooted, "set_up_magisk_app", set_up),
+            (runner.rooted, "grant_shell_su", grant),
+            (runner.rooted.Launch, "su", su),
+            (runner.boot_android, "release_path", lambda release: Path("/release")),
+        ):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def prepare(self) -> None:
+        guest = SimpleNamespace(
+            adb="adb",
+            serial="127.0.0.1:1",
+            process=None,
+            log=Path("/nonexistent"),
+            shell=lambda command: self.steps.append(("shell", command)) or "",
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            runner.prepare_timer_trace(guest, None)
+
+    def test_the_two_timer_events_are_enabled_as_root(self) -> None:
+        self.prepare()
+        self.assertEqual([step[0] for step in self.steps], ["app", "grant", "su", "shell", "shell"])
+        self.assertEqual(self.steps[0][1], "/release")
+        command = self.steps[2][1]
+        for event in ("hrtimer_start", "hrtimer_expire_entry"):
+            self.assertIn(f"/sys/kernel/tracing/events/timer/{event}/enable", command)
+        self.assertIn("echo 1 > $f", command)
+        self.assertEqual(self.steps[3][1], "am force-stop com.topjohnwu.magisk")
+
+    def test_a_shell_that_is_not_root_is_refused(self) -> None:
+        self.identity = "uid=2000(shell)"
+        with self.assertRaisesRegex(runner.Failure, "su did not give root"):
+            self.prepare()
+
+    def test_an_event_that_stays_disabled_is_refused(self) -> None:
+        for answer in ("1\n0", "0\n0", "1", "", "Permission denied"):
+            self.enabled = answer
+            with self.subTest(answer), self.assertRaisesRegex(runner.Failure, "did not enable"):
+                self.prepare()
+
+    def test_a_setup_that_fails_is_reported(self) -> None:
+        for failure in (
+            runner.rooted.Failure("no OK button"),
+            runner.rooted.boot_android.LauncherError("no adb"),
+        ):
+            self.setup_failure = failure
+            with (
+                self.subTest(failure=failure),
+                self.assertRaisesRegex(runner.Failure, "setting up root"),
+            ):
+                self.prepare()
 
 
 class LifecycleTests(TemporaryComparison):
@@ -1026,7 +1263,7 @@ class LifecycleTests(TemporaryComparison):
         self.addCleanup(process.kill)
         return process
 
-    def run_runner(self, start_guest, stop_guest=None) -> tuple[int, str]:
+    def run_runner(self, start_guest, stop_guest=None, prepare=None) -> tuple[int, str]:
         """The runner and its boot, on a stand-in for the guest."""
 
         def probe(_clang, _lld, scratch: Path) -> Path:
@@ -1042,6 +1279,7 @@ class LifecycleTests(TemporaryComparison):
         patches = [
             mock.patch.object(runner, "build_probe", probe),
             mock.patch.object(runner, "collect", collect),
+            mock.patch.object(runner, "prepare_timer_trace", prepare or (lambda *_a: None)),
             mock.patch.object(runner, "release_identity", lambda _release: RELEASE),
             mock.patch.object(runner, "wait_for_memory", lambda: None),
             mock.patch.object(runner, "sysctl", lambda _name: "0"),
@@ -1068,12 +1306,14 @@ class LifecycleTests(TemporaryComparison):
                     patch.stop()
         return status, printed.getvalue()
 
-    def booting(self, processes: list):
-        def start_guest(_options, _adb, private, on_start, spawning):
+    def booting(self, processes: list, rooted_boots: list | None = None):
+        def start_guest(options, _adb, private, on_start, spawning):
+            if rooted_boots is not None:
+                rooted_boots.append(options.root)
             with spawning():
                 processes.append((self.sleeper(), private))
                 on_start(processes[-1][0], "127.0.0.1:1")
-            return BootingGuest()
+            return BootingGuest(processes[-1][0])
 
         return start_guest
 
@@ -1147,6 +1387,7 @@ class LifecycleTests(TemporaryComparison):
 
         boot_android = runner.home.boot_android
         parsed = SimpleNamespace(release=None, emulator="emulator")
+        parse = mock.patch.object(boot_android, "parse_arguments", return_value=parsed)
         options = SimpleNamespace(
             release=None,
             emulator=None,
@@ -1157,7 +1398,7 @@ class LifecycleTests(TemporaryComparison):
             boot_timeout=1,
         )
         with (
-            mock.patch.object(boot_android, "parse_arguments", return_value=parsed),
+            parse as parsing,
             mock.patch.object(boot_android, "resolve_executable"),
             mock.patch.object(boot_android, "release_path"),
             mock.patch.object(boot_android.android_instance, "read_release"),
@@ -1179,6 +1420,47 @@ class LifecycleTests(TemporaryComparison):
                 spawning=spawning,
             )
         self.assertEqual(order, ["held", "spawn", "named", "let in"])
+        # Only a runner that asks for root boots the guest rooted.
+        self.assertNotIn("--root", parsing.call_args.args[0])
+        options.root = True
+        with (
+            mock.patch.object(boot_android, "parse_arguments", side_effect=KeyError) as rooted,
+            self.assertRaises(KeyError),
+        ):
+            runner.home.start_guest(options, "adb", self.out / "private")
+        self.assertIn("--root", rooted.call_args.args[0])
+
+    def test_every_boot_is_rooted_and_prepared_before_it_is_traced(self) -> None:
+        processes: list = []
+        rooted_boots: list = []
+        prepared: list = []
+        status, printed = self.run_runner(
+            self.booting(processes, rooted_boots),
+            prepare=lambda guest, _release: prepared.append(guest.process),
+        )
+        self.assertEqual(status, judge.PASS, printed)
+        self.assertEqual(rooted_boots, [True] * 8)
+        self.assertEqual(prepared, [process for process, _private in processes])
+
+    def test_a_root_that_cannot_be_set_up_is_the_harness_failure(self) -> None:
+        def prepare(_guest, _release):
+            raise runner.Failure("setting up root: no button")
+
+        status, printed = self.run_runner(self.booting([]), prepare=prepare)
+        self.assertEqual(status, judge.INCONCLUSIVE, printed)
+        last = judge.load_attempts(self.comparison)[-1]
+        self.assertEqual((last["category"], last["event"]), ("harness", "failed"))
+        self.assertIn("setting up root", last["reason"])
+
+    def test_a_guest_that_ends_while_root_is_set_up_is_the_guests_failure(self) -> None:
+        def prepare(guest, _release):
+            guest.process.kill()
+            guest.process.wait(30)
+            raise runner.Failure("setting up root: the launcher ended")
+
+        status, printed = self.run_runner(self.booting([]), prepare=prepare)
+        self.assertEqual(status, judge.INCONCLUSIVE, printed)
+        self.assertEqual(judge.load_attempts(self.comparison)[-1]["category"], "guest")
 
     def test_a_boot_names_its_guest_until_it_is_reaped(self) -> None:
         processes: list = []

@@ -8,10 +8,15 @@ block is four boots, ABBA or BAAB by turns, each on a fresh data disk.  Both
 arms are prepared alike: after sys.boot_completed the guest settles, is
 provisioned, keeps its screen on and is waited for until it is idle.  Then the
 probe (tests/integration/kernel/timer_latency_probe.cpp, built here with the
-host's clang++ and ld.lld) runs as the shell user under a kernel trace of
-sched_switch and sched_waking on the monotonic clock, the probe's own.
-timer_latency.py judges the blocks, and this runner ends with its verdict and
-exit status (the one of timer_latency.py, or 1 for a guest fault that stops it).
+host's clang++ and ld.lld) runs as the shell user under a kernel trace of the
+timers' arms and expiries and of sched_switch and sched_waking, on the
+monotonic clock, the probe's own.  timer_latency.py judges the blocks, and
+this runner ends with its verdict and exit status.
+
+The policy keeps the timer events from the shell, so every guest boots as the
+product boots a rooted one (--root): the release's Magisk app is set up and the
+shell is granted su in it, which enables those two events.  The probe and the
+rest of the trace stay the shell's.
 
 --out holds one comparison.  Its plan (manifest.json: the arms' and the probe's
 digests, the release, memory, vCPUs, spinner, repetitions, cells, blocks and
@@ -55,6 +60,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "support"))
 
 import run_android_boot_home as home  # noqa: E402
+import run_android_root_safe_mode as rooted  # noqa: E402
 import slot_ports  # noqa: E402
 import timer_latency  # noqa: E402
 
@@ -64,6 +70,8 @@ Failure = home.Failure
 PROBE_PATH = "/data/local/tmp/timer-latency"
 TRACING = "/sys/kernel/tracing"
 EVENTS = ("sched/sched_switch", "sched/sched_waking")
+# The policy keeps these from the shell: root enables them.
+TIMER_EVENTS = ("timer/hrtimer_start", "timer/hrtimer_expire_entry")
 BUFFER_KB = 16384
 QUIET_SHARE = 0.10
 QUIET_WINDOW_SECONDS = 3
@@ -423,6 +431,28 @@ def keep_guest_log(guest, private: pathlib.Path, work: pathlib.Path) -> str | No
     return found.group(0) if found else None
 
 
+def prepare_timer_trace(guest, release: pathlib.Path | None) -> None:
+    """Gives the shell root as a person does, in the release's Magisk app, and
+    enables the two timer events, which then stay enabled."""
+    app = rooted.Launch(guest.adb, guest.serial, guest.process, guest.log)
+    options = SimpleNamespace(release=boot_android.release_path(release))
+    try:
+        rooted.set_up_magisk_app(app, options)
+        identity = rooted.grant_shell_su(app)
+        if "uid=0" not in identity:
+            raise Failure(f"su did not give root: {identity!r}")
+        files = " ".join(f"{TRACING}/events/{event}/enable" for event in TIMER_EVENTS)
+        enabled = app.su(
+            f"echo 0 > {TRACING}/tracing_on; for f in {files}; do echo 1 > $f; done; cat {files}"
+        )
+    except RuntimeError as problem:
+        raise Failure(f"setting up root: {problem}") from problem
+    if enabled.split() != ["1"] * len(TIMER_EVENTS):
+        raise Failure(f"the timer events did not enable: {enabled!r}")
+    guest.shell(f"am force-stop {rooted.MAGISK_PACKAGE}")
+    guest.shell("input keyevent KEYCODE_HOME")
+
+
 def pull(guest, remote: str, local: pathlib.Path) -> None:
     result = guest.adb_run("pull", remote, str(local), timeout=180)
     if result.returncode != 0:
@@ -471,6 +501,7 @@ def run_boot(
             memory=options.memory,
             engine=meta["engine"],
             boot_timeout=options.boot_timeout,
+            root=True,
         )
         stage = "guest"
         guest = home.start_guest(
@@ -479,6 +510,9 @@ def run_boot(
         meta["boot_seconds"] = round(time.monotonic() - started, 1)
         if guest.shell("nproc").strip() != str(meta["cpus"]):
             raise Failure("the guest does not have the vCPUs asked for")
+        stage = "harness"
+        prepare_timer_trace(guest, options.release)
+        stage = "guest"
         time.sleep(home.SETTLE_SECONDS)
         boot_android.provision_guest(adb, guest.serial)
         guest.shell("svc power stayon true")
@@ -513,6 +547,10 @@ def run_boot(
         if fault:
             raise BootFailed("fatal", f"the guest logged: {fault}; {reason}") from problem
         category = "harness" if isinstance(problem, TraceFailed) else stage
+        # A guest that ended by itself is the guest's failure, whatever the
+        # runner was doing to it.
+        if guest is not None and guest.process.poll() is not None:
+            category = "guest"
         raise BootFailed(category, reason) from problem
     finally:
         # A failure above goes on to the caller; the guest's record says more.

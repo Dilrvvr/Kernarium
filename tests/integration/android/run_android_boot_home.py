@@ -201,6 +201,7 @@ def start_guest(
             "null",
             "--engine",
             options.engine,
+            *(["--root"] if getattr(options, "root", False) else []),
         ]
     )
     emulator = boot_android.resolve_executable(boot_options.emulator)

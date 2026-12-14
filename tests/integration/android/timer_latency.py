@@ -4,14 +4,20 @@
 
 A boot directory holds what run_android_timer_latency.py saved: the probe's
 output (tests/integration/kernel/timer_latency_probe.cpp), the kernel trace of
-the same run and boot.json.  Probe and trace use CLOCK_MONOTONIC, so for every
-sample the lateness (stamp - deadline) splits into
+the same run, the run's report and boot.json.  Probe and trace use
+CLOCK_MONOTONIC.  For every sample the trace gives
 
-- scheduling: the time the waiting thread was runnable but not running
-  between the deadline and the stamp, read from sched_switch and
-  sched_waking; and
-- timer latency: the rest, from the expiry to the wake-up and from the switch
-  in to the stamp.  Only this is judged.
+- the programmed deadline: the softexpires of the hrtimer_start that armed the
+  timer for the probe (the time it asked for; for ITIMER_REAL, which the probe
+  cannot read exactly, the kernel's own);
+- the expiry: the time of the hrtimer_expire_entry of that arm; and
+- the return: the probe's stamp once its wait has returned.
+
+Only the expiry latency (expiry - deadline) is judged.  Reported beside it are
+the lateness (return - deadline), of which the scheduling delay is the time the
+waiting thread was runnable but not running (sched_switch and sched_waking),
+the return latency is the rest, and the delivery is the time from the deadline
+to the thread's wake-up.
 
 Per boot and timer kind the statistic is the median over the probe's
 repetitions of the largest of each repetition's samples.  A block is one
@@ -25,14 +31,14 @@ differences decides the bound of BOUND_NS added latency:
 
 and the change: BETTER below zero, WORSE above zero, NONE around zero.
 
-A sample whose deadline is not known (the interval timer could not be read, or
-only to a window wider than UNCERTAINTY_LIMIT_NS or an inconsistent one) is
-left out and reported.  A verdict stands only if it holds whatever the left-out
-values were, from none late at all to MISSING_HIGH_NS.
+A sample whose expiry the trace does not hold is left out and reported.  A
+verdict stands only if it holds whatever the left-out values were, from none
+late at all to MISSING_HIGH_NS.
 
 A boot is judged only when its run completed: the probe's every repetition and
 its end line, a trace that covers the run from the start marker to the end one,
-and no lost event on any CPU.
+no lost event on any CPU, and as many arms of ITIMER_REAL as the probe's
+signals need.
 
 A directory holds one comparison, planned before its first boot in
 manifest.json: the arms, the cells (engine and vCPU count), the blocks of each
@@ -78,9 +84,14 @@ SAMPLES = 96
 BOUND_NS = 1_000_000
 # The trace is stamped in microseconds, the probe in nanoseconds.
 CLOCK_TOLERANCE_NS = 3_000
-# An interval timer's deadline that is known less well than this leaves its
-# sample out.
+# A window the probe read an interval timer's deadline in that is wider than
+# this says nothing about it.
 UNCERTAINTY_LIMIT_NS = 100_000
+# The kernel function of each kind's timer, as the trace names it.
+FUNCTIONS = ("timerfd_tmrproc", "timerfd_tmrproc", "hrtimer_wakeup", "it_real_fn", "it_real_fn")
+# The arms of ITIMER_REAL in one repetition: one for each one-shot sample, and
+# for the periodic ones the first and one after every signal.
+INTERVAL_ARMS = 2 * SAMPLES + 1
 # The most a left-out sample can have been late: the probe gives a timer no
 # longer before it stops.
 MISSING_HIGH_NS = 2_000_000_000
@@ -117,7 +128,7 @@ ORDERS = {1: "ABBA", 0: "BAAB"}
 
 MANIFEST = "manifest.json"
 ATTEMPTS = "attempts.jsonl"
-MANIFEST_FORMAT = 1
+MANIFEST_FORMAT = 2
 REQUIRED = ("max", "p50")
 PASS, FAIL, REFUSED, INCONCLUSIVE = 0, 1, 2, 3
 VERDICTS = {PASS: "PASS", FAIL: "FAIL", INCONCLUSIVE: "INCONCLUSIVE"}
@@ -163,16 +174,20 @@ class Boot:
     position: int
     engine: str
     cpus: int
-    # kind -> statistic -> ns, of the timer latency
+    # kind -> statistic -> ns, of the expiry latency, which is judged
+    expiry: dict
+    # kind -> statistic -> ns, of the return latency
     latency: dict
     # kind -> statistic -> ns, of the scheduling delay
     scheduling: dict
     # kind -> statistic -> ns, of the whole lateness
     lateness: dict
+    # kind -> statistic -> ns, from the deadline to the wake-up
+    delivery: dict
     # kind -> ns, the largest lateness of any sample
     peak: dict
-    # kind -> statistic -> (low, high) ns, the latency's range over every value
-    # a left-out sample can have had
+    # kind -> statistic -> (low, high) ns, the expiry latency's range over every
+    # value a left-out sample can have had
     bounds: dict
     # (kind, rep) -> the number of left-out samples
     missing: dict
@@ -180,8 +195,8 @@ class Boot:
 
 
 def known(sample: Sample) -> bool:
-    """Whether the sample's deadline is known: -1 and every other negative
-    window is an interval timer that could not be read consistently."""
+    """Whether the sample's deadline is known.  A negative window is one that
+    could not be read consistently, -1 also a timer that was not observed."""
     return 0 <= sample.uncertainty <= UNCERTAINTY_LIMIT_NS
 
 
@@ -215,6 +230,58 @@ def parse_probe(text: str, repetitions: int) -> tuple[int, int, list[Sample]]:
 TRACE_LINE = re.compile(
     r"^\s*.+-(\d+)\s+\[(\d+)\]\s+\S+\s+(\d+)\.(\d{6}): (sched_switch|sched_waking): (.*)$"
 )
+
+
+HRTIMER_START = re.compile(
+    r"^\s*.+-(\d+)\s+\[\d+\]\s+\S+\s+\d+\.\d{6}: hrtimer_start: hrtimer=(\S+) "
+    r"function=(\S+) expires=\d+ softexpires=(\d+) "
+)
+HRTIMER_EXPIRY = re.compile(r": hrtimer_expire_entry: hrtimer=(\S+) function=\S+ now=(\d+)\s*$")
+
+
+def observe_expiries(samples: list[Sample], lines, tid: int) -> list[tuple[int, int] | None]:
+    """Each sample's programmed deadline and expiry as the kernel traced them, or
+    None where the trace does not hold the expiry.
+
+    The arm of a timerfd or a sleep is the one for the absolute time the probe
+    asked for.  Every signal of ITIMER_REAL comes of the next of its arms in
+    turn, which the window the probe read must hold."""
+    arms, armed, expired = [], {}, {}
+    for line in lines:
+        if start := HRTIMER_START.match(line):
+            armed.pop(start[2], None)
+            if int(start[1]) == tid:
+                armed[start[2]] = len(arms)
+                arms.append((start[3], int(start[4])))
+        elif expiry := HRTIMER_EXPIRY.search(line):
+            number = armed.pop(expiry[1], None)
+            if number is not None:
+                expired[number] = int(expiry[2])
+    absolute: dict = {}
+    for number, arm in enumerate(arms):
+        absolute.setdefault(arm, number)
+    interval = [n for n, (function, _) in enumerate(arms) if function == "it_real_fn"]
+    wanted = len({sample.rep for sample in samples}) * INTERVAL_ARMS
+    if len(interval) != wanted:
+        raise Invalid(f"the trace holds {len(interval)} arms of ITIMER_REAL, not {wanted}")
+    observed = []
+    for sample in samples:
+        if sample.kind < 3:
+            number = absolute.get((FUNCTIONS[sample.kind], sample.deadline))
+        else:
+            first = sample.rep * INTERVAL_ARMS + (sample.kind - 3) * SAMPLES
+            number = interval[first + sample.index]
+            off = arms[number][1] - sample.deadline
+            if known(sample) and abs(off) > sample.uncertainty // 2 + CLOCK_TOLERANCE_NS:
+                raise Invalid(f"a window of ITIMER_REAL misses its arm by {off} ns")
+        if number not in expired:
+            observed.append(None)
+            continue
+        programmed, now = arms[number][1], expired[number]
+        if now < programmed:
+            raise Early(f"a timer expired {programmed - now} ns before its deadline")
+        observed.append((programmed, now))
+    return observed
 
 
 MARKER_LINE = re.compile(r"\s(\d+)\.(\d{6}): tracing_mark_write: (tl-start|tl-end)\s*$")
@@ -387,15 +454,42 @@ def judge_boot(probe: str, trace: str, meta: dict) -> Boot:
         s.stamp for s in samples
     ):
         raise Invalid("the trace does not cover the run from its first sample to its last")
+    observed = observe_expiries(samples, lines, tid)
+    # The deadline is the programmed one from here on; a sample whose expiry
+    # was not observed is unknown.
+    samples = [
+        dataclasses.replace(sample, uncertainty=-1)
+        if seen is None
+        else dataclasses.replace(sample, deadline=seen[0], uncertainty=0)
+        for sample, seen in zip(samples, observed, strict=True)
+    ]
     splits = split_samples(samples, parse_trace(lines, tid))
+    values = {
+        "expiry": [0 if seen is None else seen[1] - seen[0] for seen in observed],
+        **{
+            name: [getattr(split, name) for split in splits]
+            for name in ("latency", "scheduling", "lateness")
+        },
+    }
     tables, bounds = {}, {}
-    for name in ("latency", "scheduling", "lateness"):
-        values = [getattr(split, name) for split in splits]
+    for name, chosen in values.items():
         tables[name] = {}
         for kind in range(len(KINDS)):
-            tables[name][kind], ranges = bounded_statistics(samples, values, kind)
-            if name == "latency":
+            tables[name][kind], ranges = bounded_statistics(samples, chosen, kind)
+            if name == "expiry":
                 bounds[kind] = ranges
+    tables["delivery"] = {}
+    for kind in range(len(KINDS)):
+        woken = [
+            (sample, split.delivery)
+            for sample, split in zip(samples, splits, strict=True)
+            if sample.kind == kind and known(sample) and split.delivery is not None
+        ]
+        tables["delivery"][kind] = (
+            boot_statistics(*map(list, zip(*woken, strict=True)), kind)
+            if woken
+            else dict.fromkeys(STATISTICS, math.nan)
+        )
     missing, peak = {}, dict.fromkeys(range(len(KINDS)), 0)
     for sample, split in zip(samples, splits, strict=True):
         if known(sample):
@@ -497,12 +591,19 @@ def box_differences(boots: list[Boot], kind: int, statistic: str) -> tuple[list,
 
 def judge_row(boots: list[Boot], kind: int, statistic: str) -> dict | None:
     """The row of one kind and statistic, or None with fewer than two blocks."""
-    differences = mean_difference(boots, "latency", kind, statistic)
+    differences = mean_difference(boots, "expiry", kind, statistic)
     if len(differences) < 2:
         return None
     mean, low, high = interval(differences)
-    scheduling = statistics.mean(mean_difference(boots, "scheduling", kind, statistic))
-    lateness = statistics.mean(mean_difference(boots, "lateness", kind, statistic))
+    beside = {
+        name: statistics.mean(mean_difference(boots, table, kind, statistic))
+        for name, table in (
+            ("return", "latency"),
+            ("delivery", "delivery"),
+            ("scheduling", "scheduling"),
+            ("lateness", "lateness"),
+        )
+    }
     blocks = complete_blocks(boots)
     judged = [b for b in boots if b.block in blocks]
     peaks = {arm: max(b.peak[kind] for b in judged if b.arm == arm) for arm in "AB"}
@@ -517,8 +618,7 @@ def judge_row(boots: list[Boot], kind: int, statistic: str) -> dict | None:
         "mean_ms": mean / 1e6,
         "low_ms": low / 1e6,
         "high_ms": high / 1e6,
-        "scheduling_mean_ms": scheduling / 1e6,
-        "lateness_mean_ms": lateness / 1e6,
+        **{f"{name}_mean_ms": value / 1e6 for name, value in beside.items()},
         "peak_a_ms": peaks["A"] / 1e6,
         "peak_b_ms": peaks["B"] / 1e6,
         "bound": bound,
