@@ -59,6 +59,8 @@ using uml::platform::GraphicsWaitFigures;
 using uml::runtime::GraphicsWaitWatch;
 using uml::runtime::graphics_wait::Peer;
 using uml::runtime::graphics_wait::Queue;
+using uml::runtime::graphics_wait::RingSample;
+using uml::runtime::graphics_wait::RingThread;
 using uml::runtime::graphics_wait::Stack;
 using uml::testing::require;
 
@@ -632,6 +634,215 @@ void the_watch_waits_until_a_call_turns_slow()
 	figures.endCall();
 }
 
+/* The renderer's ring threads as it runs them: in the ring thread's function
+ * each waits for more to do, or is in a command, here a pipeline compile it
+ * waits for. The record reads that function's and the Metal bridge's names,
+ * so these carry them. */
+void staged_ring_loop(int more, int job, const std::atomic<bool> *stop)
+	__asm__("_vkr_ring_thread");
+void staged_pipeline(int job) __asm__("_mtl_new_render_pipeline");
+
+[[gnu::noinline]] void staged_pipeline(int job)
+{
+	staged_block(job);
+	require(job >= 0);
+}
+
+[[gnu::noinline]] void staged_short_command()
+{
+	const auto end = std::chrono::steady_clock::now() + 2ms;
+	while (std::chrono::steady_clock::now() < end) {
+	}
+}
+
+[[gnu::noinline]] void staged_ring_loop(
+	int more, int job, const std::atomic<bool> *stop)
+{
+	if (job >= 0)
+		staged_pipeline(job);
+	while (stop != nullptr && !stop->load(std::memory_order_acquire)) {
+		staged_short_command();
+		(void)usleep(1000);
+	}
+	char byte = 0;
+	require(read(more, &byte, 1) == 1);
+	require(more >= 0);
+}
+
+/* A thread named as `name` that is such a ring thread until it goes. */
+class StagedRing final {
+public:
+	enum class Role { idle, compiling, working };
+
+	StagedRing(const char *name, Role role)
+		: compiling_{role == Role::compiling}
+	{
+		require(pipe(more_) == 0 && pipe(job_) == 0);
+		thread_ = std::thread{[this, name, role] {
+			(void)pthread_setname_np(name);
+			named_.store(true, std::memory_order_release);
+			staged_ring_loop(more_[0],
+				role == Role::compiling ? job_[0] : -1,
+				role == Role::working ? &stop_ : nullptr);
+		}};
+		require(within(3s, [this] {
+			return named_.load(std::memory_order_acquire);
+		}));
+	}
+	~StagedRing()
+	{
+		finish_command();
+		stop_.store(true, std::memory_order_release);
+		require(write(more_[1], "r", 1) == 1);
+		thread_.join();
+		for (const int descriptor :
+			{more_[0], more_[1], job_[0], job_[1]})
+			(void)close(descriptor);
+	}
+	StagedRing(const StagedRing &) = delete;
+	StagedRing &operator=(const StagedRing &) = delete;
+
+	/* The compile returns, and the thread waits for more. */
+	void finish_command()
+	{
+		if (compiling_)
+			require(write(job_[1], "r", 1) == 1);
+		compiling_ = false;
+	}
+
+private:
+	int more_[2]{-1, -1};
+	int job_[2]{-1, -1};
+	bool compiling_{};
+	std::atomic<bool> named_{};
+	std::atomic<bool> stop_{};
+	std::thread thread_;
+};
+
+/* The `count` ring threads there are have reached their waits: none runs. */
+[[nodiscard]] bool still(std::size_t count)
+{
+	auto &probe = uml::runtime::host_graphics_probe();
+	return within(5s, [&] {
+		std::array<RingThread, 8> first{};
+		std::array<RingThread, 8> then{};
+		if (probe.ring_threads(first) != count)
+			return false;
+		std::this_thread::sleep_for(50ms);
+		if (probe.ring_threads(then) != count)
+			return false;
+		for (std::size_t index = 0; index < count; ++index)
+			if (!then[index].waiting ||
+			    then[index].id != first[index].id ||
+			    then[index].cpu_ns != first[index].cpu_ns)
+				return false;
+		return true;
+	});
+}
+
+void the_host_probe_takes_the_ring_threads()
+{
+	auto &probe = uml::runtime::host_graphics_probe();
+	std::array<RingThread, 8> found{};
+	require(probe.ring_threads(found) == 0);
+	const StagedRing idle{"vkr-ring-5", StagedRing::Role::idle};
+	const StagedRing compiling{"vkr-ring-6", StagedRing::Role::compiling};
+	/* Neither a ring's monitor nor a driver's thread is a ring thread. */
+	const Staged monitor{"vkr-ringmon-5", Staged::Role::idle};
+	require(still(2), "the ring threads do not come to rest");
+	require(probe.ring_threads(found) == 2);
+	const RingThread &first = found[found[0].context == 5 ? 0 : 1];
+	const RingThread &second_one = found[found[0].context == 5 ? 1 : 0];
+	require(first.context == 5 && second_one.context == 6 &&
+		first.id != 0 && second_one.id != 0 &&
+		first.id != second_one.id && first.waiting &&
+		second_one.waiting);
+	std::array<RingThread, 1> one{};
+	require(probe.ring_threads(one) == 2 && one[0].id != 0);
+
+	const RingSample compile = probe.sample_ring(second_one.id);
+	require(compile.stack.taken && compile.stack.waiting &&
+		compile.in_command && compile.compile &&
+		names(compile.stack, "mtl_new_render_pipeline") &&
+		!names(compile.stack, "vkr_ring_thread"));
+	const RingSample wait = probe.sample_ring(first.id);
+	require(wait.stack.taken && wait.stack.waiting && !wait.in_command &&
+		!wait.compile);
+	require(!probe.sample_ring(~std::uint64_t{}).stack.taken);
+
+	/* One that runs short commands uses CPU time all the while. */
+	const StagedRing working{"vkr-ring-7", StagedRing::Role::working};
+	const auto used = [&] {
+		std::array<RingThread, 8> now{};
+		const std::size_t count = probe.ring_threads(now);
+		for (std::size_t index = 0; index < count; ++index)
+			if (now[index].context == 7)
+				return now[index].cpu_ns;
+		return std::uint64_t{};
+	};
+	const std::uint64_t before = used();
+	require(within(5s, [&] { return used() > before; }),
+		"no CPU time of a working ring thread");
+}
+
+/* One held in a compile is written with its stack, and its end; one that
+ * waits for more is not, and lets the watch sleep; one that runs short
+ * commands is not either. */
+void the_watch_records_a_ring_thread_held_in_a_compile()
+{
+	GraphicsWaitFigures figures{&fake_clock};
+	std::uint16_t available = 0;
+	std::uint16_t used = 0;
+	figures.publishRing(&available, &used);
+	Written written;
+	const StagedRing idle{"vkr-ring-5", StagedRing::Role::idle};
+	StagedRing compiling{"vkr-ring-6", StagedRing::Role::compiling};
+	require(still(2));
+	const GraphicsWaitWatch watch{figures,
+		[&written](std::string_view slot) { written.take(slot); }};
+	require(looked() && written.count() == 0, "a record before its time");
+	fake_now += 2 * second;
+	require(within(3s,
+		[&] {
+			return written.holds(
+				"\nring thread in one command: thread ");
+		}),
+		"no record of a ring thread held in a compile");
+	require(written.holds(", of Vulkan context 6, ") &&
+		written.holds(", still in it\n in a Metal compile: yes\n") &&
+		written.holds(" where the ring thread was (waiting, ") &&
+		written.holds("mtl_new_render_pipeline") &&
+		written.holds("longer: 1\n") &&
+		!written.holds("of Vulkan context 5"));
+
+	compiling.finish_command();
+	require(within(3s,
+		[&] { return written.holds(", then went on\n"); }),
+		"the end of the command is not written");
+	require(still(2) && looked());
+	fake_now += 2 * second;
+	require(asleep(figures), "ring threads that wait keep the watch up");
+	const unsigned count = written.count();
+	const auto reads = clock_reads.load();
+	fake_now += 10 * second;
+	std::this_thread::sleep_for(700ms);
+	require(written.count() == count && clock_reads.load() == reads,
+		"a sleeping watch looked");
+
+	/* The guest's notice wakes the watch; the commands that follow are
+	 * short ones. */
+	const StagedRing working{"vkr-ring-7", StagedRing::Role::working};
+	figures.noteKick();
+	set_ring(available, 1);
+	set_ring(used, 1);
+	for (int step = 0; step < 4; ++step) {
+		require(looked(), "the watch does not look");
+		fake_now += 2 * second;
+	}
+	require(looked() && !figures.parked() && written.count() == count,
+		"short commands were written");
+}
+
 /* With a session open, the product's watch writes the record's own slot. */
 void the_session_record_gets_the_graphics_slot()
 {
@@ -731,6 +942,8 @@ int main()
 		the_host_probe_reads_a_bounded_number_of_frames();
 		the_host_probe_takes_a_queue_thread_deep_in_a_recursion();
 		the_host_probe_keeps_the_first_queues_of_the_busy_threads();
+		the_host_probe_takes_the_ring_threads();
+		the_watch_records_a_ring_thread_held_in_a_compile();
 		the_watch_looks_when_a_call_turns_slow();
 		the_watch_waits_until_a_call_turns_slow();
 		the_session_record_gets_the_graphics_slot();

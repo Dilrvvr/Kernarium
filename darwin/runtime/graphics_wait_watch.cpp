@@ -195,17 +195,57 @@ using Walked = std::array<graphics_wait::Frame, graphics_wait::stack_walk_limit>
 	return count;
 }
 
+/* The thread's name, CPU time and run state. */
+[[nodiscard]] bool extended_of(
+	thread_act_t thread, thread_extended_info_data_t &extended) noexcept
+{
+	mach_msg_type_number_t words = THREAD_EXTENDED_INFO_COUNT;
+	return thread_info(thread, THREAD_EXTENDED_INFO,
+		       reinterpret_cast<thread_info_t>(&extended), &words) ==
+		KERN_SUCCESS;
+}
+
+[[nodiscard]] std::string_view name_of(
+	const thread_extended_info_data_t &extended) noexcept
+{
+	return {extended.pth_name,
+		strnlen(extended.pth_name, sizeof(extended.pth_name))};
+}
+
 [[nodiscard]] std::optional<graphics_wait::Queue> queue_of_thread(
 	thread_act_t thread) noexcept
 {
 	thread_extended_info_data_t extended{};
-	mach_msg_type_number_t words = THREAD_EXTENDED_INFO_COUNT;
-	if (thread_info(thread, THREAD_EXTENDED_INFO,
-		    reinterpret_cast<thread_info_t>(&extended), &words) !=
-	    KERN_SUCCESS)
+	if (!extended_of(thread, extended))
 		return std::nullopt;
-	return graphics_wait::queue_of({extended.pth_name,
-		strnlen(extended.pth_name, sizeof(extended.pth_name))});
+	return graphics_wait::queue_of(name_of(extended));
+}
+
+[[nodiscard]] std::uint64_t id_of(thread_act_t thread) noexcept
+{
+	thread_identifier_info_data_t identity{};
+	mach_msg_type_number_t words = THREAD_IDENTIFIER_INFO_COUNT;
+	if (thread_info(thread, THREAD_IDENTIFIER_INFO,
+		    reinterpret_cast<thread_info_t>(&identity), &words) !=
+	    KERN_SUCCESS)
+		return 0;
+	return identity.thread_id;
+}
+
+/* Calls `visit` with each of the process's threads. */
+void for_each_thread(auto &&visit) noexcept
+{
+	thread_act_array_t threads{};
+	mach_msg_type_number_t total = 0;
+	if (task_threads(mach_task_self(), &threads, &total) != KERN_SUCCESS)
+		return;
+	for (mach_msg_type_number_t index = 0; index < total; ++index) {
+		visit(threads[index]);
+		(void)mach_port_deallocate(mach_task_self(), threads[index]);
+	}
+	(void)vm_deallocate(mach_task_self(),
+		reinterpret_cast<vm_address_t>(threads),
+		total * sizeof(thread_act_t));
 }
 
 /* Keeps `peer` in the order of the queues, the threads of one queue in the
@@ -265,39 +305,79 @@ public:
 	std::size_t sample_busy_queue_threads(std::uint32_t waiter,
 		std::span<graphics_wait::Peer> found) noexcept override
 	{
-		thread_act_array_t threads{};
-		mach_msg_type_number_t total = 0;
-		if (task_threads(mach_task_self(), &threads, &total) !=
-		    KERN_SUCCESS)
-			return 0;
 		const auto self = pthread_mach_thread_np(pthread_self());
 		Described described;
 		Walked walked{};
 		std::size_t busy = 0;
 		std::size_t kept = 0;
-		for (mach_msg_type_number_t index = 0; index < total; ++index) {
-			const thread_act_t thread = threads[index];
+		for_each_thread([&](thread_act_t thread) {
 			const auto queue = thread != self && thread != waiter ?
 				queue_of_thread(thread) : std::nullopt;
-			if (queue) {
-				bool waiting = false;
-				const std::size_t count = walk_of(
-					thread, described, walked, waiting);
-				const auto frames = std::span{walked}.first(count);
-				if (graphics_wait::at_a_job(frames)) {
-					keep_peer(found, kept,
-						{*queue,
-							graphics_wait::peer_stack(
-								frames, waiting)});
-					++busy;
-				}
+			if (!queue)
+				return;
+			bool waiting = false;
+			const std::size_t count =
+				walk_of(thread, described, walked, waiting);
+			const auto frames = std::span{walked}.first(count);
+			if (graphics_wait::at_a_job(frames)) {
+				keep_peer(found, kept,
+					{*queue,
+						graphics_wait::peer_stack(
+							frames, waiting)});
+				++busy;
 			}
-			(void)mach_port_deallocate(mach_task_self(), thread);
-		}
-		(void)vm_deallocate(mach_task_self(),
-			reinterpret_cast<vm_address_t>(threads),
-			total * sizeof(thread_act_t));
+		});
 		return busy;
+	}
+
+	std::size_t ring_threads(
+		std::span<graphics_wait::RingThread> found) noexcept override
+	{
+		std::size_t rings = 0;
+		for_each_thread([&](thread_act_t thread) {
+			thread_extended_info_data_t extended{};
+			if (!extended_of(thread, extended))
+				return;
+			const auto context =
+				graphics_wait::ring_of(name_of(extended));
+			if (!context)
+				return;
+			const std::uint64_t id = id_of(thread);
+			if (id == 0)
+				return;
+			if (rings < found.size())
+				found[rings] = {.id = id,
+					.context = *context,
+					.cpu_ns = extended.pth_user_time +
+						extended.pth_system_time,
+					.waiting = extended.pth_run_state !=
+						TH_STATE_RUNNING};
+			++rings;
+		});
+		return rings;
+	}
+
+	graphics_wait::RingSample sample_ring(std::uint64_t id) noexcept override
+	{
+		graphics_wait::RingSample sample{};
+		const auto self = pthread_mach_thread_np(pthread_self());
+		for_each_thread([&](thread_act_t thread) {
+			if (sample.stack.taken || thread == self ||
+			    id_of(thread) != id)
+				return;
+			Described described;
+			Walked walked{};
+			bool waiting = false;
+			const std::size_t count =
+				walk_of(thread, described, walked, waiting);
+			if (count == 0)
+				return;
+			const auto frames = std::span{walked}.first(count);
+			sample.stack = graphics_wait::ring_stack(frames, waiting);
+			sample.in_command = graphics_wait::ring_in_command(frames);
+			sample.compile = graphics_wait::in_metal_compile(frames);
+		});
+		return sample;
 	}
 };
 
