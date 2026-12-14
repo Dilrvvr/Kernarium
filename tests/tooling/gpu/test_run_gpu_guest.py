@@ -31,8 +31,10 @@ import run_gpu_guest  # noqa: E402
 # running other work at many times its core count such a step takes seconds,
 # so a short bound measures the host's load rather than the code. This one
 # only separates a wedged run from a slow one, and is the only time anything
-# here waits on: every step otherwise proceeds on its own signal.
-WEDGE_BOUND_SECONDS = 120
+# here waits on: every step otherwise proceeds on its own signal. It is half
+# the file's CTest TIMEOUT, so that a wedged step ends with its own message
+# and has time to stop its emulator.
+WEDGE_BOUND_SECONDS = 60
 
 
 def boot_file_pairs(
@@ -731,6 +733,7 @@ class GpuGuestSafetyTests(unittest.TestCase):
             run_ended = threading.Event()
 
             def attach() -> None:
+                client: socket.socket | None = None
                 try:
                     deadline = time.monotonic() + WEDGE_BOUND_SECONDS
 
@@ -749,33 +752,64 @@ class GpuGuestSafetyTests(unittest.TestCase):
                                     raise
                                 time.sleep(0.01)
 
+                    def receive(client: socket.socket, output: bytearray) -> None:
+                        try:
+                            chunk = client.recv(4096)
+                        except TimeoutError:
+                            chunk = b""
+                        if not chunk:
+                            raise RuntimeError(
+                                "serial console ended before expected output, "
+                                f"after {bytes(output)!r}"
+                            )
+                        output.extend(chunk)
+
                     def receive_until(
                         client: socket.socket,
                         output: bytearray,
                         marker: bytes,
                     ) -> None:
                         while marker not in output:
-                            chunk = client.recv(4096)
-                            if not chunk:
-                                raise RuntimeError("serial console closed before expected output")
-                            output.extend(chunk)
+                            receive(client, output)
+
+                    def next_line(
+                        client: socket.socket,
+                        output: bytearray,
+                        after: bytes,
+                    ) -> bytes:
+                        start = output.index(after) + len(after)
+                        while b"\n" not in output[start:]:
+                            receive(client, output)
+                        return bytes(output[start : output.index(b"\n", start) + 1])
 
                     first = bytearray()
-                    with connect() as client:
-                        receive_until(client, first, b"READY\n")
+                    client = connect()
+                    receive_until(client, first, b"READY\n")
+                    client.close()
 
-                    with connect() as client:
-                        receive_until(client, received, b"READY\n")
-                        client.sendall(b"status\n")
-                        receive_until(client, received, b"ECHO:status\n")
-                        client.sendall(b"done\n")
-                        while client.recv(4096):
-                            pass
+                    client = connect()
+                    receive_until(client, received, b"READY\n")
+                    client.sendall(b"status\n")
+                    echo = next_line(client, received, b"READY\n")
+                    if echo != b"ECHO:status\n":
+                        raise AssertionError(f"serial console echoed {echo!r}")
+                    client.sendall(b"done\n")
+                    while client.recv(4096):
+                        pass
                 except BaseException as error:
-                    # Said at once: a guest still waiting for a line ends only
-                    # with the test's time limit, which would hide the cause.
+                    # Said at once, before anything that could hang or fail too.
                     print(f"serial client failed: {error!r}", file=sys.stderr, flush=True)
                     client_errors.append(error)
+                    # Two lines end the fake emulator wherever it waits for
+                    # one, and the run with it.
+                    if client is not None:
+                        with contextlib.suppress(OSError):
+                            client.sendall(b"done\ndone\n")
+                            while client.recv(4096):
+                                pass
+                finally:
+                    if client is not None:
+                        client.close()
 
             # Nothing is typed before the console is the caller's: the first
             # line the guest reads is the one the serial client sends. It ends
