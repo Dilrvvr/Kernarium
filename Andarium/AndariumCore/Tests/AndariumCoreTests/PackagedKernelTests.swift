@@ -27,19 +27,38 @@ struct PackagedKernelTests {
     }
 
     /// The application's `Frameworks` directory with each named framework, whose
-    /// executable holds a kernel of that release.
-    private func frameworks(_ releases: [String: String]) throws -> ScratchDirectory {
+    /// executable holds a kernel of that release and whose Info.plist records
+    /// `recorded`, where one is stated for it.
+    private func frameworks(
+        _ releases: [String: String], recorded: [String: String] = [:]
+    ) throws -> ScratchDirectory {
         let directory = try ScratchDirectory("frameworks-")
         for (name, release) in releases {
             let framework = directory.url.appendingPathComponent("\(name).framework", isDirectory: true)
             try FileManager.default.createDirectory(at: framework, withIntermediateDirectories: true)
-            let info = try PropertyListSerialization.data(
-                fromPropertyList: ["CFBundleExecutable": name, "CFBundleIdentifier": "test.\(UUID().uuidString)"],
-                format: .xml, options: 0)
+            var values = ["CFBundleExecutable": name, "CFBundleIdentifier": "test.\(UUID().uuidString)"]
+            values["KernariumKernelRelease"] = recorded[name]
+            let info = try PropertyListSerialization.data(fromPropertyList: values, format: .xml, options: 0)
             try info.write(to: framework.appendingPathComponent("Info.plist"))
             try image("Linux version \(release) (a@b)").write(to: framework.appendingPathComponent(name))
         }
         return directory
+    }
+
+    /// The record is what packaging took from the kernel bundle, so the banner
+    /// is not searched where there is one.
+    @Test func theRecordedReleaseIsNamedOverTheBanner() throws {
+        let directory = try frameworks(
+            ["KRuntime_Android_6_18_4K": "6.18.99-gfeedface0000", "KRuntime_6_18_4K": "6.18.1-g1111111"],
+            recorded: ["KRuntime_Android_6_18_4K": "6.18.100-g0123456789ab", "KRuntime_6_18_4K": "6.18.2-g2222222"])
+        #expect(PackagedKernel.release(inFrameworks: directory.url) == "6.18.100-g0123456789ab")
+    }
+
+    @Test func aRuntimeThatRecordsNoReleaseIsReadFromItsBanner() throws {
+        for recorded in [[:], ["KRuntime_Android_6_18_4K": ""]] {
+            let directory = try frameworks(["KRuntime_Android_6_18_4K": "6.18.99-gfeedface0000"], recorded: recorded)
+            #expect(PackagedKernel.release(inFrameworks: directory.url) == "6.18.99-gfeedface0000", "\(recorded)")
+        }
     }
 
     @Test func readsTheAndroidRuntimeAsTheLoaderChoosesIt() throws {

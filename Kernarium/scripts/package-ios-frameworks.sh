@@ -302,6 +302,12 @@ if has_sdk simulator; then
 fi
 "$PYTHON" -B "$ROOT_DIR/scripts/check-runtime-api-version.py" "$@" ||
 	fail "a runtime is not compiled for the runtime API version of KernariumRuntime.h"
+# Each runtime records the release of its kernel in its Info.plist, which the
+# applications name (Kernarium/README.md). CMake writes the record when it
+# configures and the kernel when it links, the encoder archive's build above
+# among the things that only configure, so a runtime whose two differ is refused.
+"$PYTHON" -B "$ROOT_DIR/scripts/check-runtime-kernel-release.py" "$@" ||
+	fail "a runtime does not record the release of the kernel it embeds"
 
 # links_aot BINARY: whether a runtime binary loads the ahead-of-time framework.
 links_aot() {
