@@ -16,15 +16,18 @@ types, and vertex arrays in per-vertex output blocks lost components.
 
 Every non-atomic cast to a writable address space now names a may_alias
 typedef of the type, declared in the shader that uses it; the attribute
-counts only on a typedef. Atomic casts keep their atomic types, which such
-an access aliases too, and constant address space loads are unchanged.
+counts only on a typedef. Assigning a whole packed vector calls its
+operator=, which stores through a pointer the attribute does not reach,
+so a packed store names its components. Atomic casts keep their atomic
+types, which such an access aliases too, and constant address space
+loads are unchanged.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/kosmickrisp/compiler/msl_private.h        |   3 +
- src/kosmickrisp/compiler/nir_to_msl.c         | 105 ++++++++++++++----
- .../vulkan/tests/test_msl_coherent_access.c   |   6 +-
- 3 files changed, 94 insertions(+), 20 deletions(-)
+ src/kosmickrisp/compiler/nir_to_msl.c         | 137 ++++++++++++++----
+ .../vulkan/tests/test_msl_coherent_access.c   |   9 +-
+ 3 files changed, 119 insertions(+), 30 deletions(-)
 
 diff --git a/src/kosmickrisp/compiler/msl_private.h b/src/kosmickrisp/compiler/msl_private.h
 index 87bcedb5a8a237cbee0f435cb3825626746353ed..eae6f1541cae2dd297b99044654e346c49f2f1c7 100644
@@ -41,7 +44,7 @@ index 87bcedb5a8a237cbee0f435cb3825626746353ed..eae6f1541cae2dd297b99044654e346c
     struct io_slot_info inputs_info[NUM_TOTAL_VARYING_SLOTS];
     struct io_slot_info outputs_info[NUM_TOTAL_VARYING_SLOTS];
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
-index e5e06a9d41edf68c10493dea8de630fcbcb536e3..f8e8ccd8e0c1448ad2785f322f76c30e0790c43b 100644
+index e5e06a9d41edf68c10493dea8de630fcbcb536e3..b925874688d36bc353b8f955ce53963792380884 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.c
 +++ b/src/kosmickrisp/compiler/nir_to_msl.c
 @@ -8,6 +8,7 @@
@@ -52,7 +55,37 @@ index e5e06a9d41edf68c10493dea8de630fcbcb536e3..f8e8ccd8e0c1448ad2785f322f76c30e
  
  static const char *
  get_stage_string(mesa_shader_stage stage)
-@@ -1232,6 +1233,51 @@ msl_half_vector_type(const char *type, char *out, size_t size)
+@@ -470,16 +471,23 @@ is_register(nir_def *def)
+            (nir_def_as_intrinsic(def)->intrinsic == nir_intrinsic_load_reg));
+ }
+ 
++/* The components the write mask names, as a swizzle. */
++static void
++components_to_msl(struct nir_to_msl_ctx *ctx, unsigned write_mask,
++                  unsigned num_components)
++{
++   P(ctx, ".");
++   for (unsigned i = 0; i < num_components; i++)
++      if ((write_mask >> i) & 1)
++         P(ctx, "%c", "xyzw"[i]);
++}
++
+ static void
+ writemask_to_msl(struct nir_to_msl_ctx *ctx, unsigned write_mask,
+                  unsigned num_components)
+ {
+-   if (num_components != util_bitcount(write_mask)) {
+-      P(ctx, ".");
+-      for (unsigned i = 0; i < num_components; i++)
+-         if ((write_mask >> i) & 1)
+-            P(ctx, "%c", "xyzw"[i]);
+-   }
++   if (num_components != util_bitcount(write_mask))
++      components_to_msl(ctx, write_mask, num_components);
+ }
+ 
+ static void
+@@ -1232,6 +1240,51 @@ msl_half_vector_type(const char *type, char *out, size_t size)
     out[length] = '\0';
  }
  
@@ -104,7 +137,7 @@ index e5e06a9d41edf68c10493dea8de630fcbcb536e3..f8e8ccd8e0c1448ad2785f322f76c30e
  /* Non-packed types have stricter alignment requirements that packed types.
   * This helps us build a packed format for storage.
   */
-@@ -1275,20 +1321,30 @@ src_to_packed_load(struct nir_to_msl_ctx *ctx, nir_src *src, nir_src *offset,
+@@ -1275,20 +1328,30 @@ src_to_packed_load(struct nir_to_msl_ctx *ctx, nir_src *src, nir_src *offset,
        char half[32];
  
        msl_half_vector_type(type, half, sizeof(half));
@@ -140,7 +173,7 @@ index e5e06a9d41edf68c10493dea8de630fcbcb536e3..f8e8ccd8e0c1448ad2785f322f76c30e
     }
     src_to_load_address(ctx, src, offset);
     P(ctx, "%s)", offset ? ")" : "");
-@@ -1357,11 +1413,10 @@ src_to_packed_store(struct nir_to_msl_ctx *ctx, nir_src *src,
+@@ -1357,11 +1420,10 @@ src_to_packed_store(struct nir_to_msl_ctx *ctx, nir_src *src,
                      const char *addressing, const char *type,
                      uint32_t num_components, bool wide)
  {
@@ -156,7 +189,32 @@ index e5e06a9d41edf68c10493dea8de630fcbcb536e3..f8e8ccd8e0c1448ad2785f322f76c30e
     src_to_msl(ctx, src);
     P(ctx, ")");
  }
-@@ -2041,15 +2096,18 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+@@ -1948,15 +2010,20 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+       } else {
+          bool wide, halved;
+          msl_access_shape(instr, instr->src[0].ssa, &wide, &halved);
++         /* Assigning a whole packed vector calls its operator=, which stores
++          * through a pointer that does not may_alias. A swizzle assigns
++          * through the cast's type, so a packed store names its components
++          * even when it writes all of them. */
++         void (*swizzle)(struct nir_to_msl_ctx *, unsigned, unsigned) =
++            !wide && instr->num_components > 1u ? components_to_msl
++                                                : writemask_to_msl;
+          src_to_packed_store(ctx, &instr->src[1], qualifier, type,
+                              instr->src[0].ssa->num_components, wide);
+-         writemask_to_msl(ctx, nir_intrinsic_write_mask(instr),
+-                          instr->num_components);
++         swizzle(ctx, nir_intrinsic_write_mask(instr), instr->num_components);
+          P(ctx, " = ")
+          src_to_packed(ctx, &instr->src[0], type,
+                        instr->src[0].ssa->num_components, wide);
+-         writemask_to_msl(ctx, nir_intrinsic_write_mask(instr),
+-                          instr->num_components);
++         swizzle(ctx, nir_intrinsic_write_mask(instr), instr->num_components);
+          P(ctx, ";\n");
+       }
+       break;
+@@ -2041,15 +2108,18 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
        P_IND(ctx, "return;\n");
        break;
     case nir_intrinsic_load_shared:
@@ -180,7 +238,7 @@ index e5e06a9d41edf68c10493dea8de630fcbcb536e3..f8e8ccd8e0c1448ad2785f322f76c30e
        src_to_msl(ctx, &instr->src[1]);
        P(ctx, "])");
        writemask_to_msl(ctx, nir_intrinsic_write_mask(instr),
-@@ -2068,14 +2126,18 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+@@ -2068,14 +2138,18 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
        P(ctx, ");\n");
        break;
     case nir_intrinsic_load_scratch:
@@ -203,7 +261,7 @@ index e5e06a9d41edf68c10493dea8de630fcbcb536e3..f8e8ccd8e0c1448ad2785f322f76c30e
        src_to_msl(ctx, &instr->src[1]);
        P(ctx, "])");
        writemask_to_msl(ctx, nir_intrinsic_write_mask(instr),
-@@ -3069,6 +3131,9 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
+@@ -3069,6 +3143,9 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
        P(&ctx, "#include <metal_compute>\n");
     P(&ctx, "#include <metal_stdlib>\n");
     P(&ctx, "using namespace metal;\n");
@@ -213,7 +271,7 @@ index e5e06a9d41edf68c10493dea8de630fcbcb536e3..f8e8ccd8e0c1448ad2785f322f76c30e
     if (msl_shader_has_fp32_ffma(shader))
        emit_fp32_fma_helpers(&ctx);
     /* KK_WORKAROUND_23 */
-@@ -3101,7 +3166,9 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
+@@ -3101,7 +3178,9 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
     emit_output_return(&ctx, shader);
     ctx.indentlevel--;
     P(&ctx, "}\n");
@@ -224,10 +282,10 @@ index e5e06a9d41edf68c10493dea8de630fcbcb536e3..f8e8ccd8e0c1448ad2785f322f76c30e
     ralloc_steal(options->mem_ctx, ctx.text->buf);
     ralloc_free(ctx.text);
 diff --git a/src/kosmickrisp/vulkan/tests/test_msl_coherent_access.c b/src/kosmickrisp/vulkan/tests/test_msl_coherent_access.c
-index 68f02f60fd5d06243108ea3cef17788b0d23e29a..4a104d64ad21d3cb21e5c80a37f07d8e562a444a 100644
+index 68f02f60fd5d06243108ea3cef17788b0d23e29a..16ea064abcf9352e1b909ae8cd52c77ab234c198 100644
 --- a/src/kosmickrisp/vulkan/tests/test_msl_coherent_access.c
 +++ b/src/kosmickrisp/vulkan/tests/test_msl_coherent_access.c
-@@ -145,7 +145,11 @@ main(void)
+@@ -145,7 +145,14 @@ main(void)
     CHECK(count(plain, "kk_coherent_load_32") == 0);
     CHECK(count(plain, "kk_coherent_store_32") == 0);
     CHECK(count(plain, "coherent device") == 0);
@@ -237,6 +295,9 @@ index 68f02f60fd5d06243108ea3cef17788b0d23e29a..4a104d64ad21d3cb21e5c80a37f07d8e
 +    * memory is loaded and stored as. */
 +   CHECK(count(plain, "typedef packed_uint4 __attribute__((__may_alias__)) "
 +                      "kk_packed_uint4;") == 1);
++   /* A whole packed vector is stored by naming its components: its operator=
++    * would store through a pointer that does not may_alias. */
++   CHECK(count(plain, ".xyzw = packed_uint4(") == 1);
  
     /* Disabling this workaround restores the pointer qualifier. */
     char *disabled = translate(ACCESS_COHERENT, BITFIELD64_BIT(23), IN_LOOP);
