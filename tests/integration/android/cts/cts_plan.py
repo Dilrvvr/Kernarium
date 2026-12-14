@@ -140,10 +140,23 @@ def unit_of(job: Job, module: str) -> dict[str, Any] | None:
     return next((u for u in job["units"] if u["module"] == base_name(module)), None)
 
 
-def unrun_filters(module: Mapping[str, Any], remaining: Sequence[str], deqp: bool) -> list[str]:
+def covers(item: str, cls: str) -> bool:
+    """Whether an include filter asks for all of a class: the class itself, a
+    package of it, or a dEQP pattern over it."""
+    if item.endswith(".*"):
+        return f"{cls}.".startswith(item[:-1])
+    return cls == item or cls.startswith(f"{item}.")
+
+
+def unrun_filters(
+    module: Mapping[str, Any], remaining: Sequence[str], deqp: bool, asked: Sequence[str] = ()
+) -> list[str]:
     """The filters that run what a module has not run. A class none of whose
     tests ran is named whole; of the others the tests are named one by one, so
-    a test that ends its process is not run again ahead of the rest."""
+    a test that ends its process is not run again ahead of the rest. `asked`
+    holds the include filters of the job `module` is the report of: it lists no
+    more than they asked for, so a class is whole only if they asked for all of
+    it (none: the job ran the whole module)."""
     left = set(remaining)
     classes: dict[str, list[str]] = {}
     for name in module["tests"]:
@@ -152,7 +165,7 @@ def unrun_filters(module: Mapping[str, Any], remaining: Sequence[str], deqp: boo
     single: list[str] = []
     for cls, names in classes.items():
         missing = [name for name in names if name in left]
-        if len(missing) == len(names):
+        if len(missing) == len(names) and (not asked or any(covers(item, cls) for item in asked)):
             whole.append(cls)
         else:
             single += missing
@@ -200,6 +213,7 @@ def continuation(job: Job, module: Mapping[str, Any]) -> Job | None:
     if job["kind"] == "continuation" and len(remaining) >= job["remaining"]:
         return None
     excluded = [item for item in target["filters"] if item.startswith("!")]
+    asked = [item for item in target["filters"] if not item.startswith("!")]
     left = [name for name in remaining if f"!{name.partition('#')[0]}" not in excluded]
     if not left:
         return None
@@ -208,7 +222,7 @@ def continuation(job: Job, module: Mapping[str, Any]) -> Job | None:
     units = [
         {
             **target,
-            "filters": [*unrun_filters(module, left, deqp), *excluded],
+            "filters": [*unrun_filters(module, left, deqp, asked), *excluded],
             "module_name": module["module"],
         }
     ]

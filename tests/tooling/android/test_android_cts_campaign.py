@@ -773,6 +773,41 @@ class Followups(unittest.TestCase):
         again = cts_plan.followups(jobs, records, {})
         self.assertEqual([j["units"][0]["filters"] for j in again], [["c#d"]])
 
+    def test_a_cut_continuation_does_not_widen_to_the_whole_class(self):
+        jobs = cts_plan.plan_main(self.modules, True)
+        # The main job leaves two tests of class c and all of class d.
+        first = {"c#a": "P", "c#b": "P", "c#c": "N", "c#d": "N", "d#e": "N", "d#f": "N"}
+        records = {jobs[0]["id"]: ok(report("M", first, done=False))}
+        jobs += cts_plan.followups(jobs, records, {})
+        self.assertCountEqual(jobs[1]["units"][0]["filters"], ["d", "c#c", "c#d"])
+        # Cut short inside class d, its report lists only what it was asked for.
+        second = {"c#c": "N", "c#d": "N", "d#e": "P", "d#f": "N"}
+        records[jobs[1]["id"]] = ok(report("M", second, done=False))
+        again = cts_plan.followups(jobs, records, {})
+        self.assertCountEqual(again[0]["units"][0]["filters"], ["c#c", "c#d", "d#f"])
+
+    def test_a_row_of_single_tests_is_not_widened_to_their_class(self):
+        modules = (module("M", filters=("c#a", "c#b")),)
+        jobs = cts_plan.plan_main(modules, True)
+        partial = report("M", {"c#a": "N", "c#b": "N"}, done=False)
+        follow = cts_plan.followups(jobs, {jobs[0]["id"]: ok(partial)}, {})
+        self.assertCountEqual(follow[0]["units"][0]["filters"], ["c#a", "c#b"])
+
+    def test_a_class_is_named_whole_only_when_it_was_asked_for_whole(self):
+        found = report("M", {"x.c#a": "N"}, done=False)
+        for asked, named in (
+            ((), ["x.c"]),
+            (("x.c",), ["x.c"]),
+            (("x",), ["x.c"]),
+            (("x.c#a",), ["x.c#a"]),
+            (("x.cc",), ["x.c#a"]),
+        ):
+            with self.subTest(asked=asked):
+                self.assertEqual(cts_plan.unrun_filters(found, ["x.c#a"], False, asked), named)
+        for asked, named in (("x.*", "x.c.*"), ("x.c.*", "x.c.*"), ("x.c.a", "x.c.a")):
+            with self.subTest(deqp=asked):
+                self.assertEqual(cts_plan.unrun_filters(found, ["x.c#a"], True, (asked,)), [named])
+
     def test_a_continuation_that_ran_nothing_new_is_the_last(self):
         jobs = cts_plan.plan_main(self.modules, True)
         records = {}
