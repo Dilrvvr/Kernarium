@@ -246,6 +246,8 @@ set_property(TARGET KernariumRuntime APPEND PROPERTY LINK_DEPENDS "${_kernarium_
 # a build that only compiled would leave the bundle version behind.
 # The template also records the full release of the kernel the framework
 # carries, which only the bundle knows; the variable's name is the template's.
+# The record is written at configure time and the kernel at link time, so
+# packaging compares them (scripts/check-runtime-kernel-release.py).
 uml_kernel_artifact_release("${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}" KERNARIUM_KERNEL_RELEASE)
 set_property(
     DIRECTORY

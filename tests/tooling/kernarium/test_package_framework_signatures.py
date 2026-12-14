@@ -40,6 +40,7 @@ COPIED = (
     "scripts/check-no-x86-engine.py",
     "scripts/check-privacy-manifests.py",
     "scripts/check-runtime-api-version.py",
+    "scripts/check-runtime-kernel-release.py",
     "scripts/check-software-renderer.py",
     "scripts/ios_runtime_framework.py",
     "Andarium/scripts/check-release-archive.py",
@@ -56,7 +57,6 @@ API_VERSION = 1
 AOT = "UmlArm64Aot"
 # The record of its kernel's release that a runtime's Info.plist carries.
 KERNEL_RELEASE_KEY = "KernariumKernelRelease"
-KERNEL_RELEASE = "6.18.99-gfeedface0000"
 # The setting a Simulator runtime's host code names and a device runtime's must not.
 AUDIO_SETTING = "KERNARIUM_AUDIO_OUTPUT"
 SLICE_DEVICE = "ios-arm64"
@@ -82,8 +82,12 @@ class Sdk:
         gpu_variable,
         gpu_directory,
         vulkan_driver,
+        kernel_release,
     ):
         self.name = name
+        # The kernel of this SDK's runtime: one of its own, so that a slice read in the
+        # other's place is seen.
+        self.kernel_release = kernel_release
         self.vulkan_driver = vulkan_driver
         self.slice = slice_name
         self.xcrun_sdk = xcrun_sdk
@@ -102,6 +106,7 @@ DEVICE = Sdk(
     "KERNARIUM_DEVICE_GPU_PREFIX",
     "gpu-device",
     "KosmicKrisp",
+    "6.18.99-gfeedface0000",
 )
 SIMULATOR = Sdk(
     "simulator",
@@ -112,6 +117,7 @@ SIMULATOR = Sdk(
     "KERNARIUM_SIMULATOR_GPU_PREFIX",
     "gpu-simulator",
     "Lavapipe",
+    "6.18.100-g0123456789ab",
 )
 
 
@@ -294,8 +300,9 @@ class Fixture:
             self.compile(sdk, obj, f"int {archive}(void) {{ return 0; }}\n", "-c")
             run_checked(["xcrun", "libtool", "-static", "-o", output, obj])
 
-    def build_runtime(self, sdk: Sdk, *drivers: str):
-        """The runtime of `sdk`, loading the named Vulkan driver frameworks, each of either SDK."""
+    def build_runtime(self, sdk: Sdk, *drivers: str, carries_kernel: bool = True):
+        """The runtime of `sdk`, loading the named Vulkan driver frameworks, each of either SDK. It
+        records its SDK's kernel release and, unless told not to, embeds that kernel's banner."""
         tree = self.checkout / ".build" / sdk.tree
         runtime_directory = tree / "Kernarium/Runtime"
         aot = tree / "lib" / f"{AOT}.framework"
@@ -322,6 +329,13 @@ class Fixture:
             loaded.append(stub / driver)
             declarations += f"extern int {driver.lower()}(void);\n"
             calls += f" + {driver.lower()}()"
+        kernel = []
+        if carries_kernel:
+            image = self.scratch / f"{sdk.name}-vmlinux"
+            image.write_bytes(
+                f"Linux version {sdk.kernel_release} (kernarium@kernarium)\0".encode()
+            )
+            kernel.append(f"-Wl,-sectcreate,__TEXT,__uml_elf,{image}")
         runtime = self.framework(
             sdk,
             runtime_directory,
@@ -336,7 +350,8 @@ class Fixture:
             "none",
             aot / AOT,
             *loaded,
-            info={KERNEL_RELEASE_KEY: KERNEL_RELEASE},
+            *kernel,
+            info={KERNEL_RELEASE_KEY: sdk.kernel_release},
         )
         self.make_symbols(runtime, runtime_directory / f"{RUNTIME}.framework.dSYM")
         run_checked(["xcrun", "strip", "-x", runtime / RUNTIME])
@@ -413,24 +428,64 @@ class PackageFrameworkSignatureTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, output, True)
         return output, self.fixture.package(output, **options)
 
+    def runtime_tree_framework(self, sdk: Sdk) -> Path:
+        """The runtime framework the fixture's build tree of `sdk` holds."""
+        return (
+            self.fixture.checkout
+            / ".build"
+            / sdk.tree
+            / "Kernarium/Runtime"
+            / f"{RUNTIME}.framework"
+        )
+
     def test_each_packaged_runtime_slice_keeps_the_record_of_its_kernels_release(self):
-        found = sorted(self.output.glob(f"{RUNTIME}.xcframework/*/{RUNTIME}.framework/Info.plist"))
-        self.assertEqual(len(found), 2, [str(path) for path in found])
-        for info in found:
-            with self.subTest(str(info.relative_to(self.output))):
-                self.assertEqual(
-                    plistlib.loads(info.read_bytes()).get(KERNEL_RELEASE_KEY), KERNEL_RELEASE
+        for sdk in (DEVICE, SIMULATOR):
+            with self.subTest(sdk.name):
+                framework = (
+                    self.output / f"{RUNTIME}.xcframework" / sdk.slice / f"{RUNTIME}.framework"
                 )
+                record = plistlib.loads((framework / "Info.plist").read_bytes())
+                self.assertEqual(record.get(KERNEL_RELEASE_KEY), sdk.kernel_release)
+                self.assertIn(
+                    f"Linux version {sdk.kernel_release} ".encode(),
+                    macho_section(framework / RUNTIME, "__TEXT", "__uml_elf"),
+                )
+
+    def test_a_runtime_that_records_another_release_than_it_embeds_fails_packaging(self):
+        # What a tree holds after a configure for another kernel bundle and no build of the runtime.
+        for sdk, other in ((DEVICE, SIMULATOR), (SIMULATOR, DEVICE)):
+            with self.subTest(sdk.name):
+                framework = self.runtime_tree_framework(sdk)
+                info = framework / "Info.plist"
+                recorded = info.read_bytes()
+                self.addCleanup(info.write_bytes, recorded)
+                values = plistlib.loads(recorded)
+                values[KERNEL_RELEASE_KEY] = other.kernel_release
+                info.write_bytes(plistlib.dumps(values))
+                output, result = self.package_again("stale-record")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(
+                    f"{sdk.tree}/Kernarium/Runtime/{RUNTIME}.framework: records the kernel release "
+                    f"{other.kernel_release} but embeds {sdk.kernel_release}",
+                    result.stderr,
+                )
+                self.assertFalse(output.exists())
+                info.write_bytes(recorded)
+
+    def test_a_runtime_that_embeds_no_kernel_fails_packaging(self):
+        self.addCleanup(self.fixture.build_runtime, DEVICE, DEVICE.vulkan_driver)
+        self.fixture.build_runtime(DEVICE, DEVICE.vulkan_driver, carries_kernel=False)
+        output, result = self.package_again("no-kernel", sdks=(DEVICE,))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            f"records the kernel release {DEVICE.kernel_release} but embeds no kernel",
+            result.stderr,
+        )
+        self.assertFalse(output.exists())
 
     def test_a_runtime_that_records_no_kernel_release_fails_packaging(self):
         for sdk in (DEVICE, SIMULATOR):
-            info = (
-                self.fixture.checkout
-                / ".build"
-                / sdk.tree
-                / "Kernarium/Runtime"
-                / f"{RUNTIME}.framework/Info.plist"
-            )
+            info = self.runtime_tree_framework(sdk) / "Info.plist"
             recorded = info.read_bytes()
             for value in (None, ""):
                 with self.subTest(sdk.name, value=value):
