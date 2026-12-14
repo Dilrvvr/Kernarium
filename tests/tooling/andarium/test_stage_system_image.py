@@ -1508,6 +1508,44 @@ class PartitionRecordTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((older_release / "release-manifest.json").is_file())
 
+    def test_an_accepted_release_without_an_integer_schema_version_is_refused(self):
+        # With such a number and no record it would pass for an older release.
+        for number, version in enumerate((9.0, "9", None)):
+            with self.subTest(version=version):
+
+                def altered(_, manifest, version=version):
+                    manifest["schema_version"] = version
+                    del manifest["partitions"]
+
+                release = recorded_release(self.root / str(number), altered)
+                self.refused(
+                    run("--release", str(release), "--output", str(self.output)),
+                    "no integer schema version",
+                )
+
+    def test_an_older_descriptor_accepts_only_its_own_schema(self):
+        def older(_, manifest):
+            manifest["schema_version"] = 7
+            del manifest["partitions"]
+
+        recorded_release(self.releases, older)
+        acceptance = make_acceptance(
+            self.root / "accepted-release.env", LINEAGE24_ACCEPTED_SCHEMA="8"
+        )
+        self.refused(self.stage_accepted(acceptance), "but the release is 7")
+
+    def test_a_repeated_key_in_a_release_manifest_is_refused(self):
+        release = recorded_release(self.releases)
+        acceptance = self.accept(release)
+        path = release / "release-manifest.json"
+        text = path.read_text()
+        path.write_text(text.replace('"vendor": ', '"vendor": "wrong", "vendor": '))
+        self.assertNotEqual(path.read_text(), text)
+        self.refused(self.stage_accepted(acceptance), "repeats the key vendor")
+        self.refused(
+            run("--release", str(release), "--output", str(self.output)), "repeats the key vendor"
+        )
+
 
 class RootFilesTests(unittest.TestCase):
     """A release's Magisk root files are staged beside its disk, checked first."""

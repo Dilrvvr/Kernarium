@@ -34,11 +34,17 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def unique_keys(pairs):
+    value = dict(pairs)
+    require(len(value) == len(pairs), "an object repeats a key")
+    return value
+
+
 def checked_json(path, expected):
     require(isinstance(expected, str) and SHA.fullmatch(expected), "invalid SHA-256 pin")
     data = path.read_bytes()
     require(digest(data) == expected, f"{path.name} differs from its accepted digest")
-    value = json.loads(data)
+    value = json.loads(data, object_pairs_hook=unique_keys)
     require(isinstance(value, dict), f"invalid {path.name}")
     return value
 
@@ -120,10 +126,12 @@ def copy_partition(disk, disk_size, layout, entries, name, tracked_system, targe
 
 def check_record(disk, manifest, geometry):
     """A release that records its partitions is compared partition by partition."""
-    recorded = manifest.get("partitions")
-    if manifest.get("schema_version", 0) < RECORD_SCHEMA:
-        require(recorded is None, "an older release manifest records partitions")
+    version = manifest.get("schema_version")
+    require(type(version) is int, "the release manifest states no integer schema version")
+    if version < RECORD_SCHEMA:
+        require("partitions" not in manifest, "an older release manifest records partitions")
         return
+    recorded = manifest.get("partitions")
     require(
         isinstance(recorded, dict) and set(recorded) == set(RECORDED),
         "the release record does not name exactly the system disk's partitions",
@@ -216,7 +224,7 @@ def remote_inventory(
     require(layout == local_layout, "partition layout bytes differ from the accepted operator copy")
     if layout_hash != "-":
         require(digest(layout) == layout_hash, "partition layout SHA-256 differs")
-    geometry = json.loads(layout)["system_disk"]
+    geometry = json.loads(layout, object_pairs_hook=unique_keys)["system_disk"]
     os.umask(0o077)
     counts = {}
     certs, payloads = set(), set()

@@ -270,6 +270,7 @@ class Fixture:
         """The accepted descriptors, committed. `root` is the root record digest a schema 8
         descriptor binds (a digest, or "none"); without it a schema 8 descriptor binds nothing."""
         trees = self.trees if trees is None else trees
+        self.schema = schema
         lines = [
             f"LINEAGE24_ACCEPTED_SCHEMA={schema}",
             f"LINEAGE24_ACCEPTED_RELEASE_ID='{release_id}'",
@@ -376,6 +377,7 @@ class Fixture:
         trees = self.trees if trees is None else trees
         manifest = {
             "acceptance": "accepted",
+            "schema_version": self.schema,
             "release_id": release_id,
             "outer": {"revision": "c" * 40, "dirty": False, "input_trees": trees},
         }
@@ -658,6 +660,21 @@ class PartitionRecordTests(unittest.TestCase):
             self.write_manifest(directory, schema=8)
         self.repackage()
         self.fails(self.run_check(), "but the release is 8")
+
+    def test_an_older_descriptor_accepts_only_its_own_schema(self) -> None:
+        self.accept(schema=8, line=False)
+        # Accepting reinstalls a stand-in release; the check below wants the real one.
+        shutil.copytree(self.staged, self.installed, dirs_exist_ok=True)
+        for version in (8, 7, 8.0, 9.0, "8", None):
+            with self.subTest(version=version):
+                for directory in (self.installed, self.staged):
+                    manifest = {**self.manifest(schema=8), "schema_version": version}
+                    write(directory, "release-manifest.json", json.dumps(manifest))
+                self.repackage()
+                if type(version) is int and version == 8:
+                    self.passes(self.run_check())
+                else:
+                    self.fails(self.run_check(), "the accepted descriptor is schema 8")
 
 
 class CheckTests(unittest.TestCase):

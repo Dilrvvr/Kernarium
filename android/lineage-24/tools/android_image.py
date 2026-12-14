@@ -430,9 +430,11 @@ def partition_record(record: object, error: Error) -> dict[str, str]:
 
 def manifest_partition_record(manifest: dict, error: Error) -> dict[str, str] | None:
     """The record a manifest holds, by its schema number alone: None for an older
-    release, which must hold none."""
+    release, which must hold none. Only a proof image may state no integer."""
     version = manifest.get("schema_version")
-    if isinstance(version, int) and version >= PARTITION_RECORD_SCHEMA:
+    if type(version) is not int and manifest.get("acceptance") != "unsigned-proof":
+        raise error(f"the release manifest states no integer schema version, but {version!r}")
+    if type(version) is int and version >= PARTITION_RECORD_SCHEMA:
         return partition_record(manifest.get(PARTITION_RECORD_KEY), error)
     if PARTITION_RECORD_KEY in manifest:
         raise error(f"a schema {version} release manifest cannot carry a partition record")
@@ -480,23 +482,24 @@ def check_accepted_record(
     acceptance: dict[str, str], manifest: dict, error: Error
 ) -> dict[str, str] | None:
     """The record of a release against the accepted descriptor that selects it.
-    The descriptor's schema number alone says whether there is one: None for an
-    older descriptor, whose release must carry none, else the record both name."""
+    The release states the descriptor's schema number, as an integer, and that
+    number alone says whether there is a record: None for an older descriptor,
+    whose release must carry none, else the record both name."""
     schema = acceptance.get("LINEAGE24_ACCEPTED_SCHEMA", "")
     if not schema.isdigit():
         raise error("the accepted descriptor names no schema")
     bound = acceptance.get(PARTITION_DIGESTS_KEY)
     version = manifest.get("schema_version")
-    if int(schema) < PARTITION_RECORD_SCHEMA:
-        newer = isinstance(version, int) and version >= PARTITION_RECORD_SCHEMA
-        if bound is not None or PARTITION_RECORD_KEY in manifest or newer:
-            raise error(
-                f"the accepted descriptor is schema {schema}, which admits no partition digests, "
-                "but it or the release holds them"
-            )
-        return None
-    if version != int(schema):
+    older = int(schema) < PARTITION_RECORD_SCHEMA
+    if older and (bound is not None or PARTITION_RECORD_KEY in manifest):
+        raise error(
+            f"the accepted descriptor is schema {schema}, which admits no partition digests, "
+            "but it or the release holds them"
+        )
+    if type(version) is not int or version != int(schema):
         raise error(f"the accepted descriptor is schema {schema}, but the release is {version!r}")
+    if older:
+        return None
     record = partition_record(manifest.get(PARTITION_RECORD_KEY), error)
     if bound != render_partition_record(record):
         raise error(f"the release differs from accepted descriptor field {PARTITION_DIGESTS_KEY}")

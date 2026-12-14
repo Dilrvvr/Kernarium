@@ -166,6 +166,35 @@ class RecordTests(PartitionTest):
 
 
 class SchemaTests(PartitionTest):
+    def test_an_accepted_release_states_an_integer_schema(self) -> None:
+        older = self.make(schema=8)
+        check = android_image.manifest_partition_record
+        for label, version in (
+            ("a float", 8.0),
+            ("a float of the record's schema", 9.0),
+            ("text", "8"),
+            ("null", None),
+            ("a flag", True),
+        ):
+            manifest = {**older.manifest, "schema_version": version}
+            with self.subTest(label), self.assertRaisesRegex(SystemExit, "no integer schema"):
+                check(manifest, release_common.error)
+        absent = {k: v for k, v in older.manifest.items() if k != "schema_version"}
+        with self.assertRaisesRegex(SystemExit, "no integer schema"):
+            check(absent, release_common.error)
+        # A proof image is no accepted release and is checked on a path of its own.
+        self.assertIsNone(check({"acceptance": "unsigned-proof"}, release_common.error))
+
+    def test_the_verifier_refuses_a_schema_written_as_a_float(self) -> None:
+        for schema in (8, 9):
+            with self.subTest(schema):
+                fixture = self.make()
+                manifest = copy.deepcopy(fixture.manifest)
+                manifest["schema_version"] = float(schema)
+                del manifest["partitions"]
+                self.write_manifest_only(fixture, manifest)
+                fixture.refuses(self, "schema version is unsupported")
+
     def test_the_schema_number_alone_says_whether_there_is_a_record(self) -> None:
         fixture = self.make()
         manifest = copy.deepcopy(fixture.manifest)
@@ -261,13 +290,14 @@ class SchemaTests(PartitionTest):
         error = release_common.error
         self.assertEqual(check(new_values, newer.manifest, error), newer.manifest["partitions"])
         self.assertIsNone(check(old_values, older.manifest, error))
-        # An installed manifest of the older tests has no schema number: still old.
-        self.assertIsNone(check(old_values, {}, error))
         unbound = {k: v for k, v in new_values.items() if "PARTITION" not in k}
         dropped = {k: v for k, v in newer.manifest.items() if k != "partitions"}
         for label, acceptance, manifest, pattern in (
             ("new descriptor, old release", new_values, older.manifest, "release is 8"),
             ("new descriptor, no number", new_values, {}, "release is None"),
+            ("old descriptor, no number", old_values, {}, "release is None"),
+            ("old descriptor, another number", old_values, {"schema_version": 7}, "release is 7"),
+            ("old descriptor, a float", old_values, {"schema_version": 8.0}, "release is 8.0"),
             ("new descriptor, no line", unbound, newer.manifest, "differs from accepted"),
             ("new descriptor, no record", new_values, dropped, "names no partition digests"),
             ("old descriptor, new release", old_values, newer.manifest, "admits no partition"),
@@ -356,9 +386,71 @@ class KitInventoryTests(unittest.TestCase):
 
     def test_only_an_older_release_goes_without_a_record(self) -> None:
         self.check(manifest={"schema_version": 8}, partitions=[])
-        self.check(manifest={}, partitions=[])
-        with self.assertRaisesRegex(ValueError, "an older release manifest records"):
-            self.check(manifest={**self.manifest, "schema_version": 8})
+        for label, record in (("a record", self.manifest["partitions"]), ("null", None)):
+            older = {"schema_version": 8, "partitions": record}
+            with self.subTest(label), self.assertRaisesRegex(ValueError, "older release"):
+                self.check(manifest=older)
+
+    def test_a_manifest_without_an_integer_schema_version_is_refused(self) -> None:
+        for label, manifest in (
+            ("absent", {}),
+            ("null", {"schema_version": None}),
+            ("a float", {"schema_version": 8.0}),
+            ("text", {"schema_version": "8"}),
+            ("a flag", {"schema_version": True}),
+        ):
+            with self.subTest(label), self.assertRaisesRegex(ValueError, "no integer schema"):
+                self.check(manifest=manifest, partitions=[])
+
+    def test_a_repeated_key_is_refused_by_every_read_of_the_baseline(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        release = directory / "release"
+        (release / "guest").mkdir(parents=True)
+
+        def write(path: Path, text: str) -> str:
+            path.write_text(text)
+            return hashlib.sha256(text.encode()).hexdigest()
+
+        repeated = '{"release_id": "r1", "inventory": [], "inventory": []}'
+        manifest = write(release / "release-manifest.json", repeated)
+        binding = {"release_id": "r1", "release_manifest_sha256": manifest}
+        binding["system_partition_sha256"] = OTHER
+        artifact = write(directory / "artifact.json", json.dumps({"release": binding}))
+        descriptor = (
+            "LINEAGE24_ACCEPTED_AOT_RELEASE_ID='r1'\n"
+            f"LINEAGE24_ACCEPTED_AOT_ARTIFACT_SHA256='{artifact}'\n"
+        )
+        with self.assertRaisesRegex(ValueError, "repeats a key"):
+            inventory.pins(descriptor, directory, release, "r1")
+
+        layout = '{"system_disk": {"size_bytes": 1, "size_bytes": 2, "partitions": []}}'
+        write(release / "guest/partition-layout.json", layout)
+
+        def on_the_builder(text: str) -> None:
+            pinned = write(release / "release-manifest.json", text)
+            inventory.remote_inventory(
+                directory, release, "r1", pinned, OTHER, "-", layout.encode()
+            )
+
+        probe = mock.Mock(stdout="available decompressors: zstd\n")
+        with (
+            mock.patch.dict(sys.modules, {"extract_image": mock.Mock()}),
+            mock.patch.object(inventory.shutil, "which", return_value="/usr/bin/false"),
+            mock.patch.object(inventory.subprocess, "run", return_value=probe),
+            mock.patch.object(inventory.os, "umask"),
+        ):
+            for label, text in (
+                ("the manifest", repeated),
+                ("the layout", '{"release_id": "r1", "inventory": []}'),
+            ):
+                with self.subTest(label), self.assertRaisesRegex(ValueError, "repeats a key"):
+                    on_the_builder(text)
+
+    def test_the_kit_readme_states_the_record_schema(self) -> None:
+        path = ROOT / "tools/android-release-request/README.md"
+        readme = " ".join(path.read_text().split())
+        self.assertIn(f"manifest schema {inventory.RECORD_SCHEMA}", readme)
+        self.assertNotIn("A later publisher", readme)
 
 
 def main() -> None:

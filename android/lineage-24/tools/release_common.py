@@ -356,7 +356,7 @@ def validate_manifest(value: object) -> dict:
     optional = {ROOT_KEY, PARTITIONS_KEY} & set(value) if isinstance(value, dict) else set()
     manifest = require_exact_keys(value, TOP_LEVEL_KEYS | optional, "release manifest")
     schema_version = manifest["schema_version"]
-    if isinstance(schema_version, bool) or schema_version not in SCHEMA_VERSIONS:
+    if type(schema_version) is not int or schema_version not in SCHEMA_VERSIONS:
         fail("release manifest schema version is unsupported")
     if ROOT_KEY in manifest:
         if schema_version < ROOT_SCHEMA:

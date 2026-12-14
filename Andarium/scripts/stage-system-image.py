@@ -743,7 +743,7 @@ def main(argv: list[str] | None = None) -> int:
             raise StageError(f"the Android release is not installed: {release}")
         check_release_directories(release)
         manifest_bytes = read_manifest(release)
-        manifest = parse_object(manifest_bytes, MANIFEST)
+        manifest = parse_object(manifest_bytes, MANIFEST, strict=True)
         is_proof = manifest.get("acceptance") == UNSIGNED_PROOF
         staged_manifest = manifest_bytes
         if arguments.unsigned_proof:
@@ -753,7 +753,6 @@ def main(argv: list[str] | None = None) -> int:
                     f"{manifest.get('acceptance')!r}: stage an accepted release without it"
                 )
             line = tracked_line(arguments.acceptance, IMAGE_METADATA, KERNEL_DESCRIPTOR)
-            manifest = parse_object(manifest_bytes, MANIFEST, strict=True)
             staged = check_proof(release, manifest, line)
             staged_manifest = (json.dumps(staged, indent=2, sort_keys=True) + "\n").encode("utf-8")
             seal = seal_proof(
