@@ -692,7 +692,7 @@ final class EdgesBootStartTests {
     /// A run whose Android has completed its boot, so that the first exchange and the display's rotation wait for
     /// `shell`; `sink` is its console.
     private func completedBoot(_ rig: RuntimeRig, _ shell: DyingShell) async throws -> ConsoleSink {
-        rig.runtime.runtimeShellOverride = { command, limit in try await shell.shell(command, limit) }
+        rig.runtime.runtimeShellOverride = { command, limit, _ in try await shell.shell(command, limit) }
         try await startAndRun(rig)
         let sink = rig.runtime.makeConsoleSink()
         rig.runtime.reached([], bootCompleted: true, recoveryStarted: false)

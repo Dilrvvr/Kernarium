@@ -136,7 +136,9 @@ final class LiveRuntime: RuntimeDriver {
     /// the boot screen's notice that a start is slow: it stops while the
     /// application holds the guest paused, and while it is away before the
     /// runtime runs (`holdStartClock`).
-    let clock = GuestRunClock()
+    let clock: GuestRunClock
+    /// `clock`'s reading when this boot first completed, which `SpeechDefaultWrite.attemptWindow` counts from.
+    private var bootCompletedAt = Duration.zero
     /// The clock stopped for the application's span in the background before
     /// the runtime ran.
     private var startClockHeld = false
@@ -387,6 +389,8 @@ final class LiveRuntime: RuntimeDriver {
     var prepareJitOverride: (@Sendable (Bool, JitShape) async -> JitAnswer)?
     /// A test's stand-in for the result of the silent speech check.
     var speechCheckPassedOverride: Bool?
+    /// The write of the speech default under way, for a test to wait on.
+    var speechDefaultWriteUnderWay: Task<Void, Never>? { speechDefaultWriteTask }
     #endif
     /// The person stopped this start (`stopGuest`); the run's end says so.
     var userStopped = false
@@ -431,8 +435,9 @@ final class LiveRuntime: RuntimeDriver {
         sessionRecord: URL? = nil, cameraDirectory: URL? = nil,
         freeSpace: @escaping @Sendable () -> UInt64 = { AppEntry.freeStorageBytes() },
         keyboardMouse: KeyboardMouse? = nil, thermalOpener: (any GuestStreamOpener)? = nil,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment, runClock: GuestRunClock = GuestRunClock()
     ) {
+        clock = runClock
         #if !NO_JIT
         self.jitDebugger = JitDebugger(environment: environment)
         #endif
@@ -1353,21 +1358,19 @@ final class LiveRuntime: RuntimeDriver {
     /// One command in the guest's shell, for what the runtime itself asks of Android (the screen's shape and the
     /// display's rotation). `beforeSend` as in `AdbGuestOperations.shell`.
     private func runtimeShell(
-        _ command: String, limit: Duration, beforeSend: (@Sendable () throws -> Void)? = nil
+        _ command: String, limit: Duration, beforeSend: (@MainActor @Sendable () throws -> Void)? = nil
     ) async throws -> ShellResult {
         #if DEBUG
-        if let runtimeShellOverride {
-            try beforeSend?()
-            return try await runtimeShellOverride(command, limit)
-        }
+        if let runtimeShellOverride { return try await runtimeShellOverride(command, limit, beforeSend) }
         #endif
         return try await operations.shell(command, limit: limit, beforeSend: beforeSend)
     }
 
     #if DEBUG
     /// A test's stand-in for the guest's shell, which the runtime asks for the screen's shape and the display's
-    /// rotation.
-    var runtimeShellOverride: (@MainActor (String, Duration) async throws -> ShellResult)?
+    /// rotation; it is given `beforeSend` to run, as the shell does.
+    var runtimeShellOverride:
+        (@MainActor (String, Duration, (@MainActor @Sendable () throws -> Void)?) async throws -> ShellResult)?
     #endif
 
     /// What adb does for the screens, with the key this boot carries.
@@ -1752,6 +1755,8 @@ final class LiveRuntime: RuntimeDriver {
             edgesMarkerArmedAfterCompletion = false
         }
         if bootCompleted {
+            // A restart of Android's framework completes again in the same boot.
+            if !reachedBootCompleted { bootCompletedAt = clock.now }
             reachedBootCompleted = true
             androidIsGoingDown = false
             clipboard?.guestDidBoot()
@@ -2205,7 +2210,8 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     /// Sends the default speech engine where it is owed and Android can be asked: at a boot's end, and again at a
-    /// return to the front, when the guest can be asked again and when the screen about space goes.
+    /// return to the front, when the guest can be asked again and when the screen about space goes, all within
+    /// `SpeechDefaultWrite.attemptWindow` of the boot's end.
     private func writeSpeechDefaultIfEligible() {
         guard speechOffered, speechCheckPassed,
               normalRun, runActive, reachedBootCompleted, pause.guestCanBeAsked,
@@ -2228,6 +2234,7 @@ final class LiveRuntime: RuntimeDriver {
             canAskGuest: {
                 self.runMark == boot && self.runActive && self.pause.guestCanBeAsked
                     && !self.androidIsGoingDown && !self.holdsGuestStill
+                    && self.clock.now - self.bootCompletedAt <= SpeechDefaultWrite.attemptWindow
             }, shell: { try await self.runtimeShell($0, limit: $1, beforeSend: $2) })
     }
 
