@@ -1148,9 +1148,10 @@ class Resume(unittest.TestCase):
         self.assertEqual(options.memory, "4G")
         rows = (module("A"), module("B", memory="8G", reason="it needs it"))
         text = runner.describe_plan(options, cts_list.Suite("S", "1", "0" * 64, rows), "R")
-        self.assertEqual([line for line in text.splitlines() if "8G" in line], [
-            "  mac           main-002-B: B/arm64-v8a (1 min, 8G: it needs it)"
-        ])
+        self.assertEqual(
+            [line for line in text.splitlines() if "8G" in line],
+            ["  mac           main-002-B: B/arm64-v8a (1 min, 8G: it needs it)"],
+        )
 
     def test_the_dry_run_and_options(self):
         suite = cts_list.load_modules()
