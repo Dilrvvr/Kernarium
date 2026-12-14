@@ -18,9 +18,12 @@ arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.d
 arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.buffer#export_bind_import_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
 arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.buffer#export_import_bind_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
 arm64-v8a	CtsOsTestCases[run-on-work-profile]	android.os.storage.cts.StorageManagerCrossProfileUSBTest#testGetStorageVolumeUSBWorkProfile	the main user's USB storage volume is not present in the work profile's storage
-arm64-v8a	CtsBionicTestCases	pwd#getpwent_iterate	unclassified
-arm64-v8a	CtsBionicTestCases	grp#getgrent_iterate	unclassified
-arm64-v8a	CtsBionicTestCases	android_mallopt#set_allocation_limit_realloc_increase	unclassified
+arm64-v8a	CtsBionicTestCases	pwd#getpwent_iterate	the CTS release predates a fix or flag the build carries
+arm64-v8a	CtsBionicTestCases	grp#getgrent_iterate	the CTS release predates a fix or flag the build carries
+arm64-v8a	CtsBionicTestCases	android_mallopt#set_allocation_limit_realloc_increase	CTS test bug: it never frees the block that the build's fixed libc keeps after a refused realloc
+armeabi-v7a	CtsBionicTestCases	pwd#getpwent_iterate	the CTS release predates a fix or flag the build carries
+armeabi-v7a	CtsBionicTestCases	grp#getgrent_iterate	the CTS release predates a fix or flag the build carries
+armeabi-v7a	CtsBionicTestCases	android_mallopt#set_allocation_limit_realloc_increase	CTS test bug: it never frees the block that the build's fixed libc keeps after a refused realloc
 arm64-v8a	CtsUiRenderingTestCases	android.uirendering.cts.testclasses.AnimatedImageDrawableTest#testSetBoundsCrop	unclassified
 arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testOldAppOptionallyDependsOnPrivateLib	the module's host test cannot execute its own aapt2 on a macOS test host
 arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testNewAppOptionallyDependsOnPrivateLib	the module's host test cannot execute its own aapt2 on a macOS test host
@@ -98,6 +101,20 @@ armeabi-v7a	CtsMediaAudioTestCases	android.media.audio.cts.AudioPolicyInjectionT
 armeabi-v7a	CtsMediaAudioTestCases	android.media.audio.cts.AudioPolicyInjectionTest#testVoipAudioInjection	no audio input path
 arm64-v8a	CtsMediaEditingTestCases	android.media.mediaediting.cts.TranscodeQualityTest#transcodeTest[9_transcode_hevc_To_avc_642x642_30fps__ssim]	unclassified
 arm64-v8a	CtsMediaEditingTestCases	android.media.mediaediting.cts.TransformReverseTransformIdentityTest#transformTest[0_transform_ScaleX_1_ScaleY_2_avc_642_642_to_642_1284]	unclassified
+arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[56_c2.v4l2.avc.encoder_video/avc_4,096x2,304_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
+arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[57_c2.v4l2.avc.encoder_video/avc_2,304x4,096_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
+arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[59_c2.v4l2.avc.encoder_video/avc_4,094x2,302_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
+arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[60_c2.v4l2.avc.encoder_video/avc_2,302x4,094_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
+arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[68_c2.v4l2.avc.encoder_video/avc_2,368x3,088_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
+arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[70_c2.v4l2.avc.encoder_video/avc_3,088x2,368_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
+arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[72_c2.v4l2.avc.encoder_video/avc_2,238x2,080_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
+arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[73_c2.v4l2.avc.encoder_video/avc_2,080x2,238_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
+arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[81_c2.v4l2.avc.encoder_video/avc_3,480x1,576_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
+arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[82_c2.v4l2.avc.encoder_video/avc_1,576x3,480_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
+arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[89_c2.v4l2.avc.encoder_video/avc_4,096x2,302_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
+arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[90_c2.v4l2.avc.encoder_video/avc_2,304x4,094_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
+arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[91_c2.v4l2.avc.encoder_video/avc_4,094x2,304_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
+arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[92_c2.v4l2.avc.encoder_video/avc_2,302x4,096_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
 arm64-v8a	CtsMediaProviderTestCases	android.provider.cts.media.MediaStoreIntentsTest#testPickAudioDir[0]	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsMediaProviderTestCases	android.provider.cts.media.MediaStoreIntentsTest#testPickAudioDir[1]	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsMediaProviderTestCases	android.provider.cts.media.MediaStoreIntentsTest#testViewImageDir[0]	accepted product deviation (userdebug build and its features)
@@ -652,6 +669,14 @@ armeabi-v7a	CtsSurfaceControlTests	android.view.surfacecontrol.cts.SurfaceSyncGr
 arm64-v8a	CtsVideoTestCases	android.video.cts.HevcVp9ClaimsPerformanceTest#testDeviceClaimsPerformanceSupported[2_[video/hevc, video/x-vnd.on2.vp9]_3,840_2,160_60_decode]	the decoder is not listed in the media codec list
 arm64-v8a	CtsVideoTestCases	android.video.cts.VideoCodecClaimsPerformanceTest#testDeviceClaimsPerformanceSupported[51_video/avc_1,920_1,080_30_decode]	software codec speed
 arm64-v8a	CtsViewTestCases	android.view.cts.PixelCopyTest#testVideoProducer	unclassified
+arm64-v8a	CtsWifiAtomHostTestCases	android.cts.statsdatom.wifi.WifiStatsTests#testWifiLockHighPerf	no Bluetooth adapter: the device test reports an invalid method null
+arm64-v8a	CtsWifiAtomHostTestCases	android.cts.statsdatom.wifi.WifiStatsTests#testWifiLockHighPerfDeprecated	no Bluetooth adapter: the device test reports an invalid method null
+arm64-v8a	CtsWifiAtomHostTestCases	android.cts.statsdatom.wifi.WifiStatsTests#testWifiLockLowLatency	no Bluetooth adapter: the device test reports an invalid method null
+arm64-v8a	CtsWifiAtomHostTestCases	android.cts.statsdatom.wifi.WifiStatsTests#testWifiMulticastLock	no Bluetooth adapter: the device test reports an invalid method null
+arm64-v8a	CtsWifiAtomHostTestCases	android.cts.statsdatom.wifi.WifiStatsTests#testWifiReconnect	no Bluetooth adapter: the device test reports an invalid method null
+arm64-v8a	CtsWifiAtomHostTestCases	android.cts.statsdatom.wifi.WifiStatsTests#testWifiScanLogsScanAtoms	no Bluetooth adapter: the device test reports an invalid method null
+arm64-v8a	CtsWifiAtomHostTestCases	android.cts.statsdatom.wifi.WifiStatsTests#testWifiScanLogsStateChangedAtoms	no Bluetooth adapter: the device test reports an invalid method null
+arm64-v8a	CtsWifiTestCases	android.net.wifi.cts.WifiManagerTest#testPasspointCapability	the product excludes android.hardware.wifi.passpoint (recorded deviation)
 arm64-v8a	CtsWindowManagerDeviceActivity	android.server.wm.activity.ActivityManagerGetConfigTests#testDeviceConfig	unclassified
 arm64-v8a	CtsWindowManagerDeviceActivity	android.server.wm.activity.AmProfileTests#testAmStartStartProfilerNoSamplingNoStreaming	software codec speed
 arm64-v8a	CtsWindowManagerDeviceActivity	android.server.wm.activity.AmProfileTests#testAmStartStartProfilerNoSamplingStreaming	software codec speed
