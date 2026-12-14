@@ -52,6 +52,23 @@ def boot_file_pairs(
     return run_gpu_guest.guest_file_arguments(Path("/artifacts/boot-files"), files, caller_files)
 
 
+def connect_serial(path: Path, run_ended: threading.Event) -> socket.socket:
+    """Attach to the relay's socket. The path appears with its bind(), before
+    it listens: a connection is refused until it does."""
+    deadline = time.monotonic() + WEDGE_BOUND_SECONDS
+    while True:
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.settimeout(WEDGE_BOUND_SECONDS)
+        try:
+            client.connect(str(path))
+            return client
+        except (FileNotFoundError, ConnectionRefusedError):
+            client.close()
+            if run_ended.is_set() or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
+
 class GpuGuestSafetyTests(unittest.TestCase):
     def test_command_boots_the_erofs_image_through_the_ramdisk(self) -> None:
         command = run_gpu_guest.build_command(
@@ -735,22 +752,6 @@ class GpuGuestSafetyTests(unittest.TestCase):
             def attach() -> None:
                 client: socket.socket | None = None
                 try:
-                    deadline = time.monotonic() + WEDGE_BOUND_SECONDS
-
-                    def connect() -> socket.socket:
-                        # The path appears with the relay's bind(), before it
-                        # listens: a connection is refused until it does.
-                        while True:
-                            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                            client.settimeout(WEDGE_BOUND_SECONDS)
-                            try:
-                                client.connect(str(serial_path))
-                                return client
-                            except (FileNotFoundError, ConnectionRefusedError):
-                                client.close()
-                                if run_ended.is_set() or time.monotonic() >= deadline:
-                                    raise
-                                time.sleep(0.01)
 
                     def receive(client: socket.socket, output: bytearray) -> None:
                         try:
@@ -783,11 +784,11 @@ class GpuGuestSafetyTests(unittest.TestCase):
                         return bytes(output[start : output.index(b"\n", start) + 1])
 
                     first = bytearray()
-                    client = connect()
+                    client = connect_serial(serial_path, run_ended)
                     receive_until(client, first, b"READY\n")
                     client.close()
 
-                    client = connect()
+                    client = connect_serial(serial_path, run_ended)
                     receive_until(client, received, b"READY\n")
                     client.sendall(b"status\n")
                     echo = next_line(client, received, b"READY\n")
@@ -813,8 +814,8 @@ class GpuGuestSafetyTests(unittest.TestCase):
 
             # Nothing is typed before the console is the caller's: the first
             # line the guest reads is the one the serial client sends. It ends
-            # on the second, which the client sends once it has the echo: the
-            # relay passes nothing on to its client after the guest has exited.
+            # on the second, which the client sends once it has the echo, so the
+            # echo passes while the guest runs.
             fake_emulator = (
                 "import sys;"
                 f"sys.stdout.write({run_gpu_guest.PASS_MARKER!r}+"
@@ -848,6 +849,105 @@ class GpuGuestSafetyTests(unittest.TestCase):
             self.assertIn(b"TTY:1\n", received)
             self.assertIn(b"ECHO:status\n", received)
             self.assertFalse(serial_path.exists())
+
+    def test_serial_client_gets_the_last_lines_of_a_guest_that_exited(self) -> None:
+        children: list[subprocess.Popen[bytes]] = []
+        managed_child = run_gpu_guest.guest_process.managed_child
+
+        @contextlib.contextmanager
+        def recorded_child(*arguments, **options):
+            with managed_child(*arguments, **options) as process:
+                children.append(process)
+                yield process
+
+        read = os.read
+
+        def short_read(descriptor: int, size: int) -> bytes:
+            # A few bytes a time, so that the guest's last line is still in
+            # the terminal when the relay's loop ends.
+            return read(descriptor, min(size, 4))
+
+        class CopyThatOutlastsTheGuest(io.BytesIO):
+            """The runner's stdout: its copy of a line returns only once the
+            emulator has exited, so the relay's loop ends with that line
+            still to send."""
+
+            def write(self, data: bytes) -> int:
+                written = super().write(data)
+                if b"LAST" in self.getvalue():
+                    children[0].wait(timeout=WEDGE_BOUND_SECONDS)
+                return written
+
+        fake_emulator = "import os,sys;os.write(1,b'READY\\n');"
+        fake_emulator += "sys.stdin.buffer.readline();os.write(1,b'LAST\\nTAIL\\n')"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            serial_path = root / "serial.sock"
+            received = bytearray()
+            run_ended = threading.Event()
+
+            def attach() -> None:
+                with connect_serial(serial_path, run_ended) as client:
+                    typed = False
+                    while chunk := client.recv(4096):
+                        received.extend(chunk)
+                        if not typed and b"READY\n" in received:
+                            client.sendall(b"go\n")
+                            typed = True
+
+            client_thread = threading.Thread(target=attach)
+            client_thread.start()
+            try:
+                with (
+                    mock.patch.object(run_gpu_guest.guest_process, "managed_child", recorded_child),
+                    mock.patch.object(sys, "stdout", mock.Mock(buffer=CopyThatOutlastsTheGuest())),
+                    mock.patch.object(os, "read", short_read),
+                ):
+                    run_gpu_guest.run_guest(
+                        [sys.executable, "-c", fake_emulator],
+                        root / "console.log",
+                        timeout=WEDGE_BOUND_SECONDS,
+                        expect_poweroff=False,
+                        serial_socket=serial_path,
+                    )
+            finally:
+                run_ended.set()
+            client_thread.join(timeout=WEDGE_BOUND_SECONDS)
+            self.assertFalse(client_thread.is_alive())
+            self.assertEqual(bytes(received), b"READY\nLAST\nTAIL\n")
+
+    def test_serial_socket_finishes_its_output_while_the_client_reads(self) -> None:
+        # More than the socket's buffers hold.
+        output = bytes(run_gpu_guest.MAX_SERIAL_CLIENT_BACKLOG)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "serial.sock"
+            with (
+                run_gpu_guest.SerialConsoleSocket(path) as serial,
+                socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client,
+            ):
+                client.settimeout(WEDGE_BOUND_SECONDS)
+                client.connect(str(path))
+                serial.accept(output)
+
+                # A client that reads nothing is left at the bound.
+                left = threading.Thread(target=serial.finish_output, args=(0.05,), daemon=True)
+                left.start()
+                left.join(timeout=WEDGE_BOUND_SECONDS)
+                self.assertFalse(left.is_alive())
+                self.assertTrue(serial.output)
+
+                received = bytearray()
+
+                def drain() -> None:
+                    while len(received) < len(output) and (chunk := client.recv(65536)):
+                        received.extend(chunk)
+
+                reader = threading.Thread(target=drain)
+                reader.start()
+                serial.finish_output(WEDGE_BOUND_SECONDS)
+                self.assertEqual(len(serial.output), 0)
+                reader.join(timeout=WEDGE_BOUND_SECONDS)
+                self.assertEqual(len(received), len(output))
 
     def test_serial_socket_refuses_to_replace_an_existing_path(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
