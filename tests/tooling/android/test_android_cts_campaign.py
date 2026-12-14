@@ -616,8 +616,21 @@ class Unfinished(unittest.TestCase):
         xml = xml_report(
             xml_module("M", [("c#a", "pass")]), xml_module("M[instant]", [], done=False)
         )
-        jobs, records, _ = self.main(xml)
-        self.assertEqual(verdict(self.modules, jobs, records)["verdict"], "INCOMPLETE")
+        jobs, records, follow = self.main(xml)
+        # The row's own flag: a follow-up due keeps the verdict from passing
+        # whatever the row says of itself.
+        self.assertFalse(verdict(self.modules, jobs, records)["modules"][0]["complete"])
+        # Once more, with the same report: nothing is due, and the row alone
+        # holds the verdict.
+        jobs += follow
+        records[follow[0]["id"]] = ok(*parsed(xml))
+        self.assertEqual(cts_plan.followups(jobs, records, {}), [])
+        result = verdict(self.modules, jobs, records)
+        self.assertFalse(result["modules"][0]["complete"])
+        self.assertEqual(
+            (result["verdict"], result["reasons"]),
+            ("INCOMPLETE", ["1 module row(s) not finished"]),
+        )
 
     def test_a_summary_that_counts_a_module_the_report_lacks_finishes_none(self):
         one = xml_module("M", [("c#a", "pass")])
