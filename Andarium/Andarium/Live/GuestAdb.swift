@@ -308,10 +308,23 @@ nonisolated struct AdbGuestOperations: Sendable {
     }
 
     /// Runs a command in the guest's shell and returns what it printed.
-    func shell(_ command: String, limit: Duration = .seconds(60)) async throws -> ShellResult {
+    /// `beforeSend` runs on the main actor once the guest is connected, and the
+    /// command is not sent where it throws, or where the operation has ended.
+    /// A cancel made on the main actor therefore cannot land while it runs.
+    func shell(
+        _ command: String, limit: Duration = .seconds(60), beforeSend: (@MainActor @Sendable () throws -> Void)? = nil
+    ) async throws -> ShellResult {
         guard let identity else { throw AdbFailure(.keyRejected, activity: .bugReport) }
         return try await AdbOperationRunner.run(identity: identity, clock: clock, connector: connector) { session in
             try session.run { connection in
+                if let beforeSend {
+                    try DispatchQueue.main.sync {
+                        try MainActor.assumeIsolated {
+                            try session.watchdog.check()
+                            try beforeSend()
+                        }
+                    }
+                }
                 session.watchdog.arm(idle: limit, overall: limit)
                 return try connection.runShell(command)
             }

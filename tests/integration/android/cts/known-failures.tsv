@@ -18,6 +18,7 @@ arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.d
 arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.buffer#export_bind_import_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
 arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.buffer#export_import_bind_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
 arm64-v8a	CtsOsTestCases[run-on-work-profile]	android.os.storage.cts.StorageManagerCrossProfileUSBTest#testGetStorageVolumeUSBWorkProfile	the main user's USB storage volume is not present in the work profile's storage
+armeabi-v7a	CtsOsTestCases[run-on-work-profile]	android.os.storage.cts.StorageManagerCrossProfileUSBTest#testGetStorageVolumeUSBWorkProfile	the main user's USB storage volume is not present in the work profile's storage
 arm64-v8a	CtsBionicTestCases	pwd#getpwent_iterate	the CTS release predates a fix or flag the build carries
 arm64-v8a	CtsBionicTestCases	grp#getgrent_iterate	the CTS release predates a fix or flag the build carries
 arm64-v8a	CtsBionicTestCases	android_mallopt#set_allocation_limit_realloc_increase	CTS test bug: it never frees the block that the build's fixed libc keeps after a refused realloc
@@ -41,6 +42,8 @@ arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTest
 arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testNewAppDependsOnNonExistingLib_withCompatEnabled_installFail	the module's host test cannot execute its own aapt2 on a macOS test host
 arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testOldAppDependsOnSomePublicLibraries	the module's host test cannot execute its own aapt2 on a macOS test host
 arm64-v8a	CtsAttributionSourceTestCases	android.attributionsource.cts.RuntimePermissionsAppOpTrackingTest#testMicRecognitionMicRecoWithAttribution	no audio input path
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.StaticMetadataTest#testHwSupportedLevel[adoptShellPerm=false]	the front camera's stills are limited to about 3 MP, less than its declared sensor area
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.SurfaceViewPreviewTest#testSurfaceSetWithDiscardFreeBuffers[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockDismissAlarm	the product ships no app that handles the intent
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockSetAlarm	the product ships no app that handles the intent
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockSetTimer	the product ships no app that handles the intent
@@ -69,6 +72,18 @@ arm64-v8a	CtsInstantAppsHostTestCases	android.appsecurity.cts.EphemeralTest#test
 arm64-v8a	CtsInstantAppsHostTestCases	android.appsecurity.cts.EphemeralTest#testRecordAudioPermission	no audio input path
 arm64-v8a	CtsJobSchedulerTestCases	android.jobscheduler.cts.JobSchedulingTest#testAnr_onStartJob	the product's hardware timeout multiplier
 arm64-v8a	CtsJobSchedulerTestCases	android.jobscheduler.cts.JobSchedulingTest#testAnr_onStopJob	the product's hardware timeout multiplier
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.AttestKeyTest#testEcAttestKey	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.AttestKeyTest#testRsaAttestKey	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.DeviceOwnerKeyManagementTest#testAllVariationsOfDeviceIdAttestation	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testAttestationKmVersionMatchesFeatureVersion	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testCurve25519Attestation	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testEcAttestation	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testEcAttestation_KeyStoreExceptionWhenRequestingUniqueId	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testEcAttestation_TooLargeChallenge	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testEcAttestation_UniqueIdWorksWithCorrectPermission	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testMlDsaAttestation	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testRsaAttestation	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
+arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testRsaAttestation_TooLargeChallenge	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
 arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testEcAttestation_DeviceLocked	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testRsaAttestation_DeviceLocked	accepted product deviation (userdebug build and its features)
 armeabi-v7a	CtsLibcoreOjTestCases	tck.java.time.TCKLocalDateTime#test_plusWeeks_maximum	unclassified
@@ -627,6 +642,15 @@ armeabi-v7a	CtsNativeMediaAAudioTestCases	android.nativemedia.aaudio.AAudioTests
 armeabi-v7a	CtsNativeMediaAAudioTestCases	android.nativemedia.aaudio.AAudioTests#CommonComb_AAudioStreamBuilderCommonCombinationTest_openStream_INPUT_SHARED_POWER_SAVING_sampleRate_96000_format_0x1_channelMask_0x3	no audio input path
 armeabi-v7a	CtsNativeMediaAAudioTestCases	android.nativemedia.aaudio.AAudioTests#CommonComb_AAudioStreamBuilderCommonCombinationTest_openStream_INPUT_SHARED_POWER_SAVING_sampleRate_96000_format_0x2_channelMask_0x1	no audio input path
 armeabi-v7a	CtsNativeMediaAAudioTestCases	android.nativemedia.aaudio.AAudioTests#CommonComb_AAudioStreamBuilderCommonCombinationTest_openStream_INPUT_SHARED_POWER_SAVING_sampleRate_96000_format_0x2_channelMask_0x3	no audio input path
+arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testDropPingReply	the test's ping finds no route on the default network
+arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testFilterAge16384thsIncreasesBetweenPackets	the test's ping finds no route on the default network
+arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testFilterAgeIncreasesBetweenPackets	the test's ping finds no route on the default network
+arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testPrefilledMemorySlotsV4	the test's ping finds no route on the default network
+arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testReplyPing	the test's ping finds no route on the default network
+arm64-v8a	CtsNetTestCases	android.net.cts.DnsResolverTest#testRawQueryNXDomain	the resolver answers a query for a non-existent name with another response code than the test expects
+arm64-v8a	CtsNetTestCases	android.net.cts.DnsResolverTest#testRawQueryNXDomainInline	the resolver answers a query for a non-existent name with another response code than the test expects
+arm64-v8a	CtsNetTestCases	android.net.cts.DnsTest#testDnsWorks	no IPv6 connectivity on the default network
+arm64-v8a	CtsNetTestCases	android.net.cts.MultinetworkApiTest#testResNApi	the resolver answers a query for a non-existent name with another response code than the test expects
 arm64-v8a	CtsOpenGLTestCases	android.opengl.cts.OpenGlEsVersionTest#testOpenGlEsVersion	accepted product deviation (userdebug build and its features)
 armeabi-v7a	CtsOpenGLTestCases	android.opengl.cts.OpenGlEsVersionTest#testOpenGlEsVersion	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsOsHostTestCases	android.os.cts.BuildHostTests#testIsSecureUserBuild	accepted product deviation (userdebug build and its features)

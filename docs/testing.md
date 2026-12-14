@@ -613,7 +613,9 @@ Geekbench runs the image-local payload, or an attached payload image checked by
 SHA-256, through the checked-in workload script with `--no-upload` and
 `--iterations 1`. Manual performance tools are under
 [`../tests/perf/README.md`](../tests/perf/README.md); record conclusions in
-[`optimization-history.md`](optimization-history.md), not raw logs. GPU
+[`optimization-history.md`](optimization-history.md), not raw logs. A release's
+qualification of speed and memory use is judged and bound to its commit by
+[`qualify_judge.py`](../tests/perf/README.md#release-qualification). GPU
 capabilities and unsupported Vulkan work are in [`graphics.md`](graphics.md).
 
 ## Graphics conformance campaigns

@@ -136,7 +136,9 @@ final class LiveRuntime: RuntimeDriver {
     /// the boot screen's notice that a start is slow: it stops while the
     /// application holds the guest paused, and while it is away before the
     /// runtime runs (`holdStartClock`).
-    let clock = GuestRunClock()
+    let clock: GuestRunClock
+    /// `clock`'s reading when this boot first completed, which `SpeechDefaultWrite.attemptWindow` counts from.
+    private var bootCompletedAt = Duration.zero
     /// The clock stopped for the application's span in the background before
     /// the runtime ran.
     private var startClockHeld = false
@@ -326,7 +328,7 @@ final class LiveRuntime: RuntimeDriver {
     /// The screen over the session says the space is short, whether Android
     /// is paused or still runs behind it: the space is not watched, and the
     /// guest is asked nothing, until the person answers it.
-    private var spaceAlertOpen = false
+    private var spaceAlertOpen = false { didSet { if !spaceAlertOpen { writeSpeechDefaultIfEligible() } } }
     private var observers: [NSObjectProtocol] = []
     /// Writes what the person sets, for the next launch.
     private let preferences: PreferenceKeeper
@@ -385,6 +387,10 @@ final class LiveRuntime: RuntimeDriver {
     /// test can hold in flight.
     var jitAttachedOverride: (@Sendable () -> Bool)?
     var prepareJitOverride: (@Sendable (Bool, JitShape) async -> JitAnswer)?
+    /// A test's stand-in for the result of the silent speech check.
+    var speechCheckPassedOverride: Bool?
+    /// The write of the speech default under way, for a test to wait on.
+    var speechDefaultWriteUnderWay: Task<Void, Never>? { speechDefaultWriteTask }
     #endif
     /// The person stopped this start (`stopGuest`); the run's end says so.
     var userStopped = false
@@ -429,8 +435,9 @@ final class LiveRuntime: RuntimeDriver {
         sessionRecord: URL? = nil, cameraDirectory: URL? = nil,
         freeSpace: @escaping @Sendable () -> UInt64 = { AppEntry.freeStorageBytes() },
         keyboardMouse: KeyboardMouse? = nil, thermalOpener: (any GuestStreamOpener)? = nil,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment, runClock: GuestRunClock = GuestRunClock()
     ) {
+        clock = runClock
         #if !NO_JIT
         self.jitDebugger = JitDebugger(environment: environment)
         #endif
@@ -485,6 +492,7 @@ final class LiveRuntime: RuntimeDriver {
         pause.onGuestCanBeAskedChanged = { [weak self] canBeAsked in
             self?.clipboard?.setGuestPaused(!canBeAsked)
             self?.speech?.setAskable(canBeAsked)
+            if canBeAsked { self?.writeSpeechDefaultIfEligible() }
         }
         media.effects = mediaEffects
         // A listener that was lost while the guest slept is opened again once
@@ -572,7 +580,6 @@ final class LiveRuntime: RuntimeDriver {
             }
             try await storage.erase(progress: progress)
             partials.diskErased()
-            speechDefaultWriter?.reset()
             // The next guest is a new one: it boots with a key of its own.
             keyStore.delete()
             adbIdentity = nil
@@ -1349,18 +1356,21 @@ final class LiveRuntime: RuntimeDriver {
     // MARK: Android operations
 
     /// One command in the guest's shell, for what the runtime itself asks of Android (the screen's shape and the
-    /// display's rotation).
-    private func runtimeShell(_ command: String, limit: Duration) async throws -> ShellResult {
+    /// display's rotation). `beforeSend` as in `AdbGuestOperations.shell`.
+    private func runtimeShell(
+        _ command: String, limit: Duration, beforeSend: (@MainActor @Sendable () throws -> Void)? = nil
+    ) async throws -> ShellResult {
         #if DEBUG
-        if let runtimeShellOverride { return try await runtimeShellOverride(command, limit) }
+        if let runtimeShellOverride { return try await runtimeShellOverride(command, limit, beforeSend) }
         #endif
-        return try await operations.shell(command, limit: limit)
+        return try await operations.shell(command, limit: limit, beforeSend: beforeSend)
     }
 
     #if DEBUG
     /// A test's stand-in for the guest's shell, which the runtime asks for the screen's shape and the display's
-    /// rotation.
-    var runtimeShellOverride: (@MainActor (String, Duration) async throws -> ShellResult)?
+    /// rotation; it is given `beforeSend` to run, as the shell does.
+    var runtimeShellOverride:
+        (@MainActor (String, Duration, (@MainActor @Sendable () throws -> Void)?) async throws -> ShellResult)?
     #endif
 
     /// What adb does for the screens, with the key this boot carries.
@@ -1745,6 +1755,8 @@ final class LiveRuntime: RuntimeDriver {
             edgesMarkerArmedAfterCompletion = false
         }
         if bootCompleted {
+            // A restart of Android's framework completes again in the same boot.
+            if !reachedBootCompleted { bootCompletedAt = clock.now }
             reachedBootCompleted = true
             androidIsGoingDown = false
             clipboard?.guestDidBoot()
@@ -2190,29 +2202,40 @@ final class LiveRuntime: RuntimeDriver {
                            foreground: active, thermal: ThermalSource.current())
     }
 
+    private var speechCheckPassed: Bool {
+        #if DEBUG
+        if let speechCheckPassedOverride { return speechCheckPassedOverride }
+        #endif
+        return speechCheck?.passed == true
+    }
+
+    /// Sends the default speech engine where it is owed and Android can be asked: at a boot's end, and again at a
+    /// return to the front, when the guest can be asked again and when the screen about space goes, all within
+    /// `SpeechDefaultWrite.attemptWindow` of the boot's end.
     private func writeSpeechDefaultIfEligible() {
-        guard SpeechDefaultWrite.enabled, speechOffered, speechCheck?.passed == true,
+        guard speechOffered, speechCheckPassed,
               normalRun, runActive, reachedBootCompleted, pause.guestCanBeAsked,
               speechDefaultWriteTask == nil else { return }
         let boot = runMark
         speechDefaultWriteTask = Task { [weak self] in
             guard let self, !Task.isCancelled, self.runMark == boot else { return }
             defer { if self.runMark == boot { self.speechDefaultWriteTask = nil } }
-            await self.applySpeechDefault(passed: true, enabled: SpeechDefaultWrite.enabled)
+            await self.applySpeechDefault(passed: true)
         }
     }
 
-    func applySpeechDefault(passed: Bool, enabled: Bool) async {
-        guard speechOffered, enabled, passed, normalRun, runActive, reachedBootCompleted else { return }
+    func applySpeechDefault(passed: Bool) async {
+        guard speechOffered, passed, normalRun, runActive, reachedBootCompleted else { return }
         let writer = speechDefaultWriter ?? SpeechDefaultWriter()
         speechDefaultWriter = writer
         let boot = runMark
         await writer.apply(
-            in: storage.locations.directory, offered: speechOffered, passed: passed, enabled: enabled,
+            in: InstanceFiles(directory: storage.locations.directory), offered: speechOffered, passed: passed,
             canAskGuest: {
                 self.runMark == boot && self.runActive && self.pause.guestCanBeAsked
                     && !self.androidIsGoingDown && !self.holdsGuestStill
-            }, shell: { try await self.runtimeShell($0, limit: $1) })
+                    && self.clock.now - self.bootCompletedAt <= SpeechDefaultWrite.attemptWindow
+            }, shell: { try await self.runtimeShell($0, limit: $1, beforeSend: $2) })
     }
 
     private func cancelSpeechDefaultWrite() {

@@ -332,6 +332,36 @@ if(UML_ANDARIUM_SIMULATOR_VULKAN_DEVICE)
     set_tests_properties(andarium-simulator-vulkan PROPERTIES RESOURCE_LOCK xcodebuild-test)
 endif()
 
+# The composer colour policy (android/lineage-24/README.md) on the image under
+# test: without the wide-colour boot argument the image is inert and draws what
+# the accepted release draws, and with it, on sRGB, Display P3 and HDR screens
+# of the colour test launcher, the composer lists, composes and describes what
+# each screen can carry. It boots Android seven times with the macOS launchers,
+# so it is opt-in: name the release under test.
+set(UML_ANDROID_COLOUR_POLICY_RELEASE
+    ""
+    CACHE PATH
+    "Installed Android release directory with the colour policy that the android-colour-policy test boots"
+)
+if(
+    UML_ANDROID_COLOUR_POLICY_RELEASE
+    AND TARGET uml-darwin-android17
+    AND TARGET uml-darwin-android17-colour-test
+)
+    uml_add_integration_test(
+        NAME android-colour-policy
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_colour_policy.py
+            --release ${UML_ANDROID_COLOUR_POLICY_RELEASE}
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+            --test-emulator $<TARGET_FILE:uml-darwin-android17-colour-test>
+        LABELS guest;boot;android
+        TIMEOUT 3600
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4
+    )
+endif()
+
 # The image's 24-bit RGB hardware buffers (kernarium_ahb_rgb888): the host has
 # no 24-bit pixel format, so a buffer that only the GPU touches is backed with
 # the four-byte X format and is allocated, bound to textures and renderbuffers,
