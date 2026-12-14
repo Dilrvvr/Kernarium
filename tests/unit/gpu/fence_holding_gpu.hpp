@@ -661,6 +661,20 @@ public:
         std::span<const std::uint8_t> request,
         std::size_t responseLength = sizeof(protocol::GpuControlHeader))
     {
+        const auto number = place(request, responseLength);
+        publishControl();
+        return number;
+    }
+
+    /* As post(), but the device is told of nothing until publishControl():
+     * a pass of the server meets all the commands placed before that call, or
+     * none of them. The server runs passes without a kick, the one a closing
+     * gate wakes it for among them, so commands posted one by one may be met
+     * by several. */
+    std::size_t place(
+        std::span<const std::uint8_t> request,
+        std::size_t responseLength = sizeof(protocol::GpuControlHeader))
+    {
         const auto number = posted_++;
         require(number < queueDepth / 2U);
         require(responseLength >= sizeof(protocol::GpuControlHeader));
@@ -697,11 +711,15 @@ public:
                 (number % queueDepth) * sizeof(std::uint16_t),
             &head,
             sizeof(head));
+        return number;
+    }
+    /* Makes every command placed so far available to the device. */
+    void publishControl() const
+    {
         std::atomic_ref<std::uint16_t>(
             *reinterpret_cast<std::uint16_t*>(
-                memory + controlLayout.available + sizeof(std::uint16_t)))
+                ring_.memory().data() + controlLayout.available + sizeof(std::uint16_t)))
             .store(static_cast<std::uint16_t>(posted_), std::memory_order_release);
-        return number;
     }
     void kickControl() const { writeKick(control_.kick); }
 
