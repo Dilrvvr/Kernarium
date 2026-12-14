@@ -1722,40 +1722,23 @@ void aWritebackFindingNoRoomStaysInItsBudget()
 	(void)::close(server);
 }
 
-/*
- * Watches a request's reply socket from outside: a socket connected to it takes
- * ECONNRESET when it closes, and nothing when only its name is removed. Darwin
- * gives the guest's console the same reset when a reply's socket closes while
- * the reply is being sent.
- */
-class ReplySocketWatch final {
-public:
-	ReplySocketWatch() : descriptor_(::socket(AF_UNIX, SOCK_DGRAM, 0))
-	{
-		require(descriptor_ >= 0);
+/* Whether this process still holds the socket bound as `client`, whose name
+ * may since have been removed. */
+bool holdsSocket(const sockaddr_un &client)
+{
+	require(client.sun_path[0] != '\0');
+	for (int descriptor = 0; descriptor < 1024; ++descriptor) {
+		sockaddr_un bound {};
+		socklen_t length = sizeof(bound);
+		if (::getsockname(descriptor,
+			    reinterpret_cast<sockaddr *>(&bound), &length) == 0 &&
+		    bound.sun_family == AF_UNIX &&
+		    std::strncmp(bound.sun_path, client.sun_path,
+			    sizeof(bound.sun_path)) == 0)
+			return true;
 	}
-
-	~ReplySocketWatch() { (void)::close(descriptor_); }
-
-	ReplySocketWatch(const ReplySocketWatch &) = delete;
-	ReplySocketWatch &operator=(const ReplySocketWatch &) = delete;
-
-	void watch(const sockaddr_un &client, socklen_t length)
-	{
-		require(::connect(descriptor_,
-			reinterpret_cast<const sockaddr *>(&client), length) == 0);
-	}
-
-	[[nodiscard]] bool closed()
-	{
-		closed_ = uml::testing::takeLeftReset(descriptor_) || closed_;
-		return closed_;
-	}
-
-private:
-	int descriptor_;
-	bool closed_ {false};
-};
+	return false;
+}
 
 /* The next request, which must be `expected`, and where to reply to it. */
 void expectRequest(int server, std::string_view expected, sockaddr_un &client,
@@ -1764,6 +1747,32 @@ void expectRequest(int server, std::string_view expected, sockaddr_un &client,
 	require(awaitRequest(server, 10000));
 	length = sizeof(client);
 	require(receiveRequest(server, client, length) == expected);
+}
+
+/* Runs `request` while the console answers its one request, which must be
+ * `expected`, and returns where it came from. */
+template<typename Request>
+sockaddr_un answeredOnce(int server, std::string_view expected,
+	std::uint32_t error, std::string_view text, Request &&request)
+{
+	sockaddr_un client {};
+	std::thread console {[&] {
+		socklen_t length {};
+		expectRequest(server, expected, client, length);
+		require(sendReply(server, client, length, error, text));
+	}};
+	request();
+	console.join();
+	return client;
+}
+
+/* A suspend the guest acknowledges, and where its request came from. */
+sockaddr_un acknowledgedSuspend(int server)
+{
+	return answeredOnce(server, "suspend", 0U, "suspended", [] {
+		require(::uml::device::suspend_guest() ==
+			::uml::device::GuestSuspension::system);
+	});
 }
 
 bool holdsOnlyTheConsole()
@@ -1776,32 +1785,36 @@ bool holdsOnlyTheConsole()
 
 /* A reply socket that closes while the guest is still inside the send of
  * "suspended" wakes a kernel older than the reset fix, so the suspend's socket
- * stays open, under no name, until a wake is answered. */
+ * stays open, under no name, until a wake is answered. No other request's
+ * answer closes it. */
 void anAcknowledgedSuspendKeepsItsSocketUntilAWakeIsAnswered()
 {
 	const ::uml::device::GuestConsoleRun run {true};
 	const int server = bindServer(consolePath());
-	ReplySocketWatch watched;
+	const auto suspendClient = acknowledgedSuspend(server);
+	require(holdsSocket(suspendClient),
+		"the suspend's socket closed with its reply");
+	require(holdsOnlyTheConsole(), "the kept socket still has a name");
+	(void)answeredOnce(server, "trim on", 0U, "on", [] {
+		require(::uml::device::set_guest_page_cache_trim(true) ==
+			::uml::device::GuestRequest::done);
+	});
+	require(holdsSocket(suspendClient),
+		"another request's answer closed the suspend's socket");
 	bool openAtWake = false;
 	std::thread console {[&] {
 		sockaddr_un client {};
 		socklen_t length {};
-		expectRequest(server, "suspend", client, length);
-		watched.watch(client, length);
-		require(sendReply(server, client, length, 0U, "suspended"));
 		expectRequest(server, "wake", client, length);
-		openAtWake = !watched.closed();
+		openAtWake = holdsSocket(suspendClient);
 		require(sendReply(server, client, length, 0U, "running"));
 	}};
-	const auto suspension = ::uml::device::suspend_guest();
-	require(suspension == ::uml::device::GuestSuspension::system);
-	require(!watched.closed(), "the suspend's socket closed with its reply");
-	require(holdsOnlyTheConsole(), "the kept socket still has a name");
-	require(::uml::device::resume_guest(suspension) ==
+	require(::uml::device::resume_guest(
+		::uml::device::GuestSuspension::system) ==
 		::uml::device::GuestRequest::done);
 	console.join();
 	require(openAtWake, "the suspend's socket closed before the wake");
-	require(watched.closed(), "the answered wake kept the socket");
+	require(!holdsSocket(suspendClient), "the answered wake kept the socket");
 	(void)::close(server);
 }
 
@@ -1811,29 +1824,27 @@ void onlyAnAnsweredWakeClosesTheSuspendSocket()
 {
 	const ::uml::device::GuestConsoleRun run {true};
 	const int server = bindServer(consolePath());
-	ReplySocketWatch watched;
+	const auto suspendClient = acknowledgedSuspend(server);
 	bool openAtSecondWake = false;
 	std::thread console {[&] {
 		sockaddr_un client {};
 		socklen_t length {};
-		expectRequest(server, "suspend", client, length);
-		watched.watch(client, length);
-		require(sendReply(server, client, length, 0U, "suspended"));
 		expectRequest(server, "wake", client, length);
 		expectRequest(server, "wake", client, length);
-		openAtSecondWake = !watched.closed();
+		openAtSecondWake = holdsSocket(suspendClient);
 		require(sendReply(server, client, length, 1U, "Unknown command"));
 	}};
-	const auto suspension = ::uml::device::suspend_guest();
-	require(::uml::device::resume_guest(suspension) ==
+	require(::uml::device::resume_guest(
+		::uml::device::GuestSuspension::system) ==
 		::uml::device::GuestRequest::unanswered);
-	require(!watched.closed(), "an unanswered wake closed the socket");
+	require(holdsSocket(suspendClient),
+		"an unanswered wake closed the socket");
 	require(::uml::device::resume_guest(
 		::uml::device::GuestSuspension::unconfirmed) ==
 		::uml::device::GuestRequest::refused);
 	console.join();
 	require(openAtSecondWake, "the socket closed before the second wake");
-	require(watched.closed(), "the refused wake kept the socket");
+	require(!holdsSocket(suspendClient), "the refused wake kept the socket");
 	(void)::close(server);
 }
 
@@ -1842,15 +1853,13 @@ void anUnconfirmedSuspendKeepsItsSocket()
 {
 	const ::uml::device::GuestConsoleRun run {true};
 	const int server = bindServer(consolePath());
-	ReplySocketWatch watched;
+	sockaddr_un suspendClient {};
 	bool openAtWake = false;
 	std::thread console {[&] {
-		sockaddr_un suspendClient {};
 		socklen_t suspendLength {};
 		sockaddr_un client {};
 		socklen_t length {};
 		expectRequest(server, "suspend", suspendClient, suspendLength);
-		watched.watch(suspendClient, suspendLength);
 		/* Too short to be a reply: aborted at once, not at the deadline. */
 		sendRawReply(server, suspendClient, suspendLength, 0U, 0U, "", 3U);
 		expectRequest(server, "wake", client, length);
@@ -1859,61 +1868,105 @@ void anUnconfirmedSuspendKeepsItsSocket()
 		require(sendReply(server, suspendClient, suspendLength, 0U,
 			"suspended"));
 		expectRequest(server, "wake", client, length);
-		openAtWake = !watched.closed();
+		openAtWake = holdsSocket(suspendClient);
 		require(sendReply(server, client, length, 0U, "running"));
 	}};
 	const auto suspension = ::uml::device::suspend_guest();
 	require(suspension == ::uml::device::GuestSuspension::unconfirmed);
-	require(!watched.closed(), "the unconfirmed suspend's socket closed");
+	require(holdsSocket(suspendClient),
+		"the unconfirmed suspend's socket closed");
 	require(::uml::device::resume_guest(suspension) ==
 		::uml::device::GuestRequest::done);
 	console.join();
 	require(openAtWake, "the suspend's socket closed before the wake");
-	require(watched.closed(), "the answered wake kept the socket");
+	require(!holdsSocket(suspendClient), "the answered wake kept the socket");
 	(void)::close(server);
 }
 
-/* A refusal came from a guest that runs: there is nothing to keep. */
+/* A refusal came from a guest that runs: there is nothing to keep, of this
+ * suspend or of an earlier one. */
 void aRefusedSuspendKeepsNoSocket()
 {
 	const ::uml::device::GuestConsoleRun run {true};
 	const int server = bindServer(consolePath());
-	ReplySocketWatch watched;
+	const auto earlier = acknowledgedSuspend(server);
+	require(holdsSocket(earlier));
+	const auto refused = answeredOnce(server, "suspend", 1U,
+		"Suspend failed: -5", [] {
+			require(::uml::device::suspend_guest() ==
+				::uml::device::GuestSuspension::none);
+		});
+	require(!holdsSocket(refused), "a refused suspend kept its socket");
+	require(!holdsSocket(earlier),
+		"a refused suspend kept an earlier one's socket");
+	(void)::close(server);
+}
+
+/* So is a refusal that arrives only after the wake that aborts the suspend. */
+void aSuspendRefusedAfterItsAbortKeepsNoSocket()
+{
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	const auto earlier = acknowledgedSuspend(server);
+	sockaddr_un refused {};
 	std::thread console {[&] {
+		socklen_t refusedLength {};
 		sockaddr_un client {};
 		socklen_t length {};
-		expectRequest(server, "suspend", client, length);
-		watched.watch(client, length);
-		require(sendReply(server, client, length, 1U, "Suspend failed: -5"));
+		expectRequest(server, "suspend", refused, refusedLength);
+		sendRawReply(server, refused, refusedLength, 0U, 0U, "", 3U);
+		expectRequest(server, "wake", client, length);
+		require(sendReply(server, client, length, 0U, "running"));
+		awaitClientClosed(client);
+		require(sendReply(server, refused, refusedLength, 1U,
+			"Suspend failed: -16"));
 	}};
 	require(::uml::device::suspend_guest() ==
 		::uml::device::GuestSuspension::none);
 	console.join();
-	require(watched.closed(), "a refused suspend kept its socket");
+	require(!holdsSocket(refused));
+	require(!holdsSocket(earlier),
+		"an aborted suspend's refusal kept an earlier one's socket");
 	(void)::close(server);
 }
 
-/* A run that returns with the guest suspended closes what it kept. */
-void theRunsEndClosesTheSuspendSocket()
+/* A suspend that could not be sent says nothing about the earlier one. */
+void anUnsentSuspendKeepsTheEarlierSocket()
 {
-	ReplySocketWatch watched;
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	const auto earlier = acknowledgedSuspend(server);
+	require(::unlink(consolePath().c_str()) == 0);
+	require(::uml::device::suspend_guest() ==
+		::uml::device::GuestSuspension::none);
+	require(holdsSocket(earlier),
+		"a suspend that was not sent closed the earlier one's socket");
+	(void)::close(server);
+}
+
+/* A run that returns with the guest suspended closes what it kept, and so
+ * does one that starts. */
+void aRunsBoundariesCloseTheSuspendSocket()
+{
+	sockaddr_un suspendClient {};
 	{
 		const ::uml::device::GuestConsoleRun run {true};
 		const int server = bindServer(consolePath());
-		std::thread console {[&] {
-			sockaddr_un client {};
-			socklen_t length {};
-			expectRequest(server, "suspend", client, length);
-			watched.watch(client, length);
-			require(sendReply(server, client, length, 0U, "suspended"));
-		}};
-		require(::uml::device::suspend_guest() ==
-			::uml::device::GuestSuspension::system);
-		console.join();
-		require(!watched.closed());
+		suspendClient = acknowledgedSuspend(server);
+		require(holdsSocket(suspendClient));
 		(void)::close(server);
 	}
-	require(watched.closed(), "the run's end left the socket open");
+	require(!holdsSocket(suspendClient),
+		"the run's end left the socket open");
+
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	suspendClient = acknowledgedSuspend(server);
+	require(holdsSocket(suspendClient));
+	(void)::close(server);
+	const ::uml::device::GuestConsoleRun next {true};
+	require(!holdsSocket(suspendClient),
+		"a new run left an earlier one's socket open");
 }
 
 /* What the console of the stress heard and saw. */
@@ -2113,7 +2166,9 @@ int main(int argc, char **argv)
 			onlyAnAnsweredWakeClosesTheSuspendSocket();
 			anUnconfirmedSuspendKeepsItsSocket();
 			aRefusedSuspendKeepsNoSocket();
-			theRunsEndClosesTheSuspendSocket();
+			aSuspendRefusedAfterItsAbortKeepsNoSocket();
+			anUnsentSuspendKeepsTheEarlierSocket();
+			aRunsBoundariesCloseTheSuspendSocket();
 		});
 	} else if (selected == "suspend-stress") {
 		runPrivately(suspendCyclesAmongOtherRequests);

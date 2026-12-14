@@ -476,7 +476,8 @@ private:
  * that send has finished, and a suspended guest whose kernel takes that for a
  * wake then wakes while the host believes it asleep. The guest answers a later
  * request only after it has left the send, so the socket stays open until a
- * wake is answered, or the run ends. Guarded by consoleMutex.
+ * wake is answered, a later suspend is refused or takes its place, or the run
+ * ends. Guarded by consoleMutex.
  */
 std::unique_ptr<Client> suspendedClient;
 
@@ -884,10 +885,13 @@ GuestSuspension suspend_guest(GuestSuspendSync *sync) noexcept
 			suspension = abortSuspend(*location, *request, stated);
 			break;
 		}
-		/* The guest may still be inside the send of its reply. */
+		/* The guest may still be inside the send of its reply. A guest that
+		 * refused this suspend has left the send of an earlier one's. */
 		if (suspension != GuestSuspension::none) {
 			request->unname();
 			suspendedClient = std::move(request);
+		} else if (result != ExchangeResult::notSent) {
+			suspendedClient.reset();
 		}
 		if (sync != nullptr)
 			*sync = stated;
