@@ -20212,7 +20212,8 @@ def verify_stale_build_properties(android_root: Path) -> None:
                 f"a link in the output directory is written through, or changes the scan: {result.stderr}"
             )
 
-        # An interrupt during a listing ends the step and removes its scratch files.
+        # An interrupt during a listing ends the step and removes its scratch files. An interrupt
+        # while the step is still creating those files is not covered here.
         root, out, product = build_tree("interrupted")
         before = snapshot_tree(root)
         log.write_text("")
