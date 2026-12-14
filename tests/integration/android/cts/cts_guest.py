@@ -48,6 +48,9 @@ PRESSURE_WAIT_SECONDS = 30 * 60
 # HURRY_SECONDS (twice to end): what ends it may kill the runner a minute later,
 # and the guest, in a session of its own, would be left running.
 RECORDS_SECONDS = 120
+# The bound of each command that reads a guest's crash records just before the
+# runner ends it: they are lost with the guest, and it is not waited on long.
+LAST_RECORDS_SECONDS = 30
 POWER_OFF_SECONDS = 150
 TERMINATE_SECONDS = 90
 HURRY_SECONDS = 8
@@ -150,12 +153,20 @@ class Guest:
         # its console has been searched.
         self.sigill: list[str] = []
         self.console_read = 0
+        # The job the guest is starting for or ran last, and who is told at
+        # once of a line it has not shown before.
+        self.job = ""
+        self.on_sigill: Callable[[list[str]], None] | None = None
         self.stopping: threading.Event | None = None
 
     def scan(self, text: str) -> None:
-        self.sigill += [
-            line for line in cts_results.illegal_instructions(text) if line not in self.sigill
-        ]
+        found = [line for line in cts_results.illegal_instructions(text) if line not in self.sigill]
+        if not found:
+            return
+        found = list(dict.fromkeys(found))
+        self.sigill += found
+        if self.on_sigill is not None:
+            self.on_sigill(found)
 
     def scan_console(self) -> str:
         """What the console has said since the last call, searched and returned."""
@@ -302,13 +313,17 @@ class Guest:
     def alive(self) -> bool:
         return self.process is not None and self.process.poll() is None
 
-    def collect_crashes(self, destination: Path) -> None:
+    def usable(self) -> bool:
+        """Whether tests may be started on this guest now."""
+        return True
+
+    def collect_crashes(self, destination: Path, bound: float = RECORDS_SECONDS) -> None:
         """Appends the guest's crash log since the last call to `destination`,
         and searches it and the dropbox. The dropbox keeps a native crash's
         tombstone across a restart of the guest, which no log buffer does, and
         the adb shell of a user build may read it. It only grows, so it is saved,
         beside `destination`, only when it holds an illegal instruction."""
-        timeout = HURRY_SECONDS if self.hurried() else RECORDS_SECONDS
+        timeout = HURRY_SECONDS if self.hurried() else bound
         code, output = self.adb("logcat", "-b", "crash", "-d", timeout=timeout)
         if code == 0:
             with open(destination, "a") as file:
@@ -320,6 +335,11 @@ class Guest:
         if code == 0 and cts_results.illegal_instructions(output):
             destination.with_name("dropbox.txt").write_text(output)
             self.scan(output)
+
+    def last_records(self) -> None:
+        """What the guest shows of a crash, read before the runner ends it."""
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            self.collect_crashes(self.directory / "crash.txt", LAST_RECORDS_SECONDS)
 
     def wait_end(self, seconds: float) -> bool:
         assert self.process is not None
@@ -337,6 +357,7 @@ class Guest:
         if self.alive():
             hurried = self.hurried()
             if self.serial:
+                self.last_records()
                 self.adb("shell", "reboot", "-p", timeout=HURRY_SECONDS if hurried else 30)
                 self.wait_end(HURRY_SECONDS if hurried else POWER_OFF_SECONDS)
             if self.alive():

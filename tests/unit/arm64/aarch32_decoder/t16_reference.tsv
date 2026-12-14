@@ -63,8 +63,7 @@ first	last	form	llvm	soft	status	reason
 44fd	44fd	ADD_SP_r_T2	tADDspr	0	ok	none
 44fe	44fe	ADD_r_T2	tADDhirr	0	ok	none
 44ff	44ff	ADD_r_T2	tADDhirr	0	undefined	unpredictable
-4500	453f	CMP_r_T2	tCMPhir	0	undefined	unpredictable
-4540	4577	CMP_r_T2	tCMPhir	0	ok	none
+4500	4577	CMP_r_T2	tCMPhir	0	ok	none
 4578	457f	CMP_r_T2	tCMPhir	0	undefined	unpredictable
 4580	4586	CMP_r_T2	tCMPhir	0	ok	none
 4587	4587	CMP_r_T2	tCMPhir	0	undefined	unpredictable

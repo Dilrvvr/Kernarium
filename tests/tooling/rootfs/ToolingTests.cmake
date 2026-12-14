@@ -98,12 +98,23 @@ uml_add_tooling_test(
     TIMEOUT 240
 )
 
+# Test support only: a library the golden disk test inserts into sgdisk, whose
+# sync() waits for every mounted filesystem of the host.
+add_library(uml_rootfs_no_host_sync SHARED ${CMAKE_CURRENT_LIST_DIR}/no_host_sync.cpp)
+set_target_properties(
+    uml_rootfs_no_host_sync
+    PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+)
+target_compile_options(uml_rootfs_no_host_sync PRIVATE -Wall -Wextra -Werror)
+target_compile_features(uml_rootfs_no_host_sync PRIVATE cxx_std_20)
+
 # The golden data disks of the runtime's image data disk unit test, against
 # boot.py's own writer (sgdisk, which the test skips without).
 uml_add_tooling_test(
     NAME rootfs-steam-data-disk-golden
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_data_disk_golden.py
+        --sync-preload $<TARGET_FILE:uml_rootfs_no_host_sync>
     LABELS rootfs;steam;x86_64;block
     TIMEOUT 60
 )

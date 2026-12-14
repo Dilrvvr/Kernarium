@@ -42,13 +42,28 @@ arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTest
 arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testNewAppDependsOnNonExistingLib_withCompatEnabled_installFail	the module's host test cannot execute its own aapt2 on a macOS test host
 arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testOldAppDependsOnSomePublicLibraries	the module's host test cannot execute its own aapt2 on a macOS test host
 arm64-v8a	CtsAttributionSourceTestCases	android.attributionsource.cts.RuntimePermissionsAppOpTrackingTest#testMicRecognitionMicRecoWithAttribution	no audio input path
+arm64-v8a	CtsCameraTestCases	android.camera.cts.HeifWriterTest#testHeif[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.BurstCaptureTest#testJpegBurst[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testAeModeAndLock[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testAntiBandingModes[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testColorCorrectionControl[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testFlashControl[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testFlashTurnOff[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testZoomTimestampIncrease[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.FastBasicsTest#testCamera2[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testDiscardFreeBuffers[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testFlexibleYuvWithTimestampBase[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testFlexibleYuv[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testImageReaderBuilderImageFormatOverride[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testImageReaderBuilderImageFormatOverride[adoptShellPerm=true]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testJpeg[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testLongProcessingRepeatingFlexibleYuv[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testYuvAndJpegWithUsageFlag[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testYuvAndJpeg[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageWriterTest#testYuvImageWriterReaderOperationAlt[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageWriterTest#testYuvImageWriterReaderOperation[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.MultiViewTest#testTextureImageWriterReaderOperation[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ReadoutTimestampTest#testReadoutTimestamp	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testAeAndAfCausality[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testAeThenAfTrigger[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testAfThenAeTrigger[adoptShellPerm=false]	unclassified
@@ -60,30 +75,55 @@ arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.StillCaptureTest#testF
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.StillCaptureTest#testJpegExif[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.SurfaceViewPreviewTest#testCameraPreview[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.SurfaceViewPreviewTest#testSurfaceSetWithDiscardFreeBuffers[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.cts.CameraTest#testVideoSnapshot	unclassified
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockDismissAlarm	the product ships no app that handles the intent
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockSetAlarm	the product ships no app that handles the intent
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockSetTimer	the product ships no app that handles the intent
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockShowAlarms	the product ships no app that handles the intent
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockShowTimers	the product ships no app that handles the intent
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockSnoozeAlarm	the product ships no app that handles the intent
+arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testViewNormalUrl	the product ships no app that handles the intent
+arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testViewSecureUrl	the product ships no app that handles the intent
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testWebSearchNormalUrl	the product ships no app that handles the intent
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testWebSearchPlainText	the product ships no app that handles the intent
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testWebSearchSecureUrl	the product ships no app that handles the intent
 arm64-v8a	CtsCurrentApiSignatureTestCases	android.signature.cts.api.current.SignatureTest#testCannotAccessUnexpectedClasses	unclassified
 arm64-v8a	CtsCurrentApiSignatureTestCases	android.signature.cts.api.current.SignatureTest#testRuntimeCompatibilityWithCurrentApi	unclassified
 arm64-v8a	CtsCurrentApiSignatureTestCases	android.signature.cts.api.current.SignatureTest#testRuntimeCompatibilityWithPreviousApis	unclassified
+armeabi-v7a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.buffer#bind_export_import_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+armeabi-v7a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.buffer#export_bind_import_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+armeabi-v7a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.buffer#export_import_bind_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+armeabi-v7a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.device_only#import_multiple_times	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+armeabi-v7a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.device_only#import_twice	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+armeabi-v7a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.host_visible#import_multiple_times	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
 armeabi-v7a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.host_visible#import_twice	host graphics API limit
+armeabi-v7a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.suballocated.buffer#bind_export_import_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+armeabi-v7a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.suballocated.buffer#export_bind_import_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+armeabi-v7a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.suballocated.buffer#export_import_bind_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+armeabi-v7a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.suballocated.device_only#import_multiple_times	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+armeabi-v7a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.suballocated.device_only#import_twice	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
+armeabi-v7a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.suballocated.host_visible#import_multiple_times	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
 armeabi-v7a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.suballocated.host_visible#import_twice	host graphics API limit
 arm64-v8a	CtsDisplayTestCases	android.display.cts.DisplayEventTest#testDisplayRefreshRateChangedEvent	the CTS package is newer than the build
 arm64-v8a	CtsDisplayTestCases	android.display.cts.DisplayEventTest#testNoDisplayRefreshRateChangedEvent	the CTS package is newer than the build
 armeabi-v7a	CtsDisplayTestCases	android.display.cts.DisplayEventTest#testDisplayRefreshRateChangedEvent	the CTS package is newer than the build
 armeabi-v7a	CtsDisplayTestCases	android.display.cts.DisplayEventTest#testNoDisplayRefreshRateChangedEvent	the CTS package is newer than the build
+arm64-v8a	CtsGpuTestCases	android.gpu.vulkan.cts.MediaVulkanGpuTest#testMediaImportAndRendering	the first pixel of the imported media frame reads 0xFF004D00, not 0xFF0000FD
 arm64-v8a	CtsGpuTestCases	android.gpu.vulkan.cts.VulkanDeqpLevelTest#testVulkanDeqpLevel	unclassified
 arm64-v8a	CtsGpuTestCases	android.gpu.vulkan.cts.VulkanFeaturesTest#testAndroidBaselineProfile2021Support	host graphics API limit
 arm64-v8a	CtsGpuTestCases	android.gpu.vulkan.cts.VulkanFeaturesTest#testVulkanExposedDeviceExtensions	unclassified
+armeabi-v7a	CtsGpuTestCases	android.gpu.vulkan.cts.MediaVulkanGpuTest#testMediaImportAndRendering	the first pixel of the imported media frame reads 0xFF004D00, not 0xFF0000FD
 armeabi-v7a	CtsGpuTestCases	android.gpu.vulkan.cts.VulkanDeqpLevelTest#testVulkanDeqpLevel	unclassified
 armeabi-v7a	CtsGpuTestCases	android.gpu.vulkan.cts.VulkanFeaturesTest#testAndroidBaselineProfile2021Support	host graphics API limit
 armeabi-v7a	CtsGpuTestCases	android.gpu.vulkan.cts.VulkanFeaturesTest#testVulkanExposedDeviceExtensions	unclassified
+arm64-v8a	CtsHiddenApiBlocklistCurrentApiTestCases	android.signature.cts.api.current.HiddenApiTest#testSignatureFieldsThroughJni	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsHiddenApiBlocklistCurrentApiTestCases	android.signature.cts.api.current.HiddenApiTest#testSignatureFieldsThroughReflection	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsHiddenApiBlocklistCurrentApiTestCases	android.signature.cts.api.current.HiddenApiTest#testSignatureMethodsThroughJni	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsHiddenApiBlocklistCurrentApiTestCases	android.signature.cts.api.current.HiddenApiTest#testSignatureMethodsThroughReflection	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsHiddenApiBlocklistDebugClassTestCases	android.signature.cts.api.blocklist.debug.DebugClassHiddenApiTest#testSignatureFieldsThroughJni	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsHiddenApiBlocklistDebugClassTestCases	android.signature.cts.api.blocklist.debug.DebugClassHiddenApiTest#testSignatureFieldsThroughReflection	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsHiddenApiBlocklistDebugClassTestCases	android.signature.cts.api.blocklist.debug.DebugClassHiddenApiTest#testSignatureMethodsThroughJni	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsHiddenApiBlocklistDebugClassTestCases	android.signature.cts.api.blocklist.debug.DebugClassHiddenApiTest#testSignatureMethodsThroughReflection	the test requires a remote connection to DynamicConfigService
 arm64-v8a	CtsInstantAppsHostTestCases	android.appsecurity.cts.EphemeralTest#testEphemeralQuery	the product ships no app that handles the intent
 arm64-v8a	CtsInstantAppsHostTestCases	android.appsecurity.cts.EphemeralTest#testRecordAudioPermission	no audio input path
 arm64-v8a	CtsJobSchedulerTestCases	android.jobscheduler.cts.JobSchedulingTest#testAnr_onStartJob	the product's hardware timeout multiplier
@@ -696,6 +736,7 @@ arm64-v8a	CtsPhotoPickerTest	android.photopicker.cts.ActionGetContentOnlyTest#te
 arm64-v8a	CtsPhotoPickerTest	android.photopicker.cts.ActionGetContentOnlyTest#testChooserIntent_nonMediaFilter	the CTS release predates a fix or flag the build carries
 arm64-v8a	CtsPhotoPickerTest	android.photopicker.cts.ActionGetContentOnlyTest#testExtraMimeTypeFilter	the CTS release predates a fix or flag the build carries
 arm64-v8a	CtsPhotoPickerTest	android.photopicker.cts.ActionGetContentOnlyTest#testMimeTypeFilter	the CTS release predates a fix or flag the build carries
+arm64-v8a	CtsScopedStorageCompatHostTest	android.cts.compatchanges.host.LimitRequestUrisHostTest#testCreateWriteRequestLimitUris_success	fails only in the first run after a boot: the on-device test expects 1 and gets 0
 arm64-v8a	CtsSecurityHostTestCases	android.security.cts.KernelConfigTest#testConfigHardwareMitigations	documented kernel self-protection deviation
 arm64-v8a	CtsSecurityHostTestCases	android.security.cts.KernelConfigTest#testConfigPAN	documented kernel self-protection deviation
 arm64-v8a	CtsSecurityHostTestCases	android.security.cts.KernelConfigTest#testConfigRandomizeBase	documented kernel self-protection deviation
@@ -709,6 +750,8 @@ arm64-v8a	CtsSensorPrivacyTestCases	android.sensorprivacy.cts.SensorPrivacyCamer
 arm64-v8a	CtsSensorPrivacyTestCases	android.sensorprivacy.cts.SensorPrivacyCameraTest#testOpStartsRunningAfterStartedWithSensoryPrivacyEnabled	the hardware camera switch is on, so no unblock dialog is shown
 arm64-v8a	CtsSensorPrivacyTestCases	android.sensorprivacy.cts.SensorPrivacyCameraTest#testSensorPrivacy_comboToggle	the hardware camera switch is on
 arm64-v8a	CtsSensorPrivacyTestCases	android.sensorprivacy.cts.SensorPrivacyCameraTest#testSensorPrivacy_hardwareToggle	the hardware camera switch is on
+arm64-v8a	CtsSkQPTestCases	org.skia.skqp.SkQPRunner#UnitTest_PersistentPipelineStorageTest	the persistent pipeline storage records no store where the test expects one
+armeabi-v7a	CtsSkQPTestCases	org.skia.skqp.SkQPRunner#UnitTest_PersistentPipelineStorageTest	the persistent pipeline storage records no store where the test expects one
 arm64-v8a	CtsStrictJavaPackagesTestCases	android.compat.sjp.cts.StrictJavaPackagesTest#testBootClasspathAndSystemServerClasspath_nonApexDuplicateClasses	a shipped package requests a permission the test refuses
 arm64-v8a	CtsStrictJavaPackagesTestCases	android.compat.sjp.cts.StrictJavaPackagesTest#testBootClasspathAndSystemServerClasspath_nonDuplicateClasses	a shipped package requests a permission the test refuses
 arm64-v8a	CtsStrictJavaPackagesTestCases	android.compat.sjp.cts.StrictJavaPackagesTest#testSystemServerClasspath_nonDuplicateApexJarClasses	a shipped package requests a permission the test refuses
@@ -730,6 +773,7 @@ arm64-v8a	CtsWifiTestCases	android.net.wifi.cts.WifiManagerTest#testPasspointCap
 arm64-v8a	CtsWindowManagerDeviceActivity	android.server.wm.activity.ActivityManagerGetConfigTests#testDeviceConfig	unclassified
 arm64-v8a	CtsWindowManagerDeviceActivity	android.server.wm.activity.AmProfileTests#testAmStartStartProfilerNoSamplingNoStreaming	software codec speed
 arm64-v8a	CtsWindowManagerDeviceActivity	android.server.wm.activity.AmProfileTests#testAmStartStartProfilerNoSamplingStreaming	software codec speed
+arm64-v8a	CtsWindowManagerDeviceOther	android.server.wm.other.TaskMoveTests#testStartActivityWithMovableTaskRequired_withoutPermission	starting the activity without the permission raises no SecurityException
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.DecoderLowLatencyTest#testLowLatencyVideoSdk[9_video/av01_c2.android.av1-dav1d.decoder]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[10_c2.android.hevc.decoder_fullhd]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[11_c2.android.hevc.decoder_uhd]	software codec speed

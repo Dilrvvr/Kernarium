@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -30,6 +31,28 @@ namespace {
 
 using uml::testing::require;
 
+/* Whether the task's thread list holds the thread with `id`, an identifier that
+ * no second thread is given. */
+bool listed(std::uint64_t id)
+{
+    thread_act_array_t threads = nullptr;
+    mach_msg_type_number_t count = 0;
+    require(task_threads(mach_task_self(), &threads, &count) == KERN_SUCCESS, "the threads could not be listed");
+    bool found = false;
+    for (mach_msg_type_number_t index = 0; index < count; ++index) {
+        thread_identifier_info_data_t info {};
+        mach_msg_type_number_t infoCount = THREAD_IDENTIFIER_INFO_COUNT;
+        if (thread_info(threads[index], THREAD_IDENTIFIER_INFO, reinterpret_cast<thread_info_t>(&info),
+                &infoCount) == KERN_SUCCESS &&
+            info.thread_id == id)
+            found = true;
+        (void)mach_port_deallocate(mach_task_self(), threads[index]);
+    }
+    (void)vm_deallocate(
+        mach_task_self(), reinterpret_cast<vm_address_t>(threads), count * sizeof(thread_act_t));
+    return found;
+}
+
 /* A thread that has a name and waits to be released, as a carrier waits for
  * the guest's work. */
 class Worker final {
@@ -41,6 +64,7 @@ public:
             (void)pthread_setname_np(name_.c_str());
             {
                 std::lock_guard lock(mutex_);
+                (void)pthread_threadid_np(nullptr, &id_);
                 mach_ = pthread_mach_thread_np(pthread_self());
                 /* A send right of the task's own to the thread's port: the name
                  * stays, as a dead name, when the thread has gone, which is
@@ -61,7 +85,9 @@ public:
 
     ~Worker() { finish(); }
 
-    /* Lets the thread return, and waits until it has. */
+    /* Lets the thread return, and waits until it has and until the task no
+     * longer lists it: a joined thread stays listed for a moment, and a count
+     * of the carriers would still take it. */
     void finish()
     {
         {
@@ -69,8 +95,14 @@ public:
             released_ = true;
         }
         changed_.notify_all();
-        if (thread_.joinable())
-            thread_.join();
+        if (!thread_.joinable())
+            return;
+        thread_.join();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (listed(id_)) {
+            require(std::chrono::steady_clock::now() < deadline, "a joined thread stayed listed");
+            std::this_thread::yield();
+        }
     }
 
     /* The thread's port name, which the task holds a send right to until
@@ -111,6 +143,7 @@ private:
     std::condition_variable changed_;
     bool ready_ = false;
     bool released_ = false;
+    std::uint64_t id_ = 0;
     mach_port_t mach_ = MACH_PORT_NULL;
     mach_port_t right_ = MACH_PORT_NULL;
 };

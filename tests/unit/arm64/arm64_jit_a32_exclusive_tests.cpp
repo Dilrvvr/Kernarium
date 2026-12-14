@@ -20,6 +20,7 @@
 #include "cpu/arm64/jit/jit_executor.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -281,6 +282,97 @@ void thumb_branch_out_of_the_run(unsigned long generation) {
   fixture.code16(0, {0xe850, 0x2f00, 0x428a, thumb_branch(ne, 3, 8), 0xe840,
                      0x4300, 0x2b00, thumb_branch(ne, 7, 0), 0xdf00});
   require(block_instructions(fixture, 0, 9, true) == 6);
+}
+
+/* The compare-and-swap loop unoptimized Clang emits, with CMP (register) T2
+ * of two low registers (0x4508, cmp r0,r1): UNPREDICTABLE in the XML, and
+ * executed as the compare.
+ *   add.w r12,r1,r0 ; 1: ldrex r0,[r3] ; cmp r0,r1 ; bne.n 2f ;
+ *   strex r2,r12,[r3] ; cmp r2,#0 ; bne.n 1b ; 2: svc
+ * Entered at the start and at the retry target, whose block is the fused
+ * run. */
+void thumb_compare_of_two_low_registers(unsigned long generation) {
+  const auto arm = [](Fixture &fixture) {
+    fixture.code16(0, {0xeb01, 0x0c00, 0xe853, 0x0f00, 0x4508,
+                       thumb_branch(ne, 5, 10), 0xe843, 0xc200, 0x2a00,
+                       thumb_branch(ne, 9, 2), 0xdf00});
+  };
+  struct Case {
+    std::uint32_t memory, expected, nzcv;
+  };
+  // Equal (the store runs), greater and less (the branch leaves).
+  const Case cases[] = {{40, 40, flag_z | flag_c},
+                        {99, 40, flag_c},
+                        {7, 40, flag_n}};
+  for (const std::size_t entry : {std::size_t{0}, std::size_t{4}}) {
+    for (const Case &c : cases) {
+      Fixture fixture{generation};
+      arm(fixture);
+      fixture.data32(0, c.memory);
+      auto cpu = Fixture::task(true, entry);
+      cpu.registers[0] = 2; // the addend of the add.w
+      cpu.registers[1] = c.expected;
+      cpu.registers[2] = 5;
+      cpu.registers[3] = data_base;
+      cpu.registers[12] = entry == 0 ? 0 : 42;
+      ::uml::cpu::arm64::aarch32::reset_a32_library_exits();
+      ::uml::cpu::arm64::aarch32::count_a32_library_exits(true);
+      const auto result = fixture.run(cpu);
+      ::uml::cpu::arm64::aarch32::count_a32_library_exits(false);
+      const bool stored = c.memory == c.expected;
+      require(result.reason == ExitReason::system_call);
+      require(cpu.registers[0] == c.memory);
+      require(cpu.registers[1] == c.expected);
+      require(cpu.registers[2] == (stored ? 0U : 5U));
+      require(cpu.registers[12] == 42);
+      require(fixture.read32(0) == (stored ? 42U : c.memory));
+      require((cpu.nzcv & 0xf000'0000U) == c.nzcv);
+      // From the retry target the run is fused: no helper exit when the
+      // store runs, one (the deferred LDREX) when the branch leaves.
+      if (entry == 4)
+        require(::uml::cpu::arm64::aarch32::a32_library_exit_total() ==
+                (stored ? 0U : 1U));
+    }
+  }
+  Fixture fixture{generation + 1};
+  arm(fixture);
+  require(block_instructions(fixture, 4, 8, true) == 6);
+
+  // it eq; cmpeq r0,r1: the compare runs only under its condition.
+  for (const bool passes : {false, true}) {
+    Fixture it{generation + 2};
+    it.code16(0, {0xbf08, 0x4508, 0xdf00});
+    auto cpu = Fixture::task(true);
+    cpu.registers[0] = 5;
+    cpu.registers[1] = 10;
+    cpu.nzcv = passes ? flag_z : 0U;
+    const auto result = it.run(cpu);
+    require(result.reason == ExitReason::system_call);
+    require((cpu.nzcv & 0xf000'0000U) == (passes ? flag_n : 0U));
+  }
+
+  // Every encoding of the class, 0x4500..0x453f.
+  Fixture every{generation + 3};
+  constexpr std::array<std::uint32_t, 8> values{
+      0, 1, 0x7fff'ffffU, 0x8000'0000U, 0xffff'ffffU, 5, 100, 0x8000'0001U};
+  for (std::uint32_t halfword = 0x4500; halfword <= 0x453f; ++halfword) {
+    every.code16(0, {static_cast<std::uint16_t>(halfword), 0xdf00});
+    auto cpu = Fixture::task(true);
+    for (unsigned r = 0; r < values.size(); ++r)
+      cpu.registers[r] = values[r];
+    const auto result = every.run(cpu);
+    require(result.reason == ExitReason::system_call);
+    const std::uint32_t a = values[halfword & 7U];
+    const std::uint32_t b = values[(halfword >> 3) & 7U];
+    const std::uint32_t difference = a - b;
+    const std::uint32_t nzcv =
+        (difference & flag_n) | (difference == 0U ? flag_z : 0U) |
+        (a >= b ? flag_c : 0U) |
+        ((((a ^ b) & (a ^ difference)) >> 31) != 0U ? flag_v : 0U);
+    require((cpu.nzcv & 0xf000'0000U) == nzcv);
+    for (unsigned r = 0; r < values.size(); ++r)
+      require(cpu.registers[r] == values[r]);
+  }
 }
 
 
@@ -3314,6 +3406,7 @@ int main(int argc, char **argv) {
   ROW(thumb_fused_add(0x1a32'0403));
   ROW(branch_out_of_the_run(0x1a32'0410));
   ROW(thumb_branch_out_of_the_run(0x1a32'0420));
+  ROW(thumb_compare_of_two_low_registers(0x1a32'8000));
   ROW(arm_side_exit_loop_ends(0x1a32'0430));
   ROW(arm_condition_failed_store_loop_ends(0x1a32'0440));
   ROW(thumb_side_exit_loops_end(0x1a32'0450));

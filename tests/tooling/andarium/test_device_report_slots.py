@@ -1025,6 +1025,27 @@ class DeviceStoreTests(Scratch):
         self.assertEqual(tools.held(), [])
         self.assertIn("moved the whole store (26 reports)", self.lines[0])
 
+    def test_no_command_follows_one_the_caller_refuses(self) -> None:
+        class Refused(Exception):
+            pass
+
+        names = invent("JetsamEvent", 25)
+        # The first command of each step of a move: the copy, then the mover.
+        for refused, ran in ((3, 2), (28, 27)):
+            with self.subTest(refused=refused):
+                root = self.root / str(refused)
+                root.mkdir()
+                tools = FakeTools(root, names)
+                store = reports.DeviceStore(DEVICE)
+                # Raises on the `refused`th command asked about.
+                store.before_command = mock.Mock(side_effect=[None] * (refused - 1) + [Refused])
+                with tools.environment(), self.assertRaises(Refused):
+                    reports.ensure_report_slots(
+                        store, PROCESSES, root / "moved", emit=self.lines.append, move=True
+                    )
+                self.assertEqual(len(tools.commands()), ran)
+                self.assertEqual(len(tools.held()), 25)
+
     def test_the_reports_survive_a_mover_that_loses_what_it_removes(self) -> None:
         names = invent("JetsamEvent", 25)
         tools = FakeTools(self.root, names)
@@ -1617,6 +1638,7 @@ RUNNERS = {
     "tests/perf/run_ios_device_discard_bench.py": ("main",),
     "tests/integration/gpu/run_ios_device_vk_cts.py": ("main",),
     "tests/integration/support/ios_jit_debugger.py": ("main",),
+    "tests/integration/android/cts/cts_device.py": ("open_device", "start"),
     "Kernarium/scripts/audio-interrupter.py": ("do_install", "do_launch"),
     "Kernarium/scripts/ipad-automation.py": ("command_start", "command_supervise", "run_op"),
 }
@@ -1650,6 +1672,17 @@ def callee(node: ast.Call) -> str | None:
     return None
 
 
+def unguarded(call: ast.Call) -> ast.Call:
+    """The call a device guard makes: ``x.command(f, a)`` is ``f(a)``."""
+    if (
+        callee(call) != "command"
+        or not call.args
+        or not isinstance(call.args[0], (ast.Attribute, ast.Name))
+    ):
+        return call
+    return ast.copy_location(ast.Call(call.args[0], call.args[1:], call.keywords), call)
+
+
 def touches_device(call: ast.Call) -> bool:
     """Whether the call is one of the ``ACTIONS``. A ``run`` or ``Popen`` of a
     literal command list without a device tool in it is not; a command held in
@@ -1681,7 +1714,7 @@ def live_calls(function: ast.AST) -> list[ast.Call]:
             block(item.body if item.test.value else item.orelse)
             return
         if isinstance(item, ast.Call):
-            found.append(item)
+            found.append(unguarded(item))
         for _, value in ast.iter_fields(item):
             children = value if isinstance(value, list) else [value]
             statements = [c for c in children if isinstance(c, ast.stmt)]
@@ -1806,6 +1839,11 @@ class RunnerStructureTests(unittest.TestCase):
                 "def check():\n    preflight(o, [])\n"
                 "def main():\n    check()\n    ios_device.install_app(a, b, c)\n"
             ),
+            "a preflight and an install through a guard": (
+                "def check():\n    preflight(o, [])\n"
+                "def main():\n    control.command(control.check)\n"
+                "    control.command(ios_device.install_app, a, b, c)\n"
+            ),
         }
         for name, source in cases.items():
             with self.subTest(name):
@@ -1819,6 +1857,10 @@ class RunnerStructureTests(unittest.TestCase):
             "a command in a variable run before the preflight": (
                 "def main():\n    subprocess.run(command)\n"
                 "    preflight(o, [])\n    ios_device.install_app(a, b, c)\n"
+            ),
+            "an install through a guard before the preflight": (
+                "def main():\n    control.command(ios_device.install_app, a, b, c)\n"
+                "    preflight(o, [])\n"
             ),
             "a helper that installs and then preflights": (
                 "def late():\n    ios_device.install_app(a, b, c)\n"

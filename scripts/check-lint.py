@@ -17,6 +17,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 
 FORMAT = runpy.run_path(str(Path(__file__).with_name("check-formatting.py")))
 Selection = FORMAT["Selection"]
@@ -58,7 +59,7 @@ def batches(paths):
         yield batch
 
 
-def diagnostics(root, tools, language, jobs, config):
+def diagnostics(root, tools, language, jobs, config, stop=None):
     config = str(config)
     commands = {
         "python": [
@@ -107,6 +108,8 @@ def diagnostics(root, tools, language, jobs, config):
         if dialect:
             command.append("--shell=" + dialect)
         for batch in batches(paths):
+            if stop is not None and stop.is_set():
+                return
             output = invoke(
                 [*command, "--", *batch],
                 root,
@@ -179,7 +182,7 @@ def write_snapshot(work_root, config_name, config_data, directories, blobs):
         destination.write_bytes(data)
 
 
-def collect_for(root, tools, language, jobs, *, work_root=None, config_path, blobs=None):
+def collect_for(root, tools, language, jobs, *, work_root=None, config_path, blobs=None, stop=None):
     if not jobs:
         return 0, Counter(), {}, {}
     selected = {path for path, _, _ in jobs}
@@ -194,7 +197,7 @@ def collect_for(root, tools, language, jobs, *, work_root=None, config_path, blo
         rel_prefix = work_root.relative_to(root).as_posix() + "/"
     abs_work = work_root.resolve()
 
-    for finding in diagnostics(work_root, tools, language, jobs, config_path):
+    for finding in diagnostics(work_root, tools, language, jobs, config_path, stop):
         filename, rule, message, line = finding_fields(finding, language)
         path = Path(filename)
         if path.is_absolute():
@@ -232,7 +235,7 @@ def collect_for(root, tools, language, jobs, *, work_root=None, config_path, blo
     return len(jobs), counts, locations, grouped
 
 
-def collect(selection, tools, language):
+def collect(selection, tools, language, stop=None):
     jobs = list(selection.select([language]))
     size, counts, locations, _ = collect_for(
         selection.root,
@@ -240,6 +243,7 @@ def collect(selection, tools, language):
         language,
         jobs,
         config_path=selection.config(CONFIG[language]),
+        stop=stop,
     )
     return size, counts, locations
 
@@ -394,57 +398,47 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
     after_dirs = tracked_directories(root, after_rev) if after_rev is not None else None
     before_blobs = {job[0]: before_selection.read(job[0]) for job in fmt_jobs}
     formatted_blobs = {job[0]: after_selection.read(job[0]) for job in fmt_jobs}
-    with tempfile.TemporaryDirectory(dir=scratch_parent(root), prefix="check-lint-") as temp_dir:
-        work_root = Path(temp_dir)
-        write_snapshot(work_root, config_name, config_data, before_dirs, before_blobs)
-        _, _, _, before_groups = collect_for(
-            root,
-            tools,
-            language,
-            fmt_jobs,
-            work_root=work_root,
-            config_path=work_root / config_name,
-            blobs=before_blobs,
-        )
-        for path, data in formatted_blobs.items():
-            (work_root / path).write_bytes(data)
-        _, _, _, formatted_groups = collect_for(
-            root,
-            tools,
-            language,
-            fmt_jobs,
-            work_root=work_root,
-            config_path=work_root / config_name,
-            blobs=formatted_blobs,
-        )
 
-    if after_rev is None:
-        _, _, _, after_groups = collect_for(
-            root,
-            tools,
-            language,
-            fmt_jobs,
-            config_path=after_selection.config(config_name),
-        )
-    elif after_dirs == before_dirs:
-        # The protected config and selected blobs are already the child
-        # versions. An identical directory layout gives the same lint inputs.
-        after_groups = formatted_groups
-    else:
+    def snapshot_groups(directories, blobs):
         with tempfile.TemporaryDirectory(
             dir=scratch_parent(root), prefix="check-lint-"
         ) as temp_dir:
             work_root = Path(temp_dir)
-            write_snapshot(work_root, config_name, config_data, after_dirs, formatted_blobs)
-            _, _, _, after_groups = collect_for(
+            write_snapshot(work_root, config_name, config_data, directories, blobs)
+            return collect_for(
                 root,
                 tools,
                 language,
                 fmt_jobs,
                 work_root=work_root,
                 config_path=work_root / config_name,
-                blobs=formatted_blobs,
-            )
+                blobs=blobs,
+            )[3]
+
+    def working_tree_groups():
+        return collect_for(
+            root,
+            tools,
+            language,
+            fmt_jobs,
+            config_path=after_selection.config(config_name),
+        )[3]
+
+    # Each lint run reads its own copy of the sources and waits for its own
+    # linter process, so the runs go side by side.
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        before = executor.submit(snapshot_groups, before_dirs, before_blobs)
+        formatted = executor.submit(snapshot_groups, before_dirs, formatted_blobs)
+        after = None
+        if after_rev is None:
+            after = executor.submit(working_tree_groups)
+        elif after_dirs != before_dirs:
+            after = executor.submit(snapshot_groups, after_dirs, formatted_blobs)
+        before_groups = before.result()
+        formatted_groups = formatted.result()
+        # The protected config and selected blobs are already the child
+        # versions. An identical directory layout gives the same lint inputs.
+        after_groups = formatted_groups if after is None else after.result()
     transitions = []
     for key in sorted(before_groups.keys() | formatted_groups.keys()):
         path, rule, _ = key
@@ -740,6 +734,7 @@ def main():
         ):
             raise ValueError(f"{filename}: baseline already exists")
         allowances = Counter()
+        size, current, locations = collect(selection, tools, args.language)
     else:
         original = POLICY["regular_path"](root, filename).read_bytes()
         merging = filename in selection.unmerged
@@ -751,25 +746,44 @@ def main():
         if not merging:
             allowances = baseline(original.decode())
         pending = {FORMAT["revision"](root, rev).lower() for rev in args.pending_sweep}
-        verify_shrinkage(
-            root, tools, args.language, filename, allowances, merge_cap, extra_ignored=pending
-        )
-        if args.rekey:
-            if args.language not in FORMAT["LANGUAGES"]:
-                raise ValueError(f"{args.language}: re-key requires a pinned formatter")
-            head_entry = git(root, "ls-tree", "-z", "HEAD", "--", filename)
-            if not head_entry:
-                raise ValueError(f"{filename}: re-key requires a committed baseline")
-            tracked = baseline_blob(root, head_entry.split(b"\t", 1)[0].split()[2].decode())
-            if allowances != tracked:
-                raise ValueError(f"{filename}: working baseline differs from HEAD")
-            transitions = rekey_transitions(root, tools, args.language, "HEAD", None)
-            allowances = apply_transitions(tracked, transitions, Counter())
-            rekey_count = sum(sum(new_fps.values()) for _, new_fps in transitions)
-            dropped_count = sum(
-                sum(old_fps.values()) - sum(new_fps.values()) for old_fps, new_fps in transitions
-            )
-    size, current, locations = collect(selection, tools, args.language)
+        # The tree is linted beside the check of the baseline's history: after a
+        # formatting sweep each takes seconds of a linter. The history stays in
+        # this thread, so that its error is reported before one of the tree's
+        # lint and an interrupt ends it. Nothing is printed or written for a
+        # baseline whose history does not hold.
+        stop = threading.Event()
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            tree = executor.submit(collect, selection, tools, args.language, stop)
+            try:
+                verify_shrinkage(
+                    root,
+                    tools,
+                    args.language,
+                    filename,
+                    allowances,
+                    merge_cap,
+                    extra_ignored=pending,
+                )
+                if args.rekey:
+                    if args.language not in FORMAT["LANGUAGES"]:
+                        raise ValueError(f"{args.language}: re-key requires a pinned formatter")
+                    head_entry = git(root, "ls-tree", "-z", "HEAD", "--", filename)
+                    if not head_entry:
+                        raise ValueError(f"{filename}: re-key requires a committed baseline")
+                    tracked = baseline_blob(root, head_entry.split(b"\t", 1)[0].split()[2].decode())
+                    if allowances != tracked:
+                        raise ValueError(f"{filename}: working baseline differs from HEAD")
+                    transitions = rekey_transitions(root, tools, args.language, "HEAD", None)
+                    allowances = apply_transitions(tracked, transitions, Counter())
+                    rekey_count = sum(sum(new_fps.values()) for _, new_fps in transitions)
+                    dropped_count = sum(
+                        sum(old_fps.values()) - sum(new_fps.values())
+                        for old_fps, new_fps in transitions
+                    )
+                size, current, locations = tree.result()
+            except BaseException:
+                stop.set()
+                raise
     new = current - allowances
     stale = allowances - current
     if args.initialize:

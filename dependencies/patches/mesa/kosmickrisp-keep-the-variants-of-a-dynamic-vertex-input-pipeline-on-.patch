@@ -181,7 +181,7 @@ index 7e6a288477685ff3a3748d0bb3f024c9ba47a67b..b616e1f69eb13a5ee212c9a650ca84a3
  mtl_device_max_threads_per_threadgroup(mtl_device *dev)
  {
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 256dea85b7583ed1a53c956101af5c2e681e1104..00faf5126135bfde3e0d234210716d4ae9c1dd89 100644
+index 99e5bb4d22159c5bf44675a8ed7472bae128106b..dcb973f803f23439c9a30a394d30582d685b36a1 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 @@ -2072,7 +2072,9 @@ kk_upload_geometry_params(struct kk_cmd_buffer *cmd,

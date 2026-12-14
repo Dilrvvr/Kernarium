@@ -192,7 +192,7 @@ index 6f57327e1c14f1417da0ff2e8528fe7f37359843..fe33fa37ebb2097d0b9fa507df97bcde
  ----------------
  | macOS version: 27.0
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 1a5a831d1c25abc9723549ef02b3832ee857fac6..256dea85b7583ed1a53c956101af5c2e681e1104 100644
+index 1e64abd515a929c9ce11acbcffbb40abde88bef9..99e5bb4d22159c5bf44675a8ed7472bae128106b 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 @@ -3965,8 +3965,16 @@ kk_launch_transform_feedback(struct kk_cmd_buffer *cmd,

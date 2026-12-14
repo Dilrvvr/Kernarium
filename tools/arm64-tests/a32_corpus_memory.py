@@ -382,8 +382,47 @@ def block_condition_cases(context: Context, suite: str) -> list[Case]:
     return cases
 
 
+def one_register_transfers(suite: str) -> list[Case]:
+    """T32 STM, STMDB, LDM and LDMDB of one register: UNPREDICTABLE in the XML and executed
+    (decode.cpp says why). The last three are the tail of Bionic's stpcpy and an IT block."""
+    address = D + 0x1040
+    above = address + 4
+    tail = (0xE880, 0x0004, 0xF100, 0x0003)  # stm.w r0,{r2} ; add.w r0,r0,#3
+    under_eq = (0xBF08, 0xE880, 0x0004)  # it eq ; stmeq.w r0,{r2}
+    rows = (
+        # name, form, program, target, registers, flags
+        ("STM_T2", "one", (0xE880, 0x0004), 0, {"r0": address}, 0),
+        ("STM_T2", "one-w", (0xE8A0, 0x0004), 0, {"r0": address}, 0),
+        ("STMDB_T1", "one", (0xE900, 0x0004), 0, {"r0": above}, 0),
+        ("STMDB_T1", "one-w", (0xE920, 0x0004), 0, {"r0": above}, 0),
+        ("STMDB_T1", "one-push", (0xE92D, 0x4000), 0, {"r13": above}, 0),
+        ("LDM_T2", "one", (0xE890, 0x0004), 0, {"r0": address}, 0),
+        ("LDM_T2", "one-w", (0xE8B0, 0x0004), 0, {"r0": address}, 0),
+        ("LDM_T2", "one-pop", (0xE8BD, 0x0004), 0, {"r13": address}, 0),
+        ("LDMDB_T1", "one", (0xE910, 0x0004), 0, {"r0": above}, 0),
+        ("LDMDB_T1", "one-w", (0xE930, 0x0004), 0, {"r0": above}, 0),
+        ("STM_T2", "one-tail", tail, 0, {"r0": address, "r2": 0x00636261}, 0),
+        ("STM_T2", "one-it-taken", under_eq, 1, {"r0": address}, 0x40000000),
+        ("STM_T2", "one-it-skipped", under_eq, 1, {"r0": address}, 0),
+    )
+    return [
+        Case(
+            suite,
+            f"{form}/{name}",
+            form,
+            "T",
+            program,
+            target,
+            "pattern-t",
+            {**registers, "apsr": flags},
+        )
+        for form, name, program, target, registers, flags in rows
+    ]
+
+
 def suite_memory(context: Context) -> list[Case]:
-    return build(context, "base", "memory", True) + block_condition_cases(context, "memory")
+    cases = build(context, "base", "memory", True) + block_condition_cases(context, "memory")
+    return cases + one_register_transfers("memory")
 
 
 def suite_unaligned(context: Context) -> list[Case]:

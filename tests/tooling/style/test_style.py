@@ -1023,6 +1023,16 @@ class LintCases(RepoCase):
         self.linter("python", "--refresh", expected=1, text="case.py:1: F401:")
         self.assertEqual((self.repo / self.BASELINE).read_text(), contents)
 
+    def test_grown_baseline_is_reported_before_a_lint_that_fails(self):
+        self.put("case.py", "import math\n")
+        self.stage_and_commit("Add unused import", "case.py")
+        contents = self.enroll()
+        self.put("ruff.toml", "not a configuration\n")
+        self.linter("python", expected=1, text="ruff.toml")
+        self.put(self.BASELINE, contents.replace("\t1\n", "\t2\n"))
+        for option in ((), ("--refresh",)):
+            self.linter("python", *option, expected=1, text="working baseline grew")
+
     def test_baseline_rejects_path_columns(self):
         for path in ("/outside.py", "../outside.py"):
             self.put(self.BASELINE, f"{path}\tF401\t{'0' * 64}\t1\n")
@@ -1734,7 +1744,7 @@ class WorkflowCases(unittest.TestCase):
     def test_style_workflow_and_unit_are_isolated(self):
         pattern = (
             "^style-(format-(cpp|swift|python|cmake|shell)|"
-            "lint-(swift|python|shell|markdown)|runner-(formatting|lint)-fixtures|"
+            "lint-(swift|python|shell|markdown)|runner-(formatting|lint(-rekey|-sweep)?)-fixtures|"
             "reformat-branch-fixture|workflow-isolation)$"
         )
         style = subprocess.check_output(
@@ -1751,7 +1761,7 @@ class WorkflowCases(unittest.TestCase):
             cwd=ROOT,
             timeout=10,
         )
-        self.assertEqual(len(json.loads(style)["tests"]), 13)
+        self.assertEqual(len(json.loads(style)["tests"]), 15)
         presets = json.loads((ROOT / "CMakePresets.json").read_text())
         style_configures = [
             p["name"]
@@ -1771,16 +1781,50 @@ class WorkflowCases(unittest.TestCase):
             )
 
 
+# The lint cases run as three registered tests. Each case builds repositories of
+# its own and starts hundreds of processes, and together they need more than one
+# test's time on a busy host. A case that neither set names runs in
+# runner-lint-fixtures.
+LINT_REKEY_CASES = {
+    "test_rekey_preserves_top_level_namespace_detection",
+    "test_rekey_refuses_added_moved_rule_file_description_or_extra_rows",
+    "test_rekey_refuses_mixed_edit_and_hand_edit_in_listed_commit",
+    "test_rekey_refuses_new_or_changed_findings_from_added_directory",
+    "test_rekey_skips_unpaired_sources_with_missing_objects",
+    "test_rekey_survives_merge_with_independent_shrink",
+}
+LINT_SWEEP_CASES = {
+    "test_rekey_accepts_formatter_dropped_rows_and_refuses_added_rows",
+    "test_rekey_passes_across_languages_and_blocks_later_additions",
+}
+
+
+def lint_cases(group):
+    names = unittest.defaultTestLoader.getTestCaseNames(LintCases)
+    listed = {
+        "runner-lint-rekey-fixtures": LINT_REKEY_CASES,
+        "runner-lint-sweep-fixtures": LINT_SWEEP_CASES,
+    }
+    unknown = (LINT_REKEY_CASES | LINT_SWEEP_CASES) - set(names)
+    if unknown:
+        raise ValueError(f"no such lint case: {sorted(unknown)}")
+    if group in listed:
+        return [LintCases(name) for name in names if name in listed[group]]
+    return [LintCases(name) for name in names if not any(name in s for s in listed.values())]
+
+
 if __name__ == "__main__":
     group, build_dir = sys.argv[1:]
     BUILD = Path(build_dir).resolve()
     groups = {
         "runner-formatting-fixtures": (FormattingCases, EquivalenceCases),
-        "runner-lint-fixtures": (LintCases,),
         "reformat-branch-fixture": (BranchCases,),
         "workflow-isolation": (WorkflowCases,),
     }
-    suite = unittest.TestSuite(
-        unittest.defaultTestLoader.loadTestsFromTestCase(case) for case in groups[group]
-    )
+    if group.startswith("runner-lint-"):
+        suite = unittest.TestSuite(lint_cases(group))
+    else:
+        suite = unittest.TestSuite(
+            unittest.defaultTestLoader.loadTestsFromTestCase(case) for case in groups[group]
+        )
     sys.exit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -99,6 +99,21 @@ def not_run(module: Mapping[str, Any]) -> list[str]:
     return [name for name, outcome in module["tests"].items() if outcome == NOT_RUN]
 
 
+def failures(modules: Iterable[Mapping[str, Any]]) -> list[dict[str, str]]:
+    """Every failure the reports of one attempt at a job show."""
+    return [
+        {
+            "module": module["module"],
+            "abi": module["abi"],
+            "test": name,
+            "message": module.get("messages", {}).get(name, ""),
+        }
+        for module in modules
+        for name, outcome in module["tests"].items()
+        if outcome == FAIL
+    ]
+
+
 class Union:
     """What the jobs of one module together show."""
 
@@ -124,6 +139,11 @@ class Union:
             self.finished = True
         else:
             self.reason = module.get("reason") or "not reported finished"
+
+    def note_failure(self, name: str, message: str) -> None:
+        """A failure an attempt saw: it stays one, and says nothing of what ran."""
+        self.failed.setdefault(name, message)
+        self.reason = self.reason or "no report of it is counted"
 
     def merge(self, other: Union) -> None:
         for name, outcome in other.tests.items():

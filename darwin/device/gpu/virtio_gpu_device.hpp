@@ -386,6 +386,12 @@ private:
     [[nodiscard]] bool scanoutFormatAccepted() const noexcept;
     /* One line of the device's log. */
     void log(std::string_view line) const noexcept;
+    /* Says why RESOURCE_CREATE_BLOB was refused: `rc` is the renderer's
+     * answer, or zero where the device refused it. `create` is null for a
+     * request too short to hold the command. */
+    void logBlobRefusal(
+        const char* reason, int rc, std::uint32_t contextId,
+        const protocol::GpuResourceCreateBlob* create) noexcept;
     [[nodiscard]] bool readBacking(
         const Resource& resource,
         std::uint64_t offset,
@@ -528,6 +534,8 @@ private:
     std::unordered_map<std::uint32_t, Resource> resources_;
     std::unordered_map<std::uint32_t, VirglResource> virglResources_;
     std::unordered_map<std::uint32_t, BlobResource> blobResources_;
+    /* The blob creations refused, which bounds the lines that say so. */
+    std::uint32_t blobRefusals_ {};
     std::vector<std::uint32_t> blobMappingOwners_;
     std::unordered_set<std::uint32_t> contexts_;
     std::unordered_set<std::uint32_t> venusContexts_;

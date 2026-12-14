@@ -1,0 +1,242 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 14:25:23 +0900
+Subject: [PATCH] kosmickrisp: let typed memory accesses alias
+
+The MSL writer casts an address to the type NIR's value happens to have:
+float for one store, uint for a later load of the same word, a 16-bit type
+for half of it. NIR memory has no type, but MSL's pointers have C++'s
+aliasing rule, and Apple's compiler keeps a value loaded through one type
+across a store through another. A load, a float store and a load again of
+one word through device uint* and device float* reads the old value twice.
+
+Since the tessellation control stage's inputs and outputs are scalarized,
+its per-component output stores and the reads between them took different
+types, and vertex arrays in per-vertex output blocks lost components.
+
+Every non-atomic cast to a writable address space now names a may_alias
+typedef of the type, declared in the shader that uses it; the attribute
+counts only on a typedef. Atomic casts keep their atomic types, which such
+an access aliases too, and constant address space loads are unchanged.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/compiler/msl_private.h        |   3 +
+ src/kosmickrisp/compiler/nir_to_msl.c         | 105 ++++++++++++++----
+ .../vulkan/tests/test_msl_coherent_access.c   |   6 +-
+ 3 files changed, 94 insertions(+), 20 deletions(-)
+
+diff --git a/src/kosmickrisp/compiler/msl_private.h b/src/kosmickrisp/compiler/msl_private.h
+index 87bcedb5a8a237cbee0f435cb3825626746353ed..eae6f1541cae2dd297b99044654e346c49f2f1c7 100644
+--- a/src/kosmickrisp/compiler/msl_private.h
++++ b/src/kosmickrisp/compiler/msl_private.h
+@@ -27,6 +27,9 @@ struct nir_to_msl_ctx {
+    bool uses_per_draw_data;
+    /* KK_WORKAROUND_20 */
+    bool image_atomics_unordered;
++   /* The type names loads and stores cast a writable address to, each
++    * declared as a may_alias typedef ahead of its first use. */
++   struct set *alias_types;
+    unsigned short indentlevel;
+    struct io_slot_info inputs_info[NUM_TOTAL_VARYING_SLOTS];
+    struct io_slot_info outputs_info[NUM_TOTAL_VARYING_SLOTS];
+diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
+index e5e06a9d41edf68c10493dea8de630fcbcb536e3..f8e8ccd8e0c1448ad2785f322f76c30e0790c43b 100644
+--- a/src/kosmickrisp/compiler/nir_to_msl.c
++++ b/src/kosmickrisp/compiler/nir_to_msl.c
+@@ -8,6 +8,7 @@
+ #include "msl_private.h"
+ #include "nir.h"
+ #include "nir_builder.h"
++#include "util/set.h"
+ 
+ static const char *
+ get_stage_string(mesa_shader_stage stage)
+@@ -1232,6 +1233,51 @@ msl_half_vector_type(const char *type, char *out, size_t size)
+    out[length] = '\0';
+ }
+ 
++/* The type a load or a store casts an address to. NIR memory has no type: a
++ * value stored as a float is read back as an unsigned integer, or half of it as
++ * a 16-bit value. MSL's pointers have C++'s aliasing rule, by which Apple's
++ * compiler keeps a value loaded through one type across a store through
++ * another, so each such cast names a may_alias type. Nothing writes the
++ * constant address space, whose loads stay plain.
++ */
++static void
++msl_emit_pointee(struct nir_to_msl_ctx *ctx, const char *addressing,
++                 const char *prefix, const char *type)
++{
++   char name[32];
++
++   snprintf(name, sizeof(name), "%s%s", prefix, type);
++   if (strcmp(addressing, "constant") == 0) {
++      P(ctx, "%s", name);
++      return;
++   }
++   if (!_mesa_set_search(ctx->alias_types, name))
++      _mesa_set_add(ctx->alias_types, ralloc_strdup(ctx->alias_types, name));
++   P(ctx, "kk_%s", name);
++}
++
++/* The attribute counts only where a typedef declares it, so the shader's own
++ * typedefs go in at `at`, ahead of everything that casts. */
++static void
++msl_declare_alias_types(struct nir_to_msl_ctx *ctx, void *mem_ctx, uint32_t at)
++{
++   struct _mesa_string_buffer *text =
++      _mesa_string_buffer_create(mem_ctx, ctx->text->length + 1024u);
++
++   _mesa_string_buffer_append_len(text, ctx->text->buf, at);
++   set_foreach(ctx->alias_types, entry) {
++      const char *name = entry->key;
++
++      _mesa_string_buffer_printf(
++         text, "typedef %s __attribute__((__may_alias__)) kk_%s;\n", name,
++         name);
++   }
++   _mesa_string_buffer_append_len(text, ctx->text->buf + at,
++                                  ctx->text->length - at);
++   ralloc_free(ctx->text);
++   ctx->text = text;
++}
++
+ /* Non-packed types have stricter alignment requirements that packed types.
+  * This helps us build a packed format for storage.
+  */
+@@ -1275,20 +1321,30 @@ src_to_packed_load(struct nir_to_msl_ctx *ctx, nir_src *src, nir_src *offset,
+       char half[32];
+ 
+       msl_half_vector_type(type, half, sizeof(half));
+-      P(ctx, "%s(*(%s %s*)(", type, addressing, half);
++      P(ctx, "%s(*(%s ", type, addressing);
++      msl_emit_pointee(ctx, addressing, "", half);
++      P(ctx, "*)(");
+       src_to_load_address(ctx, src, offset);
+-      P(ctx, "), *(%s %s*)(%s", addressing, half, offset ? "" : "(");
++      P(ctx, "), *(%s ", addressing);
++      msl_emit_pointee(ctx, addressing, "", half);
++      P(ctx, "*)(%s", offset ? "" : "(");
+       src_to_load_address(ctx, src, offset);
+       P(ctx, "%s + %uu))", offset ? "" : ")", MSL_WIDE_ACCESS_MAX_BYTES);
+       return;
+    }
+    const char *bracket = offset ? "(" : "";
+    if (component_count == 1) {
+-      P(ctx, "*(%s %s*)(%s", addressing, type, bracket);
++      P(ctx, "*(%s ", addressing);
++      msl_emit_pointee(ctx, addressing, "", type);
++      P(ctx, "*)(%s", bracket);
+    } else if (wide) {
+-      P(ctx, "(*(%s %s*)%s", addressing, type, bracket);
++      P(ctx, "(*(%s ", addressing);
++      msl_emit_pointee(ctx, addressing, "", type);
++      P(ctx, "*)%s", bracket);
+    } else {
+-      P(ctx, "%s(*(%s packed_%s*)%s", type, addressing, type, bracket);
++      P(ctx, "%s(*(%s ", type, addressing);
++      msl_emit_pointee(ctx, addressing, "packed_", type);
++      P(ctx, "*)%s", bracket);
+    }
+    src_to_load_address(ctx, src, offset);
+    P(ctx, "%s)", offset ? ")" : "");
+@@ -1357,11 +1413,10 @@ src_to_packed_store(struct nir_to_msl_ctx *ctx, nir_src *src,
+                     const char *addressing, const char *type,
+                     uint32_t num_components, bool wide)
+ {
+-   if (num_components == 1 || wide) {
+-      P_IND(ctx, "(*(%s %s*)", addressing, type);
+-   } else {
+-      P_IND(ctx, "(*(%s packed_%s*)", addressing, type);
+-   }
++   P_IND(ctx, "(*(%s ", addressing);
++   msl_emit_pointee(ctx, addressing,
++                    num_components == 1 || wide ? "" : "packed_", type);
++   P(ctx, "*)");
+    src_to_msl(ctx, src);
+    P(ctx, ")");
+ }
+@@ -2041,15 +2096,18 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+       P_IND(ctx, "return;\n");
+       break;
+    case nir_intrinsic_load_shared:
+-      P(ctx, "*(threadgroup %s*)&shared_data[%u + ",
+-        msl_type_for_def(ctx->types, &instr->def), nir_intrinsic_base(instr));
++      P(ctx, "*(threadgroup ");
++      msl_emit_pointee(ctx, "threadgroup", "",
++                       msl_type_for_def(ctx->types, &instr->def));
++      P(ctx, "*)&shared_data[%u + ", nir_intrinsic_base(instr));
+       src_to_msl(ctx, &instr->src[0]);
+       P(ctx, "];\n");
+       break;
+    case nir_intrinsic_store_shared:
+-      P_IND(ctx, "(*(threadgroup %s*)&shared_data[%u + ",
+-            msl_type_for_src(ctx->types, &instr->src[0]),
+-            nir_intrinsic_base(instr));
++      P_IND(ctx, "(*(threadgroup ");
++      msl_emit_pointee(ctx, "threadgroup", "",
++                       msl_type_for_src(ctx->types, &instr->src[0]));
++      P(ctx, "*)&shared_data[%u + ", nir_intrinsic_base(instr));
+       src_to_msl(ctx, &instr->src[1]);
+       P(ctx, "])");
+       writemask_to_msl(ctx, nir_intrinsic_write_mask(instr),
+@@ -2068,14 +2126,18 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+       P(ctx, ");\n");
+       break;
+    case nir_intrinsic_load_scratch:
+-      P(ctx, "*(thread %s*)&scratch[",
+-        msl_type_for_def(ctx->types, &instr->def));
++      P(ctx, "*(thread ");
++      msl_emit_pointee(ctx, "thread", "",
++                       msl_type_for_def(ctx->types, &instr->def));
++      P(ctx, "*)&scratch[");
+       src_to_msl(ctx, &instr->src[0]);
+       P(ctx, "];\n");
+       break;
+    case nir_intrinsic_store_scratch:
+-      P_IND(ctx, "(*(thread %s*)&scratch[",
+-            msl_type_for_src(ctx->types, &instr->src[0]));
++      P_IND(ctx, "(*(thread ");
++      msl_emit_pointee(ctx, "thread", "",
++                       msl_type_for_src(ctx->types, &instr->src[0]));
++      P(ctx, "*)&scratch[");
+       src_to_msl(ctx, &instr->src[1]);
+       P(ctx, "])");
+       writemask_to_msl(ctx, nir_intrinsic_write_mask(instr),
+@@ -3069,6 +3131,9 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
+       P(&ctx, "#include <metal_compute>\n");
+    P(&ctx, "#include <metal_stdlib>\n");
+    P(&ctx, "using namespace metal;\n");
++   const uint32_t alias_types_at = ctx.text->length;
++   ctx.alias_types = _mesa_set_create(options->mem_ctx, _mesa_hash_string,
++                                      _mesa_key_string_equal);
+    if (msl_shader_has_fp32_ffma(shader))
+       emit_fp32_fma_helpers(&ctx);
+    /* KK_WORKAROUND_23 */
+@@ -3101,7 +3166,9 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
+    emit_output_return(&ctx, shader);
+    ctx.indentlevel--;
+    P(&ctx, "}\n");
++   msl_declare_alias_types(&ctx, options->mem_ctx, alias_types_at);
+    char *ret = ctx.text->buf;
++   _mesa_set_destroy(ctx.alias_types, NULL);
+    _mesa_hash_table_destroy(ctx.types, NULL);
+    ralloc_steal(options->mem_ctx, ctx.text->buf);
+    ralloc_free(ctx.text);
+diff --git a/src/kosmickrisp/vulkan/tests/test_msl_coherent_access.c b/src/kosmickrisp/vulkan/tests/test_msl_coherent_access.c
+index 68f02f60fd5d06243108ea3cef17788b0d23e29a..4a104d64ad21d3cb21e5c80a37f07d8e562a444a 100644
+--- a/src/kosmickrisp/vulkan/tests/test_msl_coherent_access.c
++++ b/src/kosmickrisp/vulkan/tests/test_msl_coherent_access.c
+@@ -145,7 +145,11 @@ main(void)
+    CHECK(count(plain, "kk_coherent_load_32") == 0);
+    CHECK(count(plain, "kk_coherent_store_32") == 0);
+    CHECK(count(plain, "coherent device") == 0);
+-   CHECK(count(plain, "*(device packed_uint4*)") > 0);
++   CHECK(count(plain, "*(device kk_packed_uint4*)") > 0);
++   /* The cast names a type that may alias the other types a value of the same
++    * memory is loaded and stored as. */
++   CHECK(count(plain, "typedef packed_uint4 __attribute__((__may_alias__)) "
++                      "kk_packed_uint4;") == 1);
+ 
+    /* Disabling this workaround restores the pointer qualifier. */
+    char *disabled = translate(ACCESS_COHERENT, BITFIELD64_BIT(23), IN_LOOP);

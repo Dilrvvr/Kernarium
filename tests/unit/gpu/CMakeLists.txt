@@ -316,6 +316,8 @@ if(TARGET uml_gpu_vulkan_draw_test_support)
         kosmickrisp_raster_state
         kosmickrisp_geometry_side_effects
         kosmickrisp_provoking_unroll
+        kosmickrisp_typed_alias
+        kosmickrisp_multi_draw_unroll
     )
         string(REPLACE "_" "-" test_name "gpu-${stem}")
         uml_add_gpu_unit_test(
@@ -1075,6 +1077,19 @@ if(TARGET uml_gpu_service)
         virgl_fence_table_ownership_tests.cpp
         LIBRARIES UML::ThirdPartyVirglrenderer
         UNIT_DIRECTORY
+    )
+
+    # A context's socket reaches the renderer in a control message, where
+    # Darwin's socket garbage collector can break it: the context's first blob
+    # resource must still be made.
+    uml_add_gpu_unit_test(
+        gpu-venus-context-socket-handoff
+        uml_gpu_venus_context_socket_tests
+        venus_context_socket_tests.cpp
+        LIBRARIES UML::ThirdPartyVirglrenderer
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 120
     )
 
     uml_add_gpu_unit_test(

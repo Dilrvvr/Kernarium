@@ -12,14 +12,17 @@
 #include "start_refusal.hpp"
 #include "testing.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <unistd.h>
 #include <sys/mman.h>
 #include <stdexcept>
 #include <string_view>
 #include <sys/resource.h>
+#include <vector>
 
 /* A process with little address space (an iOS application without Extended
  * Virtual Addressing has six GiB) refuses a guest through the run's pre-start
@@ -398,14 +401,78 @@ bool kept_text_is_readable()
 		KERN_SUCCESS && size == 1 && byte == kept_text_marker;
 }
 
+/* A stretch of the process's mappings, and whether the allocator takes its
+ * small blocks from it. A large block is a mapping of its own, not an arena. */
+struct Region {
+	std::uint64_t begin;
+	std::uint64_t end;
+	bool arena;
+};
+
+using Mappings = std::vector<Region>;
+
+Mappings read_mappings()
+{
+	Mappings regions;
+	regions.reserve(1024);
+	mach_vm_address_t address = 0;
+	for (;;) {
+		mach_vm_size_t size = 0;
+		natural_t depth = 0;
+		vm_region_submap_info_data_64_t information{};
+		mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+		const auto status = mach_vm_region_recurse(mach_task_self(),
+			&address, &size, &depth,
+			reinterpret_cast<vm_region_recurse_info_t>(&information),
+			&count);
+		if (status == KERN_INVALID_ADDRESS)
+			return regions;
+		require(status == KERN_SUCCESS,
+			"could not walk the process's mappings");
+		const auto tag = information.user_tag;
+		regions.push_back({address, address + size,
+			tag == VM_MEMORY_MALLOC || tag == VM_MEMORY_MALLOC_NANO ||
+				tag == VM_MEMORY_MALLOC_TINY ||
+				tag == VM_MEMORY_MALLOC_SMALL ||
+				tag == VM_MEMORY_MALLOC_MEDIUM});
+		address += size;
+	}
+}
+
+/* The bytes of `from` outside its arenas that `in` does not cover: with its
+ * arenas, or with its other mappings alone. */
+std::uint64_t bytes_outside(const Mappings &from, const Mappings &in,
+	bool arenas_of_in_cover)
+{
+	std::uint64_t total = 0;
+	for (const Region &region : from) {
+		if (region.arena)
+			continue;
+		std::uint64_t outside = region.end - region.begin;
+		for (const Region &other : in) {
+			const auto begin = std::max(region.begin, other.begin);
+			const auto end = std::min(region.end, other.end);
+			if (begin < end && (arenas_of_in_cover || !other.arena))
+				outside -= end - begin;
+		}
+		total += outside;
+	}
+	return total;
+}
+
 /* How far the mappings of the process may differ between two readings of an
  * unchanged process: the allocations of the test itself. */
 constexpr std::uint64_t mapping_noise = 16 * mib;
 
-bool near_in_size(std::uint64_t before, std::uint64_t after)
+/* Addresses are compared, not sizes, so that nothing mapped elsewhere hides
+ * a leftover. Left behind: what is mapped now outside an arena and was not
+ * before. Taken away: what was mapped outside an arena and is no longer mapped
+ * at all. The allocator maps a few MiB of arena when a thread first allocates
+ * on a processor, so how many follow a call is the host scheduler's choice. */
+bool same_mappings(const Mappings &before, const Mappings &after)
 {
-	return before > after ? before - after <= mapping_noise :
-		after - before <= mapping_noise;
+	return bytes_outside(after, before, false) <= mapping_noise &&
+		bytes_outside(before, after, true) <= mapping_noise;
 }
 
 /* A process that holds the window of a 1536 MiB guest, with the signed text an
@@ -417,7 +484,7 @@ struct WindowWithKeptText {
 		kernel_that_keeps_text_and_fails)};
 	uml::testing::Emulator starter{uml::testing::make_emulator(counting_kernel)};
 	uml::runtime::ProcessNativeWindow window{};
-	std::uint64_t mapped{};
+	Mappings mapped{};
 
 	explicit WindowWithKeptText(bool by_the_host)
 	{
@@ -435,11 +502,12 @@ struct WindowWithKeptText {
 		require(window.begin != 0 && kept_text_address >= window.begin &&
 				kept_text_address < window.end,
 			"the informational run's window does not hold its text");
-		mapped = mapped_bytes();
+		mapped = read_mappings();
+		const std::uint64_t mapped_size = mapped_bytes();
 		rlimit limit{};
 		require(getrlimit(RLIMIT_AS, &limit) == 0,
 			"could not read the address space limit");
-		limit.rlim_cur = mapped + uml::memory::HeapRegion::reservation() +
+		limit.rlim_cur = mapped_size + uml::memory::HeapRegion::reservation() +
 			512 * mib;
 		require(setrlimit(RLIMIT_AS, &limit) == 0,
 			"could not limit the address space");
@@ -457,7 +525,7 @@ struct WindowWithKeptText {
 		const auto held = uml::runtime::process_native_window();
 		require(held.begin == window.begin && held.end == window.end,
 			"a refused start left the process's window other than it was");
-		require(near_in_size(mapped, mapped_bytes()),
+		require(same_mappings(mapped, read_mappings()),
 			"a refused start left a reservation in the process");
 		require(uml::memory::host_range_kept(
 				reinterpret_cast<const void *>(kept_text_address),

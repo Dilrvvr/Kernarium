@@ -19,6 +19,10 @@
 // through DRM_IOCTL_MODE_CREATE_DUMB, which queues its command and returns. It
 // reports the same "LOSS" line.
 //
+// In both, a creation that failed with another error than ENODEV says which
+// result and handle it got in a line of its own. The line's place in the console
+// does not order the call against the loss of the backend.
+//
 // vblank: virtgpu.count= times, CPU1 runs the vblank timer of the CRTC and the
 // host then holds CPU1 back past the expiry the stopped timer left queued
 // there, while CPU2 restarts the timer. The vblank CPU2 then reads must be the
@@ -380,6 +384,37 @@ long create(long fd, Kind kind, unsigned int& handle) {
     return result;
 }
 
+/* Names what a creation that failed otherwise returned, in one write: several
+ * creators report at once. */
+void report_other(long result, unsigned int handle) {
+    char line[96];
+    unsigned long at = 0;
+    const auto text = [&](const char* part) {
+        while (*part)
+            line[at++] = *part++;
+    };
+    const auto number = [&](long value) {
+        char digits[24];
+        int count = 0;
+        unsigned long rest = value < 0 ? -static_cast<unsigned long>(value) : value;
+        do {
+            digits[count++] = static_cast<char>('0' + rest % 10);
+            rest /= 10;
+        } while (rest);
+        if (value < 0)
+            line[at++] = '-';
+        while (count)
+            line[at++] = digits[--count];
+    };
+    text("LOSS other result=");
+    number(result);
+    text(" handle=");
+    number(handle);
+    text("\n");
+    line[at] = 0;
+    out(line);
+}
+
 /* One creation, checked. */
 int create_one(long fd, int index) {
     const long started = now_ms();
@@ -388,8 +423,10 @@ int create_one(long fd, int index) {
 
     if (result == 0 || handle != 0)
         return returned_a_handle;
-    if (result != -enodev)
+    if (result != -enodev) {
+        report_other(result, handle);
         return failed_otherwise;
+    }
     if (now_ms() - started >= prompt_milliseconds)
         return took_too_long;
     return failed_with_enodev;
@@ -404,8 +441,12 @@ int create_until_the_device_goes(long fd, int index) {
         const long result = create(fd, kind, handle);
         if (now_ms() - started >= prompt_milliseconds)
             return took_too_long;
-        if (result != 0)
-            return result == -enodev && handle == 0 ? failed_with_enodev : failed_otherwise;
+        if (result != 0) {
+            if (result == -enodev && handle == 0)
+                return failed_with_enodev;
+            report_other(result, handle);
+            return failed_otherwise;
+        }
         unsigned int close[2] = {handle, 0};
         sys(nr_ioctl, fd, static_cast<long>(ioctl_gem_close), ptr(close));
         if (kind == Kind::dumb) {

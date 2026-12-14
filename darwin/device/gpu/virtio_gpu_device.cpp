@@ -937,6 +937,10 @@ namespace {
  * log takes the powers of two only. */
 constexpr std::uint32_t descriptionChangesLogged = 32;
 
+/* The refused blob creations logged each before the log takes the powers of
+ * two only, so that a guest cannot fill the log. */
+constexpr std::uint32_t blobRefusalsLogged = 16;
+
 /* The text of a description for the log: every field the guest committed. */
 std::string describeFrame(const FrameDescription& description)
 {
@@ -964,6 +968,27 @@ std::string describeFrame(const FrameDescription& description)
 }
 
 } // namespace
+
+void VirtioGpuDevice::logBlobRefusal(
+    const char* reason, int rc, std::uint32_t contextId,
+    const protocol::GpuResourceCreateBlob* create) noexcept
+{
+    const auto refusal = ++blobRefusals_;
+    if (refusal > blobRefusalsLogged && (refusal & (refusal - 1U)) != 0)
+        return;
+    /* On the stack: a refusal may be for want of memory. */
+    char text[256];
+    std::snprintf(
+        text, sizeof(text),
+        "Virtio-GPU: blob refused (%s, rc %d): context %" PRIu32
+        " resource %" PRIu32 " blob %" PRIu64 " size %" PRIu64
+        " flags 0x%" PRIx32 ", refusal %" PRIu32,
+        reason, rc, contextId, create == nullptr ? 0U : create->resourceId,
+        create == nullptr ? std::uint64_t {0} : create->blobId,
+        create == nullptr ? std::uint64_t {0} : create->size,
+        create == nullptr ? 0U : create->flags, refusal);
+    log(text);
+}
 
 void VirtioGpuDevice::setDescription(
     const FrameDescription& next, std::string_view cause,
@@ -1287,6 +1312,7 @@ void VirtioGpuDevice::reset() noexcept
     descriptionReceived_ = false;
     descriptionChangesSeen_ = 0;
     colourNotOfferedReported_ = false;
+    blobRefusals_ = 0;
     setDescription({}, "reset");
     UML_GPU_DISPLAY.resetGuestSession();
     UML_GPU_DISPLAY.clear();
@@ -2567,6 +2593,11 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                 create->size > protocol::hostVisibleSharedMemoryRegionSize
             ? 0U
             : alignHostVisibleSize(create->size);
+        const auto refuse = [&](const char* reason,
+                                protocol::GpuResponse answer, int rc = 0) {
+            logBlobRefusal(reason, rc, header->contextId, create);
+            return response(*header, answer);
+        };
         if (create == nullptr ||
             create->resourceId == protocol::invalidResourceId ||
             create->header.flags != 0 ||
@@ -2580,16 +2611,18 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
             create->memory != protocol::blobMemoryHost3d ||
             create->entryCount != 0 ||
             resourceIdInUse(create->resourceId)) {
-            return response(
-                *header, protocol::GpuResponse::errorInvalidParameter);
+            return refuse(
+                "bad arguments",
+                protocol::GpuResponse::errorInvalidParameter);
         }
         /* Renderer-owned blob storage is not resident in the guest-visible
          * aperture until RESOURCE_MAP_BLOB. Bound the control-plane objects
          * here; map-time range and overlap checks bound aperture residency. */
         if (blobResources_.size() >=
             protocol::maximumHostVisibleBlobResources) {
-            return response(
-                *header, protocol::GpuResponse::errorOutOfMemory);
+            return refuse(
+                "too many blob resources",
+                protocol::GpuResponse::errorOutOfMemory);
         }
         /*
          * Both renderer capsets own host storage the guest can map: Venus
@@ -2599,12 +2632,14 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
          * apply equally to both.
          */
         if (!contexts_.contains(header->contextId)) {
-            return response(
-                *header, protocol::GpuResponse::errorInvalidContext);
+            return refuse(
+                "unknown context",
+                protocol::GpuResponse::errorInvalidContext);
         }
         if (request.size() != sizeof(*create)) {
-            return response(
-                *header, protocol::GpuResponse::errorInvalidParameter);
+            return refuse(
+                "bad request size",
+                protocol::GpuResponse::errorInvalidParameter);
         }
 
         UML_GPU_LEDGER.contextActive(
@@ -2623,8 +2658,9 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                     .chargedSize = chargedSize,
                 });
             if (!inserted) {
-                return response(
-                    *header, protocol::GpuResponse::errorInvalidResource);
+                return refuse(
+                    "resource in use",
+                    protocol::GpuResponse::errorInvalidResource);
             }
             const VirglRenderer::ResourceBlob resource {
                 .resourceId = create->resourceId,
@@ -2645,18 +2681,20 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                 const bool noRoom = created == ENOMEM || created == -ENOMEM;
                 if (noRoom)
                     UML_GPU_DISPLAY.recordMemoryRefusal();
-                return response(
-                    *header,
+                return refuse(
+                    "renderer",
                     noRoom ? protocol::GpuResponse::errorOutOfMemory
-                           : protocol::GpuResponse::errorInvalidParameter);
+                           : protocol::GpuResponse::errorInvalidParameter,
+                    created);
             }
             UML_GPU_LEDGER.blobMade(
                 create->resourceId, header->contextId, create->size);
             reservation.commit();
             return success;
         } catch (const std::bad_alloc&) {
-            return response(
-                *header, protocol::GpuResponse::errorOutOfMemory);
+            return refuse(
+                "host out of memory",
+                protocol::GpuResponse::errorOutOfMemory);
         }
     }
 

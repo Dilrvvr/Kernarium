@@ -10,6 +10,9 @@ sgdisk makes at random. It skips when sgdisk is not installed.
 
 from __future__ import annotations
 
+import argparse
+import os
+
 __import__("sys").dont_write_bytecode = True
 
 import shutil
@@ -51,7 +54,14 @@ class GoldenDisks(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    # A library for every sgdisk this test starts: its sync() would otherwise
+    # wait for whatever the rest of the host is writing.
+    parser.add_argument("--sync-preload", type=Path)
+    arguments, remaining = parser.parse_known_args()
     if shutil.which("sgdisk") is None:
         print("sgdisk is not installed; skipping", file=sys.stderr)
         raise SystemExit(SKIP)
-    unittest.main()
+    if arguments.sync_preload is not None:
+        os.environ["DYLD_INSERT_LIBRARIES"] = str(arguments.sync_preload.resolve(strict=True))
+    unittest.main(argv=[sys.argv[0], *remaining])

@@ -244,6 +244,52 @@ void test_forms()
 		/* An exception return through a data-processing instruction. */
 		{Isa::a32, 0xe25ef004, "SUBS_i_A1", bad, Reason::unpredictable},
 		{Isa::a32, 0xe24ef004, "SUB_i_A1", ok, Reason::none},
+		/* CMP (register) T2 with two low registers executes as the compare
+		 * (cmp r0,r1; cmp r0,r0; cmp r7,r7); with the PC as an operand
+		 * (cmp r0,pc; cmp pc,r0; cmp pc,pc) it stays UNPREDICTABLE. */
+		{Isa::t16, 0x45080000, "CMP_r_T2", ok, Reason::none},
+		{Isa::t16, 0x45000000, "CMP_r_T2", ok, Reason::none},
+		{Isa::t16, 0x453f0000, "CMP_r_T2", ok, Reason::none},
+		{Isa::t16, 0x45780000, "CMP_r_T2", bad, Reason::unpredictable},
+		{Isa::t16, 0x45870000, "CMP_r_T2", bad, Reason::unpredictable},
+		{Isa::t16, 0x45ff0000, "CMP_r_T2", bad, Reason::unpredictable},
+		/* T32 STM, STMDB, LDM and LDMDB of one register execute as a
+		 * one-word transfer, with and without writeback; {sp!, pc} and
+		 * {sp!, lr} are pops and pushes of one register. */
+		{Isa::t32, 0xe8800004, "STM_T2", ok, Reason::none},
+		{Isa::t32, 0xe8a00004, "STM_T2", ok, Reason::none},
+		{Isa::t32, 0xe9000004, "STMDB_T1", ok, Reason::none},
+		{Isa::t32, 0xe9200004, "STMDB_T1", ok, Reason::none},
+		{Isa::t32, 0xe92d4000, "STMDB_T1", ok, Reason::none},
+		{Isa::t32, 0xe8900004, "LDM_T2", ok, Reason::none},
+		{Isa::t32, 0xe8b00004, "LDM_T2", ok, Reason::none},
+		{Isa::t32, 0xe8bd0004, "LDM_T2", ok, Reason::none},
+		{Isa::t32, 0xe8bd8000, "LDM_T2", ok, Reason::none},
+		{Isa::t32, 0xe9100004, "LDMDB_T1", ok, Reason::none},
+		{Isa::t32, 0xe9300004, "LDMDB_T1", ok, Reason::none},
+		{Isa::t32, 0xe9308000, "LDMDB_T1", ok, Reason::none},
+		/* The rest of what the XML calls UNPREDICTABLE stays: an empty
+		 * list, the PC as the base, writeback of a base in the list, the SP
+		 * or the PC stored and the SP loaded. */
+		{Isa::t32, 0xe8800000, "STM_T2", bad, Reason::unpredictable},
+		{Isa::t32, 0xe9000000, "STMDB_T1", bad, Reason::unpredictable},
+		{Isa::t32, 0xe8900000, "LDM_T2", bad, Reason::unpredictable},
+		{Isa::t32, 0xe9100000, "LDMDB_T1", bad, Reason::unpredictable},
+		{Isa::t32, 0xe88f0004, "STM_T2", bad, Reason::unpredictable},
+		{Isa::t32, 0xe90f0004, "STMDB_T1", bad, Reason::unpredictable},
+		{Isa::t32, 0xe89f0004, "LDM_T2", bad, Reason::unpredictable},
+		{Isa::t32, 0xe91f0004, "LDMDB_T1", bad, Reason::unpredictable},
+		{Isa::t32, 0xe8a20004, "STM_T2", bad, Reason::unpredictable},
+		{Isa::t32, 0xe9220004, "STMDB_T1", bad, Reason::unpredictable},
+		{Isa::t32, 0xe8b20004, "LDM_T2", bad, Reason::unpredictable},
+		{Isa::t32, 0xe9320004, "LDMDB_T1", bad, Reason::unpredictable},
+		{Isa::t32, 0xe8a00003, "STM_T2", bad, Reason::unpredictable},
+		{Isa::t32, 0xe8802000, "STM_T2", bad, Reason::unpredictable},
+		{Isa::t32, 0xe8808000, "STM_T2", bad, Reason::unpredictable},
+		{Isa::t32, 0xe9002000, "STMDB_T1", bad, Reason::unpredictable},
+		{Isa::t32, 0xe9008000, "STMDB_T1", bad, Reason::unpredictable},
+		{Isa::t32, 0xe8902000, "LDM_T2", bad, Reason::unpredictable},
+		{Isa::t32, 0xe9102000, "LDMDB_T1", bad, Reason::unpredictable},
 		/* VMRS and VMSR reach FPSCR only. */
 		{Isa::a32, 0xeef10a10, "VMRS_A1_AS", ok, Reason::none},
 		{Isa::a32, 0xeef1fa10, "VMRS_A1_AS", ok, Reason::none},
@@ -270,6 +316,13 @@ void test_forms()
 	};
 	for (const Expectation &want : cases)
 		expect(want);
+	/* A load of the PC alone is a branch: in an IT block it must be last. */
+	for (const std::uint32_t word : {0xe8bd8000U, 0xe9108000U}) {
+		const char *form = word >> 24 == 0xe9U ? "LDMDB_T1" : "LDM_T2";
+		expect({Isa::t32, word, form, ok, Reason::none}, complete, ItState{0x08});
+		expect({Isa::t32, word, form, bad, Reason::unpredictable}, complete,
+			ItState{0x04});
+	}
 }
 
 void test_features()
@@ -363,6 +416,14 @@ void test_operands()
 	/* ldrex r0, [r1] */
 	i = decode_a32(0xe1910f9f, complete);
 	require(i.operands.t == 0 && i.operands.n == 1);
+	/* cmp r0, r1 in CMP (register) T2 */
+	i = decode_thumb(0x45080000, ItState{}, complete);
+	require(i.status == Status::ok && i.operands.n == 0 && i.operands.m == 1 && i.length == 2);
+	require(i.operands.shift_t == SRType::LSL && i.operands.shift_n == 0);
+	/* stm.w r0,{r2}: a block transfer of one register */
+	i = decode_thumb(0xe8800004, ItState{}, complete);
+	require(i.status == Status::ok && i.operands.n == 0 && i.operands.registers == 0x0004
+		&& !i.operands.wback && i.length == 4);
 	/* mrs r0, apsr */
 	i = decode_a32(0xe10f0000, complete);
 	require(i.operands.d == 0 && !i.operands.read_spsr);
