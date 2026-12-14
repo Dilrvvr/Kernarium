@@ -15,7 +15,8 @@ files back, without the Arm XML or LLVM, and requires:
 - the stored T16 runs to cover the whole 16-bit space once, in order;
 - the table of rows by 16-bit prefix to agree with the T16 tree word by word;
 - each start node of a 32-bit Thumb prefix to be on the path every word under
-  it takes in the T32 tree, with only prefix bits tested above it;
+  it takes in the T32 tree, with only prefix bits tested above it and no
+  prefix bit tested at it;
 - every form to have a witness word that the trees map back to it and, unless
   the profile makes the form undefined at EL0, an accepted sample; and
 - the expected-operand digest header to mix every Operands member; and
@@ -156,7 +157,8 @@ def check_t16(tables: Tables) -> None:
 
 def check_t32_starts(tables: Tables) -> None:
     """Exact for all words: each step down to a start node tests a bit of the
-    prefix, so every word under the prefix takes it."""
+    prefix, so every word under the prefix takes it. The start is also the last
+    node such steps reach, so no prefix test is left to the walk."""
     shift = tables.counts["kT32PrefixShift"]
     for offset, start in enumerate(tables.t32_starts):
         word = (tables.counts["kT32FirstPrefix"] + offset) << shift
@@ -168,6 +170,10 @@ def check_t32_starts(tables: Tables) -> None:
                 f"T32 prefix {word:#010x} starts at node {start}, off the walk of its words",
             )
             index = one if word >> bit & 1 else zero
+        require(
+            tables.nodes[start][0] < shift,
+            f"T32 prefix {word:#010x} starts at node {start}, above its last prefix test",
+        )
 
 
 def check_t16_rows(tables: Tables) -> None:
