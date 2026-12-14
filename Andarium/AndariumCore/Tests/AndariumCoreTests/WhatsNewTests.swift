@@ -539,7 +539,7 @@ struct WhatsNewCatalogTests {
             (try #require(everyBuild.first { $0.build == 20 }), "Apps open up to 20% faster than in 1.2."),
             (
                 current,
-                "Apps open up to 20% faster than in 1.2. With JIT, they open up to 52% faster, and 32-bit apps run up to 91% faster."
+                "Apps open up to 20% faster than in 1.2. With JIT, they open up to 51% faster, and 32-bit apps run up to 91% faster."
             ),
         ] {
             let performance = release.entries.filter { $0.id == "performance" }
