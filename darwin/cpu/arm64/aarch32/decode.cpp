@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/aarch32/decode.hpp"
+#if defined(UML_A32_DECODER_TREE_REFERENCE)
+#include "cpu/arm64/aarch32/decode_reference.hpp"
+#endif
 
 #include <bit>
 #include <string_view>
@@ -43,6 +46,18 @@ const Row *find_row(Isa isa, std::uint32_t word) noexcept
 			return &row;
 	}
 	return nullptr;
+}
+
+/* find_row(), with kT16Rows answering for most 16-bit words without a walk of
+ * the tree. A t16 word here is a halfword below 0xE800 in the upper half. */
+const Row *lookup_row(Isa isa, std::uint32_t word) noexcept
+{
+	if (isa == Isa::t16) {
+		const std::uint16_t row = kT16Rows[word >> kT16PrefixShift];
+		if (row != kNoT16Row)
+			return &kRows[row];
+	}
+	return find_row(isa, word);
 }
 
 constexpr std::uint32_t field(std::uint32_t word, unsigned low, unsigned width) noexcept
@@ -233,7 +248,9 @@ void decode_form(Instruction &result, const Row &row, std::uint32_t word, ItStat
 	result.reason = Reason::none;
 }
 
-Instruction decode_row(Isa isa, std::uint32_t word, ItState it, const Profile &profile) noexcept
+/* Decodes a word whose row is `row` (null: no encoding owns it). */
+Instruction decode_row(Isa isa, std::uint32_t word, const Row *row, ItState it,
+	const Profile &profile) noexcept
 {
 	Instruction result;
 	result.isa = isa;
@@ -243,7 +260,6 @@ Instruction decode_row(Isa isa, std::uint32_t word, ItState it, const Profile &p
 	result.in_it = thumb && it.active();
 	result.last_in_it = thumb && it.last();
 	result.next_it = result.in_it ? it.advance() : ItState{};
-	const Row *row = find_row(isa, word);
 	if (row == nullptr)
 		return result; /* undefined, unallocated */
 	if (row->kind == RowKind::reserved_hint) {
@@ -279,14 +295,26 @@ Instruction decode_row(Isa isa, std::uint32_t word, ItState it, const Profile &p
 
 Instruction decode_a32(std::uint32_t word, const Profile &profile) noexcept
 {
-	return decode_row(Isa::a32, word, ItState{}, profile);
+	return decode_row(Isa::a32, word, lookup_row(Isa::a32, word), ItState{}, profile);
 }
 
 Instruction decode_thumb(std::uint32_t word, ItState it, const Profile &profile) noexcept
 {
 	const bool wide = thumb_length(static_cast<std::uint16_t>(word >> 16)) == 4;
-	return decode_row(wide ? Isa::t32 : Isa::t16, wide ? word : word & 0xFFFF0000U, it, profile);
+	const Isa isa = wide ? Isa::t32 : Isa::t16;
+	if (!wide)
+		word &= 0xFFFF0000U;
+	return decode_row(isa, word, lookup_row(isa, word), it, profile);
 }
+
+#if defined(UML_A32_DECODER_TREE_REFERENCE)
+Instruction decode_t16_by_tree(
+	std::uint16_t halfword, ItState it, const Profile &profile) noexcept
+{
+	const std::uint32_t word = std::uint32_t{halfword} << 16;
+	return decode_row(Isa::t16, word, find_row(Isa::t16, word), it, profile);
+}
+#endif
 
 Form classify(Isa isa, std::uint32_t word) noexcept
 {

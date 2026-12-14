@@ -4,9 +4,12 @@
  * pseudocode computes. The stored sample words and the exhaustive 16-bit
  * Thumb space are checked against the answers the generator computed
  * independently (tests/tooling/arm64/a32_expected.py) and against what LLVM
- * MC decodes. The data directory is the first argument. */
+ * MC decodes. Every 16-bit word is also decoded against the tree alone, so
+ * the table of rows it reads first cannot change an answer. The data
+ * directory is the first argument. */
 #include "aarch32_decoder/operands_digest.hpp"
 #include "cpu/arm64/aarch32/decode.hpp"
+#include "cpu/arm64/aarch32/decode_reference.hpp"
 #include "cpu/arm64/aarch32/decode_support.hpp"
 #include "require.hpp"
 
@@ -478,6 +481,54 @@ void test_thumb_it()
 	require(thumb_length(0xE7FE) == 2 && thumb_length(0xE800) == 4 && thumb_length(0xF000) == 4);
 }
 
+/* The table of 16-bit rows against the tree ----------------------------------- */
+
+bool same(const Instruction &left, const Instruction &right)
+{
+	return left.form == right.form && left.status == right.status && left.reason == right.reason
+		&& left.isa == right.isa && left.length == right.length && left.cond == right.cond
+		&& left.in_it == right.in_it && left.last_in_it == right.last_in_it
+		&& left.sysreg == right.sysreg && left.it_length == right.it_length
+		&& left.next_it == right.next_it && left.word == right.word
+		&& operands_equal(left.operands, right.operands);
+}
+
+void expect_as_tree(std::uint16_t halfword, ItState it, const Profile &profile)
+{
+	const Instruction table = decode_thumb(std::uint32_t{halfword} << 16, it, profile);
+	const Instruction tree = decode_t16_by_tree(halfword, it, profile);
+	if (!same(table, tree)) {
+		std::fprintf(stderr, "IT %02x: the tree decodes %s\n", it.bits(), tree.info().name);
+		fail_word("T16 table", Isa::t16, table.word, table);
+	}
+}
+
+/* Every halfword in every IT state, with the whole profile and with none, and
+ * with each feature alone absent outside an IT block. The row depends on
+ * neither, so this is every answer there is. */
+void test_t16_table_against_tree()
+{
+	const Profile none{FeatureSet{}};
+	std::vector<Profile> one_absent;
+	for (unsigned feature = 0; feature < 32; ++feature)
+		if (FeatureSet::all().has(static_cast<Feature>(feature)))
+			one_absent.push_back({FeatureSet::all().without(static_cast<Feature>(feature))});
+	require(one_absent.size() == 14, "a feature was added: the profiles here are stale");
+	std::size_t from_table = 0;
+	for (std::uint32_t halfword = 0; halfword < 0xE800; ++halfword) {
+		const auto value = static_cast<std::uint16_t>(halfword);
+		from_table += kT16Rows[halfword << 16 >> kT16PrefixShift] != kNoT16Row;
+		for (unsigned it = 0; it < 256; ++it) {
+			expect_as_tree(value, ItState{static_cast<std::uint8_t>(it)}, complete);
+			expect_as_tree(value, ItState{static_cast<std::uint8_t>(it)}, none);
+		}
+		for (const Profile &profile : one_absent)
+			expect_as_tree(value, ItState{}, profile);
+	}
+	/* The test means something only while the table answers most words. */
+	require(from_table > 0xE800 / 4 * 3, "the table answers too few 16-bit words");
+}
+
 /* The stored samples ------------------------------------------------------------ */
 
 void test_samples(const std::string &directory)
@@ -562,6 +613,7 @@ int main(int argc, char **argv)
 	test_thumb_it();
 	test_samples(argv[1]);
 	test_t16_space(argv[1]);
+	test_t16_table_against_tree();
 	std::puts("aarch32 decoder: ok");
 	return 0;
 }

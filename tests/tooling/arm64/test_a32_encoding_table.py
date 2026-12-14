@@ -13,6 +13,7 @@ files back, without the Arm XML or LLVM, and requires:
   stored sample word the row of the form the sample names, and for every
   16-bit Thumb word the form of the stored run that holds it;
 - the stored T16 runs to cover the whole 16-bit space once, in order;
+- the table of rows by 16-bit prefix to agree with the T16 tree word by word;
 - every form to have a witness word that the trees map back to it and, unless
   the profile makes the form undefined at EL0, an accepted sample; and
 - the expected-operand digest header to mix every Operands member; and
@@ -151,6 +152,22 @@ def check_t16(tables: Tables) -> None:
     require(next_halfword == THUMB32_FIRST, f"T16 runs end at {next_halfword:#06x}")
 
 
+def check_t16_rows(tables: Tables) -> None:
+    """Every 16-bit word reaches the row its prefix names, and every prefix
+    whose words all reach one row names it."""
+    shift = tables.counts["kT16PrefixShift"] - 16
+    absent = tables.counts["kNoT16Row"]
+    for prefix, named in enumerate(tables.t16_rows):
+        halfwords = range(prefix << shift, (prefix + 1) << shift)
+        rows = [tables.find("T16", halfword << 16) for halfword in halfwords]
+        indexes = {absent if row is None else tables.row_index[id(row)] for row in rows}
+        expected = indexes.pop() if len(indexes) == 1 else absent
+        require(
+            named == expected,
+            f"T16 prefix {prefix:#x} names row {named}, the tree gives {expected}",
+        )
+
+
 def check_digest_header(tables: Tables) -> None:
     operands = re.search(r"struct Operands final \{\n(.*?)\n\};", tables.header, re.S)
     require(operands is not None, "a32_encodings.hpp does not declare Operands")
@@ -159,6 +176,8 @@ def check_digest_header(tables: Tables) -> None:
     text = read(DATA / "operands_digest.hpp")
     mixed = re.findall(r"mix\(static_cast<std::uint64_t>\(ops\.(\w+)\)\);", text)
     require(mixed == members, "operands_digest.hpp does not mix the members of Operands in order")
+    compared = re.findall(r"a\.(\w+) == b\.\1\b", text)
+    require(compared == members, "operands_digest.hpp does not compare the members of Operands")
 
 
 def check_inventory_statuses() -> None:
@@ -221,6 +240,7 @@ def main() -> int:
     check_witnesses(tables)
     check_samples(tables)
     check_t16(tables)
+    check_t16_rows(tables)
     check_digest_header(tables)
     check_inventory_statuses()
     counts = tables.counts

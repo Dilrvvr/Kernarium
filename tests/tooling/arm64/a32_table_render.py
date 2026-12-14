@@ -29,6 +29,11 @@ GENERATED = (
 )
 NAMESPACE = "uml::cpu::arm64::aarch32"
 LEAF_ROWS = 4
+# The 16-bit Thumb words share a row entry by their upper bits, this many.
+T16_PREFIX_BITS = 10
+NO_T16_ROW = 65535
+# A first halfword of at least this starts a 32-bit Thumb instruction.
+THUMB32_FIRST = 0xE800
 NO_COND = 255
 NO_PROGRAM = 65535
 NO_FEATURE = 255
@@ -138,6 +143,24 @@ def walk_tree(trees: Trees, rows: list[tm.RowModel], isa: str, word: int):
         if row.matches(word):
             return row
     return None
+
+
+def build_t16_rows(trees: Trees, rows: list[tm.RowModel]) -> list[int]:
+    """For each upper-bits prefix of the 16-bit Thumb space, the index of the
+    row the T16 tree reaches for every halfword under it, or NO_T16_ROW where
+    the halfwords reach several rows or none. Every halfword is walked, so an
+    entry can never disagree with the tree."""
+    positions = {id(row): index for index, row in enumerate(rows)}
+    span = 1 << (16 - T16_PREFIX_BITS)
+    result = []
+    for first in range(0, THUMB32_FIRST, span):
+        found = [
+            walk_tree(trees, rows, "T16", halfword << 16) for halfword in range(first, first + span)
+        ]
+        row = found[0]
+        uniform = row is not None and all(other is row for other in found)
+        result.append(positions[id(row)] if uniform else NO_T16_ROW)
+    return result
 
 
 # Header ---------------------------------------------------------------------
@@ -299,6 +322,15 @@ def render_header(model: tm.Model) -> str:
         "/* Roots of the A32, T16 and T32 trees in kNodes. */",
         "extern const std::uint16_t kTreeRoots[3];",
         "",
+        "/* A 16-bit Thumb word selects a row by its upper bits alone, those above",
+        " * kT16PrefixShift, where every word under that prefix reaches the same",
+        " * row in the T16 tree: kT16Rows holds it, and kNoT16Row where the tree",
+        " * must decide (several rows or none). */",
+        f"inline constexpr unsigned kT16PrefixShift = {32 - T16_PREFIX_BITS};",
+        f"inline constexpr std::size_t kT16PrefixCount = {len(model_t16_rows(model))};",
+        f"inline constexpr std::uint16_t kNoT16Row = {NO_T16_ROW};",
+        "extern const std::uint16_t kT16Rows[kT16PrefixCount];",
+        "",
         "/* Run the operand program of a form on a word. */",
         "Outcome run_program(std::uint16_t program, std::uint32_t word,",
         "\tconst Context &ctx, Operands &out) noexcept;",
@@ -337,6 +369,7 @@ def _cache(model: tm.Model) -> dict:
             "constraints": constraints,
             "placements": placements,
         }
+        cache["t16_rows"] = build_t16_rows(trees, rows)
         model._render_cache = cache
     return cache
 
@@ -351,6 +384,10 @@ def model_leaf_rows(model):
 
 def model_constraints(model):
     return _cache(model)["constraints"]
+
+
+def model_t16_rows(model):
+    return _cache(model)["t16_rows"]
 
 
 # Tables ---------------------------------------------------------------------
@@ -430,6 +467,10 @@ def render_tables(model: tm.Model, witnesses: dict[str, int]) -> str:
         "};",
         "",
         f"const std::uint16_t kTreeRoots[3] = {{{roots}}};",
+        "",
+        "const std::uint16_t kT16Rows[kT16PrefixCount] = {",
+        *_wrap([str(i) for i in cache["t16_rows"]], 12),
+        "};",
         "",
         f"}} // namespace {NAMESPACE}",
         "",

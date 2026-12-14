@@ -2492,6 +2492,15 @@ extern const std::uint16_t kLeafRows[kLeafRowCount];
 /* Roots of the A32, T16 and T32 trees in kNodes. */
 extern const std::uint16_t kTreeRoots[3];
 
+/* A 16-bit Thumb word selects a row by its upper bits alone, those above
+ * kT16PrefixShift, where every word under that prefix reaches the same
+ * row in the T16 tree: kT16Rows holds it, and kNoT16Row where the tree
+ * must decide (several rows or none). */
+inline constexpr unsigned kT16PrefixShift = 22;
+inline constexpr std::size_t kT16PrefixCount = 928;
+inline constexpr std::uint16_t kNoT16Row = 65535;
+extern const std::uint16_t kT16Rows[kT16PrefixCount];
+
 /* Run the operand program of a form on a word. */
 Outcome run_program(std::uint16_t program, std::uint32_t word,
 	const Context &ctx, Operands &out) noexcept;
