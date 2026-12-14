@@ -65,6 +65,7 @@ arm64-v8a	CtsGpuTestCases	android.gpu.vulkan.cts.VulkanFeaturesTest#testVulkanEx
 armeabi-v7a	CtsGpuTestCases	android.gpu.vulkan.cts.VulkanDeqpLevelTest#testVulkanDeqpLevel	unclassified
 armeabi-v7a	CtsGpuTestCases	android.gpu.vulkan.cts.VulkanFeaturesTest#testAndroidBaselineProfile2021Support	host graphics API limit
 armeabi-v7a	CtsGpuTestCases	android.gpu.vulkan.cts.VulkanFeaturesTest#testVulkanExposedDeviceExtensions	unclassified
+arm64-v8a	CtsInstantAppsHostTestCases	android.appsecurity.cts.EphemeralTest#testEphemeralQuery	the product ships no app that handles the intent
 arm64-v8a	CtsInstantAppsHostTestCases	android.appsecurity.cts.EphemeralTest#testRecordAudioPermission	no audio input path
 arm64-v8a	CtsJobSchedulerTestCases	android.jobscheduler.cts.JobSchedulingTest#testAnr_onStartJob	the product's hardware timeout multiplier
 arm64-v8a	CtsJobSchedulerTestCases	android.jobscheduler.cts.JobSchedulingTest#testAnr_onStopJob	the product's hardware timeout multiplier
@@ -79,6 +80,7 @@ arm64-v8a	CtsLocaleManagerTestCases	android.localemanager.cts.LocaleManagerOverr
 arm64-v8a	CtsLocaleManagerTestCases	android.localemanager.cts.LocaleManagerOverrideLocaleConfigTest#testSetOverrideLocaleConfig_appLocalesNotInAppLocaleConfig_clearAppLocales	the CTS release predates a fix or flag the build carries
 arm64-v8a	CtsLocaleManagerTestCases	android.localemanager.cts.LocaleManagerOverrideLocaleConfigTest#testSetOverrideLocaleConfig_appLocalesNotInOverrideLocaleConfig_clearAppLocales	the CTS release predates a fix or flag the build carries
 arm64-v8a	CtsLocaleManagerTestCases	android.localemanager.cts.LocaleManagerOverrideLocaleConfigTest#testSetOverrideLocaleConfig_overrideByTestApp_getCorrectLocaleConfig	the CTS release predates a fix or flag the build carries
+arm64-v8a	CtsMatchFlagTestCases	android.matchflags.cts.MatchFlagTests#startNoBrowserRequireDefaultUnapproved	the product ships no app that handles the intent
 arm64-v8a	CtsMediaAudioTestCases	android.media.audio.cts.AudioManagerTest#testHandleBluetoothActiveDeviceChanged	the guest lacks the hardware the test needs
 arm64-v8a	CtsMediaAudioTestCases	android.media.audio.cts.AudioPolicyInjectionTest#testInjectionForAudioRecord	no audio input path
 arm64-v8a	CtsMediaAudioTestCases	android.media.audio.cts.AudioPolicyInjectionTest#testInjectionForAudioSessionIdMatched	no audio input path
@@ -682,6 +684,7 @@ arm64-v8a	CtsWindowManagerDeviceActivity	android.server.wm.activity.AmProfileTes
 arm64-v8a	CtsWindowManagerDeviceActivity	android.server.wm.activity.AmProfileTests#testAmStartStartProfilerNoSamplingStreaming	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.DecoderLowLatencyTest#testLowLatencyVideoSdk[9_video/av01_c2.android.av1-dav1d.decoder]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[10_c2.android.hevc.decoder_fullhd]	software codec speed
+arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[11_c2.android.hevc.decoder_uhd]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[13_c2.android.mpeg4.decoder_360p]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[14_c2.android.mpeg4.decoder_hd]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[16_c2.android.vp8.decoder_vga]	software codec speed
@@ -690,6 +693,9 @@ arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTe
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[20_c2.android.vp9.decoder_vga]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[21_c2.android.vp9.decoder_hd]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[22_c2.android.vp9.decoder_fullhd]	software codec speed
+arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[24_c2.android.av1-dav1d.decoder_cif]	software codec speed
+arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[26_c2.android.av1-dav1d.decoder_vga]	software codec speed
+arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[28_c2.android.av1-dav1d.decoder_sd]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[29_c2.android.av1.decoder_sd]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[2_c2.android.avc.decoder_hd]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[30_c2.android.av1-dav1d.decoder_hd]	software codec speed
@@ -715,10 +721,13 @@ arm64-v8a	MctsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#t
 arm64-v8a	MctsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[548_c2.android.av1.encoder_video/av01_1,071x1,920_true_TEST_MODE_SPECIFIC]	software codec speed
 arm64-v8a	MctsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[551_c2.android.av1.encoder_video/av01_1,920x1,072_true_TEST_MODE_SPECIFIC]	software codec speed
 arm64-v8a	MctsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[552_c2.android.av1.encoder_video/av01_1,072x1,920_true_TEST_MODE_SPECIFIC]	software codec speed
+arm64-v8a	MctsMediaMiscTestCases	android.media.misc.cts.MediaCodecListTest#testAllHardwareAcceleratedVideoCodecsPublishPerformancePoints	the hardware codecs publish performance points as frame-rate ranges, not standard points
 arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/3gpp_c2.android.h263.encoder_176x144_0]	software codec speed
 arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/av01_c2.android.av1.encoder_320x240_0]	software codec speed
 arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/avc_c2.android.avc.encoder_1,280x720_0]	software codec speed
 arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/avc_c2.android.avc.encoder_1,280x720_2]	software codec speed
+arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/avc_c2.android.avc.encoder_1,920x1,080_0]	software codec speed
+arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/avc_c2.android.avc.encoder_1,920x1,080_2]	software codec speed
 arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/avc_c2.android.avc.encoder_320x240_0]	software codec speed
 arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/avc_c2.android.avc.encoder_320x240_2]	software codec speed
 arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/avc_c2.android.avc.encoder_720x480_0]	software codec speed
