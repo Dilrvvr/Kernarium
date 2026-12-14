@@ -4,16 +4,29 @@
 # (README.md). It is engine-neutral and holds no state,
 # so the gadget engine, the JIT and the semantic library can all link it; it
 # includes no engine.
-add_library(
-    uml_arm64_aarch32_decoder
-    OBJECT
+# The decoder and its unit-test variant differ in one definition: the variant
+# also has decode_thumb_by_tree() (decode_reference.hpp), which its test holds
+# decode_thumb() to. Products and the other tests use the library below.
+set(_uml_arm64_aarch32_decoder_sources
     a32_encodings.cpp
     a32_operand_decode.cpp
     decode.cpp
     form_operation.cpp
 )
-uml_declare_architecture_target(uml_arm64_aarch32_decoder cpu shared)
-target_include_directories(uml_arm64_aarch32_decoder PUBLIC ${PROJECT_SOURCE_DIR}/darwin)
+function(_uml_add_aarch32_decoder TARGET)
+    add_library(${TARGET} OBJECT ${_uml_arm64_aarch32_decoder_sources})
+    uml_declare_architecture_target(${TARGET} cpu shared)
+    target_include_directories(${TARGET} PUBLIC ${PROJECT_SOURCE_DIR}/darwin)
+endfunction()
+
+_uml_add_aarch32_decoder(uml_arm64_aarch32_decoder)
+if(UML_BUILD_UNIT_TESTS)
+    _uml_add_aarch32_decoder(uml_arm64_aarch32_decoder_reference)
+    target_compile_definitions(
+        uml_arm64_aarch32_decoder_reference
+        PRIVATE UML_A32_DECODER_TREE_REFERENCE=1
+    )
+endif()
 
 # The AArch32 semantic library (semantics.hpp): the engines' slow paths and
 # the corpus's model lane execute any instruction of the profile through it.

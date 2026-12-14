@@ -4,9 +4,13 @@
  * pseudocode computes. The stored sample words and the exhaustive 16-bit
  * Thumb space are checked against the answers the generator computed
  * independently (tests/tooling/arm64/a32_expected.py) and against what LLVM
- * MC decodes. The data directory is the first argument. */
+ * MC decodes. Thumb words are also decoded against the trees alone, every
+ * 16-bit one and 32-bit ones at the edges of rows and prefixes and at random,
+ * so the prefix tables read first cannot change an answer. The data directory
+ * is the first argument. */
 #include "aarch32_decoder/operands_digest.hpp"
 #include "cpu/arm64/aarch32/decode.hpp"
+#include "cpu/arm64/aarch32/decode_reference.hpp"
 #include "cpu/arm64/aarch32/decode_support.hpp"
 #include "require.hpp"
 
@@ -16,6 +20,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <random>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -478,6 +483,140 @@ void test_thumb_it()
 	require(thumb_length(0xE7FE) == 2 && thumb_length(0xE800) == 4 && thumb_length(0xF000) == 4);
 }
 
+/* The prefix tables against the trees ----------------------------------------- */
+
+bool same(const Instruction &left, const Instruction &right)
+{
+	return left.form == right.form && left.status == right.status && left.reason == right.reason
+		&& left.isa == right.isa && left.length == right.length && left.cond == right.cond
+		&& left.in_it == right.in_it && left.last_in_it == right.last_in_it
+		&& left.sysreg == right.sysreg && left.it_length == right.it_length
+		&& left.next_it == right.next_it && left.word == right.word
+		&& operands_equal(left.operands, right.operands);
+}
+
+void expect_as_tree(std::uint32_t word, ItState it, const Profile &profile)
+{
+	const Instruction table = decode_thumb(word, it, profile);
+	const Instruction tree = decode_thumb_by_tree(word, it, profile);
+	if (!same(table, tree)) {
+		std::fprintf(stderr, "IT %02x: the tree decodes %s\n", it.bits(), tree.info().name);
+		fail_word("prefix table", table.isa, word, table);
+	}
+}
+
+/* Every halfword in every IT state, with the whole profile and with none, and
+ * with each feature alone absent outside an IT block. The row depends on
+ * neither, so this is every answer there is. */
+void test_t16_table_against_tree()
+{
+	const Profile none{FeatureSet{}};
+	std::vector<Profile> one_absent;
+	for (unsigned feature = 0; feature < 32; ++feature)
+		if (FeatureSet::all().has(static_cast<Feature>(feature)))
+			one_absent.push_back({FeatureSet::all().without(static_cast<Feature>(feature))});
+	require(one_absent.size() == 14, "a feature was added: the profiles here are stale");
+	std::size_t from_table = 0;
+	const std::uint64_t before = prefix_table_uses();
+	for (std::uint32_t halfword = 0; halfword < 0xE800; ++halfword) {
+		const std::uint32_t word = halfword << 16;
+		from_table += kT16Rows[halfword << 16 >> kT16PrefixShift] != kNoT16Row;
+		for (unsigned it = 0; it < 256; ++it) {
+			expect_as_tree(word, ItState{static_cast<std::uint8_t>(it)}, complete);
+			/* The lower halfword is not part of a 16-bit instruction,
+			 * so the answer must not show it. */
+			expect_as_tree(
+				word | 0xFFFF, ItState{static_cast<std::uint8_t>(it)}, none);
+		}
+		for (const Profile &profile : one_absent)
+			expect_as_tree(word, ItState{}, profile);
+	}
+	/* The test means something only while the table answers most words. */
+	require(from_table > 0xE800 / 4 * 3, "the table answers too few 16-bit words");
+	/* Equal answers would also come from a decoder that never read it. */
+	require(prefix_table_uses() - before == from_table * (2 * 256 + one_absent.size()),
+		"decode_thumb() does not take its rows from the table");
+}
+
+/* Which rows the T32 tree can answer with. */
+std::vector<bool> wide_rows()
+{
+	std::vector<bool> rows(kRowCount);
+	std::vector<bool> seen(kNodeCount);
+	std::vector<std::uint16_t> pending{kTreeRoots[static_cast<std::size_t>(Isa::t32)]};
+	while (!pending.empty()) {
+		const std::uint16_t index = pending.back();
+		pending.pop_back();
+		if (seen[index])
+			continue;
+		seen[index] = true;
+		const Node &node = kNodes[index];
+		if (node.bit >= 0)
+			pending.insert(pending.end(), {node.first, node.second});
+		else
+			for (unsigned leaf = 0; leaf < node.second; ++leaf)
+				rows[kLeafRows[node.first + leaf]] = true;
+	}
+	return rows;
+}
+
+/* The walk of a 32-bit word starts at a node its upper bits pick. The words at
+ * the edges of every row the tree can answer with and of every prefix, each
+ * form's witness and a fixed draw of random words. */
+void test_t32_starts_against_tree()
+{
+	const Profile none{FeatureSet{}};
+	std::mt19937 random{0x7432};
+	std::uint64_t checked = 0;
+	const std::uint64_t before = prefix_table_uses();
+	const auto check = [&](std::uint32_t word) {
+		require(thumb_length(static_cast<std::uint16_t>(word >> 16)) == 4,
+			"a test word of the 32-bit space is 16 bits long");
+		expect_as_tree(word, ItState{}, complete);
+		expect_as_tree(word, ItState{static_cast<std::uint8_t>(random())}, none);
+		checked += 2;
+	};
+	const std::vector<bool> rows = wide_rows();
+	std::size_t row_count = 0;
+	for (std::size_t index = 0; index < kRowCount; ++index) {
+		if (!rows[index])
+			continue;
+		++row_count;
+		const std::uint32_t low = kRows[index].value;
+		const std::uint32_t open = ~kRows[index].mask;
+		check(low);
+		check(low | open);
+		for (std::uint32_t left = open; left != 0; left &= left - 1) {
+			const std::uint32_t bit = left & -left;
+			check(low | bit);
+			check((low | open) & ~bit);
+		}
+		for (unsigned draw = 0; draw < 64; ++draw)
+			check(low | (static_cast<std::uint32_t>(random()) & open));
+	}
+	require(row_count > 500, "the T32 tree answers with too few rows");
+	std::size_t skipping = 0;
+	for (std::size_t prefix = 0; prefix < kT32PrefixCount; ++prefix) {
+		const std::uint32_t low =
+			(kT32FirstPrefix + static_cast<std::uint32_t>(prefix)) << kT32PrefixShift;
+		const std::uint32_t open = (1U << kT32PrefixShift) - 1;
+		skipping += kT32Starts[prefix] != kTreeRoots[static_cast<std::size_t>(Isa::t32)];
+		check(low);
+		check(low | open);
+		for (unsigned draw = 0; draw < 256; ++draw)
+			check(low | (static_cast<std::uint32_t>(random()) & open));
+	}
+	require(skipping == kT32PrefixCount, "a 32-bit prefix starts its walk at the root");
+	for (std::size_t index = 0; index < kFormCount; ++index)
+		if (kForms[index].isa == Isa::t32 && kForms[index].witness != 0)
+			check(kForms[index].witness);
+	for (unsigned draw = 0; draw < (1U << 20); ++draw)
+		check(0xE8000000U + static_cast<std::uint32_t>(random() % 0x18000000U));
+	/* Equal answers would also come from walks that start at the root. */
+	require(prefix_table_uses() - before == checked,
+		"decode_thumb() does not start 32-bit words from the table");
+}
+
 /* The stored samples ------------------------------------------------------------ */
 
 void test_samples(const std::string &directory)
@@ -562,6 +701,8 @@ int main(int argc, char **argv)
 	test_thumb_it();
 	test_samples(argv[1]);
 	test_t16_space(argv[1]);
+	test_t16_table_against_tree();
+	test_t32_starts_against_tree();
 	std::puts("aarch32 decoder: ok");
 	return 0;
 }
