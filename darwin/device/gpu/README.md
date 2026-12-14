@@ -35,9 +35,9 @@ it is closed the device calls nothing of the renderer or the display:
 ## Wait figures
 
 The service publishes what its thread is inside, the control queue, its oldest
-fences and the pool's reclaims (`darwin/platform/graphics_wait_figures.hpp`)
-for the runtime's graphics wait record. The device writes no record and calls
-nothing above it.
+fences, the pool's reclaims, the Venus contexts and the guest's requests for a
+Venus ring (`darwin/platform/graphics_wait_figures.hpp`) for the runtime's
+graphics wait record. The device writes no record and calls nothing above it.
 
 ## Colour description
 

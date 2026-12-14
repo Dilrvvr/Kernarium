@@ -60,8 +60,8 @@ constexpr uintptr_t due_event = 3;
  * a walk has room for, whatever the chain holds. A recursion fills the walk
  * with one address, so that it still ends inside it. */
 [[nodiscard]] std::size_t frames_of(thread_act_t thread,
-	std::array<std::uint64_t, graphics_wait::stack_walk_limit> &addresses)
-	noexcept
+	std::array<std::uint64_t, graphics_wait::stack_walk_limit> &addresses,
+	auto &&still_wanted) noexcept
 {
 	thread_fence_sampling.store(pthread_mach_thread_np(pthread_self()),
 		std::memory_order_seq_cst);
@@ -73,9 +73,10 @@ constexpr uintptr_t due_event = 3;
 #if defined(__arm64__)
 	arm_thread_state64_t state{};
 	mach_msg_type_number_t words = ARM_THREAD_STATE64_COUNT;
-	if (thread_get_state(thread, ARM_THREAD_STATE64,
+	if (still_wanted() &&
+	    thread_get_state(thread, ARM_THREAD_STATE64,
 		    reinterpret_cast<thread_state_t>(&state), &words) ==
-	    KERN_SUCCESS) {
+		    KERN_SUCCESS) {
 		const std::uint64_t pc = arm_thread_state64_get_pc(state);
 		const std::uint64_t lr =
 			strip_signature(arm_thread_state64_get_lr(state));
@@ -174,10 +175,14 @@ private:
 
 using Walked = std::array<graphics_wait::Frame, graphics_wait::stack_walk_limit>;
 
+/* A walk that is wanted whatever the thread does. */
+constexpr auto any_walk = [] { return true; };
+
 /* The walk of `target`, described, and whether it waited when it was sampled;
- * no frames where it cannot be read. */
+ * no frames where it cannot be read, or where `still_wanted`, asked while the
+ * thread is held, says no. */
 [[nodiscard]] std::size_t walk_of(thread_act_t target, Described &described,
-	Walked &walked, bool &waiting) noexcept
+	Walked &walked, bool &waiting, auto &&still_wanted) noexcept
 {
 	thread_basic_info_data_t basic{};
 	mach_msg_type_number_t words = THREAD_BASIC_INFO_COUNT;
@@ -187,7 +192,7 @@ using Walked = std::array<graphics_wait::Frame, graphics_wait::stack_walk_limit>
 		return 0;
 	waiting = basic.run_state != TH_STATE_RUNNING;
 	std::array<std::uint64_t, graphics_wait::stack_walk_limit> addresses{};
-	const std::size_t count = frames_of(target, addresses);
+	const std::size_t count = frames_of(target, addresses, still_wanted);
 	/* dladdr takes the loader's lock, so only after the thread runs
 	 * again. */
 	for (std::size_t index = 0; index < count; ++index)
@@ -221,17 +226,6 @@ using Walked = std::array<graphics_wait::Frame, graphics_wait::stack_walk_limit>
 	return graphics_wait::queue_of(name_of(extended));
 }
 
-[[nodiscard]] std::uint64_t id_of(thread_act_t thread) noexcept
-{
-	thread_identifier_info_data_t identity{};
-	mach_msg_type_number_t words = THREAD_IDENTIFIER_INFO_COUNT;
-	if (thread_info(thread, THREAD_IDENTIFIER_INFO,
-		    reinterpret_cast<thread_info_t>(&identity), &words) !=
-	    KERN_SUCCESS)
-		return 0;
-	return identity.thread_id;
-}
-
 /* Calls `visit` with each of the process's threads. */
 void for_each_thread(auto &&visit) noexcept
 {
@@ -246,6 +240,23 @@ void for_each_thread(auto &&visit) noexcept
 	(void)vm_deallocate(mach_task_self(),
 		reinterpret_cast<vm_address_t>(threads),
 		total * sizeof(thread_act_t));
+}
+
+/* The ring thread at this port as it is; false when it is none. */
+[[nodiscard]] bool ring_thread_at(
+	thread_act_t thread, graphics_wait::RingThread &ring) noexcept
+{
+	thread_extended_info_data_t extended{};
+	if (!extended_of(thread, extended))
+		return false;
+	const auto context = graphics_wait::ring_of(name_of(extended));
+	if (!context)
+		return false;
+	ring = {.port = thread,
+		.context = *context,
+		.cpu_ns = extended.pth_user_time + extended.pth_system_time,
+		.waiting = extended.pth_run_state != TH_STATE_RUNNING};
+	return true;
 }
 
 /* Keeps `peer` in the order of the queues, the threads of one queue in the
@@ -293,7 +304,7 @@ public:
 		Walked walked{};
 		bool waiting = false;
 		const std::size_t count =
-			walk_of(target, described, walked, waiting);
+			walk_of(target, described, walked, waiting, any_walk);
 		if (count == 0)
 			return stack;
 		stack.taken = true;
@@ -316,8 +327,8 @@ public:
 			if (!queue)
 				return;
 			bool waiting = false;
-			const std::size_t count =
-				walk_of(thread, described, walked, waiting);
+			const std::size_t count = walk_of(
+				thread, described, walked, waiting, any_walk);
 			const auto frames = std::span{walked}.first(count);
 			if (graphics_wait::at_a_job(frames)) {
 				keep_peer(found, kept,
@@ -330,53 +341,71 @@ public:
 		return busy;
 	}
 
-	std::size_t ring_threads(
+	std::size_t find_ring_threads(
 		std::span<graphics_wait::RingThread> found) noexcept override
 	{
+		const auto self = pthread_mach_thread_np(pthread_self());
 		std::size_t rings = 0;
 		for_each_thread([&](thread_act_t thread) {
-			thread_extended_info_data_t extended{};
-			if (!extended_of(thread, extended))
+			graphics_wait::RingThread now{};
+			if (thread == self || !ring_thread_at(thread, now))
 				return;
-			const auto context =
-				graphics_wait::ring_of(name_of(extended));
-			if (!context)
-				return;
-			const std::uint64_t id = id_of(thread);
-			if (id == 0)
-				return;
-			if (rings < found.size())
-				found[rings] = {.id = id,
-					.context = *context,
-					.cpu_ns = extended.pth_user_time +
-						extended.pth_system_time,
-					.waiting = extended.pth_run_state !=
-						TH_STATE_RUNNING};
+			if (rings < found.size()) {
+				/* The caller's hold on the port, past the
+				 * list's own. */
+				if (mach_port_mod_refs(mach_task_self(), thread,
+					    MACH_PORT_RIGHT_SEND, 1) != KERN_SUCCESS)
+					return;
+				found[rings] = now;
+			}
 			++rings;
 		});
 		return rings;
 	}
 
-	graphics_wait::RingSample sample_ring(std::uint64_t id) noexcept override
+	bool read_ring_thread(
+		graphics_wait::RingThread &thread) noexcept override
+	{
+		graphics_wait::RingThread now{};
+		if (!ring_thread_at(thread.port, now) ||
+		    now.context != thread.context)
+			return false;
+		thread = now;
+		return true;
+	}
+
+	void release_ring_thread(std::uint32_t port) noexcept override
+	{
+		(void)mach_port_deallocate(mach_task_self(), port);
+	}
+
+	graphics_wait::RingSample sample_ring(
+		const graphics_wait::RingThread &thread) noexcept override
 	{
 		graphics_wait::RingSample sample{};
-		const auto self = pthread_mach_thread_np(pthread_self());
-		for_each_thread([&](thread_act_t thread) {
-			if (sample.stack.taken || thread == self ||
-			    id_of(thread) != id)
-				return;
-			Described described;
-			Walked walked{};
-			bool waiting = false;
-			const std::size_t count =
-				walk_of(thread, described, walked, waiting);
-			if (count == 0)
-				return;
-			const auto frames = std::span{walked}.first(count);
-			sample.stack = graphics_wait::ring_stack(frames, waiting);
-			sample.in_command = graphics_wait::ring_in_command(frames);
-			sample.compile = graphics_wait::in_metal_compile(frames);
-		});
+		/* The same context's ring, waiting, with no CPU time used since
+		 * it was read: it has not run, so it is where it was then. */
+		const auto unmoved = [&] {
+			graphics_wait::RingThread now{thread};
+			return read_ring_thread(now) && now.waiting &&
+				now.cpu_ns == thread.cpu_ns;
+		};
+		if (thread.port == pthread_mach_thread_np(pthread_self()) ||
+		    !unmoved())
+			return sample;
+		Described described;
+		Walked walked{};
+		bool waiting = false;
+		/* Asked again while the thread is held: it may have woken in
+		 * between. */
+		const std::size_t count = walk_of(
+			thread.port, described, walked, waiting, unmoved);
+		if (count == 0)
+			return sample;
+		const auto frames = std::span{walked}.first(count);
+		sample.stack = graphics_wait::ring_stack(frames, waiting);
+		sample.in_command = graphics_wait::ring_in_command(frames);
+		sample.compile = graphics_wait::in_metal_compile(frames);
 		return sample;
 	}
 };

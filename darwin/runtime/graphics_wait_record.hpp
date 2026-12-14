@@ -35,8 +35,9 @@ namespace uml::runtime::graphics_wait {
  * renderer runs them on a ring thread of the Vulkan context. A ring thread
  * that has used no CPU time for ring_hold_ns while it waited, and whose stack
  * then is inside a command, is kept like a slow call, with its stack and
- * whether that shows a Metal compile. A command that keeps running, or many
- * short ones, however long together, are not seen.
+ * whether that shows a Metal compile. Not seen are a command that keeps
+ * running, one that runs between compiler waits of less than a second each,
+ * and many short commands, however long together.
  *
  * Everything here is arithmetic on its arguments and on the figures
  * (platform/graphics_wait_figures.hpp): what it cannot read from them it asks
@@ -73,6 +74,10 @@ inline constexpr std::uint64_t ring_hold_ns =
 /* The ring threads a look follows, and the held ones kept, the newest. */
 inline constexpr std::size_t ring_limit = 64;
 inline constexpr std::size_t ring_hold_records = 4;
+/* The looks that find the ring threads anew after they may have changed: the
+ * renderer starts one after the guest's request for it, on a thread of its
+ * own. */
+inline constexpr unsigned ring_find_looks = 8;
 /* A look this long after the one before it times the ring threads anew: the
  * process or the watch did not run in between. */
 inline constexpr std::uint64_t ring_gap_ns = 5'000'000'000ULL;
@@ -159,8 +164,9 @@ enum class Queue : std::uint8_t {
 
 /* One of the renderer's ring threads at a moment. */
 struct RingThread final {
-	/* The thread's own number, which no later thread gets. */
-	std::uint64_t id{};
+	/* The thread's Mach port, which no other thread has while it is
+	 * held. */
+	std::uint32_t port{};
 	std::uint32_t context{};
 	/* The CPU time it has used. */
 	std::uint64_t cpu_ns{};
@@ -206,14 +212,20 @@ public:
 	 * stacks of the first `found` has room for. */
 	[[nodiscard]] virtual std::size_t sample_busy_queue_threads(
 		std::uint32_t waiter, std::span<Peer> found) noexcept = 0;
-	/* The renderer's ring threads: how many there are, with the first
-	 * `found` has room for. */
-	[[nodiscard]] virtual std::size_t ring_threads(
+	/* Looks through the process's threads for the renderer's ring threads:
+	 * how many there are, with the first `found` has room for. The caller
+	 * holds the port of each of those until it releases it. */
+	[[nodiscard]] virtual std::size_t find_ring_threads(
 		std::span<RingThread> found) noexcept = 0;
-	/* The ring thread of this number: its stack, and what that says; no
-	 * stack when it is gone. */
+	/* The ring thread at `thread.port` as it is now; false when it is
+	 * gone. */
+	[[nodiscard]] virtual bool read_ring_thread(
+		RingThread &thread) noexcept = 0;
+	virtual void release_ring_thread(std::uint32_t port) noexcept = 0;
+	/* The stack of the ring thread as it was read, and what that says; no
+	 * stack when it has run since, or is gone. */
 	[[nodiscard]] virtual RingSample sample_ring(
-		std::uint64_t id) noexcept = 0;
+		const RingThread &thread) noexcept = 0;
 
 protected:
 	~Probe() = default;
@@ -358,7 +370,9 @@ public:
 private:
 	/* A ring thread the looks follow. */
 	struct Ring final {
-		std::uint64_t id{};
+		/* The thread's port, held while it is followed. */
+		std::uint32_t port{};
+		std::uint32_t context{};
 		std::uint32_t thread{};
 		std::uint64_t cpu_ns{};
 		/* The first look that found it with this CPU time. */
@@ -370,10 +384,15 @@ private:
 		bool seen{};
 	};
 
-	/* Follows the renderer's ring threads; `paused` while the app pauses
-	 * graphics. Returns whether the record changed. */
-	[[nodiscard]] bool follow_rings(
-		std::uint64_t now_ns, bool paused, Probe &probe) noexcept;
+	/* Follows the renderer's ring threads. Returns whether the record
+	 * changed. */
+	[[nodiscard]] bool follow_rings(std::uint64_t now_ns,
+		const ::uml::platform::GraphicsWaitSnapshot &seen,
+		Probe &probe) noexcept;
+	/* Follows the threads a sweep found: the new ones join, the others it
+	 * did not find leave. */
+	[[nodiscard]] bool keep_rings(std::span<const RingThread> found,
+		std::uint64_t now_ns, Probe &probe) noexcept;
 	[[nodiscard]] bool follow_ring(Ring &ring, const RingThread &thread,
 		std::uint64_t now_ns, bool paused, bool resumed,
 		Probe &probe) noexcept;
@@ -431,6 +450,10 @@ private:
 	std::array<RingHold, ring_hold_records> holds_{};
 	std::uint64_t hold_total_{};
 	std::uint64_t rings_looked_ns_{};
+	/* The figures' count of ring changes, as last seen, and the looks left
+	 * that find the ring threads anew. */
+	std::uint64_t ring_changes_{};
+	unsigned ring_finds_{};
 	/* Whether no ring thread had run or could turn out to be held. */
 	bool rings_quiet_{true};
 };

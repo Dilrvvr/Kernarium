@@ -18,6 +18,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <map>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -91,21 +92,59 @@ public:
 	std::array<Peer, peer_limit> threads{};
 	unsigned sweeps{};
 
-	/* The renderer's ring threads, and what a sample of one finds. */
+	/* The renderer's ring threads, what a sample of one finds, and how
+	 * often they were looked for, read and sampled. */
 	std::vector<RingThread> rings;
 	RingSample ring{};
+	unsigned ring_finds{};
+	unsigned ring_reads{};
 	unsigned ring_samples{};
+	/* The CPU time the last sample was asked with. */
+	std::uint64_t sampled_cpu_ns{};
+	/* How many holds the record has on each port. */
+	std::map<std::uint32_t, int> holds_on;
 
-	std::size_t ring_threads(std::span<RingThread> found) noexcept override
+	std::size_t find_ring_threads(
+		std::span<RingThread> found) noexcept override
 	{
-		std::copy_n(rings.begin(), std::min(rings.size(), found.size()),
-			found.begin());
+		++ring_finds;
+		for (std::size_t index = 0;
+		     index < rings.size() && index < found.size(); ++index) {
+			found[index] = rings[index];
+			++holds_on[rings[index].port];
+		}
 		return rings.size();
 	}
-	RingSample sample_ring(std::uint64_t) noexcept override
+	bool read_ring_thread(RingThread &thread) noexcept override
+	{
+		++ring_reads;
+		if (holds_on[thread.port] <= 0)
+			std::abort();
+		for (const RingThread &there : rings)
+			if (there.port == thread.port) {
+				thread = there;
+				return true;
+			}
+		return false;
+	}
+	void release_ring_thread(std::uint32_t port) noexcept override
+	{
+		/* A port released more often than it was held. */
+		if (holds_on[port]-- <= 0)
+			std::abort();
+	}
+	RingSample sample_ring(const RingThread &thread) noexcept override
 	{
 		++ring_samples;
+		sampled_cpu_ns = thread.cpu_ns;
 		return ring;
+	}
+	[[nodiscard]] int ports_held() const
+	{
+		int held = 0;
+		for (const auto &[port, count] : holds_on)
+			held += count;
+		return held;
 	}
 
 	std::size_t sample_busy_queue_threads(
@@ -1163,8 +1202,9 @@ std::string golden_text()
 	scene.answer();
 	require(scene.after(500 * millisecond));
 	/* A Vulkan context's ring thread, held in a pipeline compile. */
+	scene.figures.noteVenusContexts(1);
 	scene.probe.rings = {
-		{.id = 9, .context = 4, .cpu_ns = 5, .waiting = true}};
+		{.port = 9, .context = 4, .cpu_ns = 5, .waiting = true}};
 	scene.probe.ring = {
 		.stack = stack_of(true,
 			{system_frame(0x3000),
@@ -1461,8 +1501,9 @@ void the_figures_wake_a_parked_watch()
 void a_ring_thread_held_in_a_command_is_kept_once_with_its_stack()
 {
 	Scene scene;
+	scene.figures.noteVenusContexts(1);
 	scene.probe.rings = {
-		{.id = 7, .context = 3, .cpu_ns = 100, .waiting = true}};
+		{.port = 7, .context = 3, .cpu_ns = 100, .waiting = true}};
 	scene.probe.ring = compile_sample();
 	const std::uint64_t began = fake_now;
 	require(!scene.look() && !scene.log.quiet(), "a new ring thread");
@@ -1512,8 +1553,9 @@ void a_ring_thread_held_in_a_command_is_kept_once_with_its_stack()
 void an_idle_ring_thread_is_sampled_once_and_never_kept()
 {
 	Scene scene;
+	scene.figures.noteVenusContexts(1);
 	scene.probe.rings = {
-		{.id = 7, .context = 3, .cpu_ns = 100, .waiting = true}};
+		{.port = 7, .context = 3, .cpu_ns = 100, .waiting = true}};
 	scene.probe.ring = idle_sample();
 	require(!scene.look() && !scene.after(ring_hold_ns));
 	require(scene.probe.ring_samples == 1);
@@ -1534,8 +1576,9 @@ void an_idle_ring_thread_is_sampled_once_and_never_kept()
 void many_short_commands_are_no_hold()
 {
 	Scene scene;
+	scene.figures.noteVenusContexts(1);
 	scene.probe.rings = {
-		{.id = 7, .context = 3, .cpu_ns = 100, .waiting = true}};
+		{.port = 7, .context = 3, .cpu_ns = 100, .waiting = true}};
 	scene.probe.ring = compile_sample();
 	for (int look = 0; look < 120; ++look) {
 		scene.probe.rings[0].cpu_ns += 1000;
@@ -1548,8 +1591,9 @@ void many_short_commands_are_no_hold()
 void a_ring_thread_that_runs_is_not_sampled()
 {
 	Scene scene;
+	scene.figures.noteVenusContexts(1);
 	scene.probe.rings = {
-		{.id = 7, .context = 3, .cpu_ns = 100, .waiting = false}};
+		{.port = 7, .context = 3, .cpu_ns = 100, .waiting = false}};
 	scene.probe.ring = compile_sample();
 	require(!scene.look() && !through(scene, 10 * second));
 	require(scene.probe.ring_samples == 0 && !scene.log.quiet());
@@ -1562,8 +1606,9 @@ void a_ring_thread_that_runs_is_not_sampled()
 void a_sample_that_fails_is_not_taken_again()
 {
 	Scene scene;
+	scene.figures.noteVenusContexts(1);
 	scene.probe.rings = {
-		{.id = 7, .context = 3, .cpu_ns = 100, .waiting = true}};
+		{.port = 7, .context = 3, .cpu_ns = 100, .waiting = true}};
 	require(!scene.look() && !scene.after(ring_hold_ns));
 	require(scene.probe.ring_samples == 1);
 	require(!scene.after(second) && !scene.after(second));
@@ -1574,8 +1619,9 @@ void a_sample_that_fails_is_not_taken_again()
 void a_pause_and_a_gap_time_a_ring_thread_anew()
 {
 	Scene scene;
+	scene.figures.noteVenusContexts(1);
 	scene.probe.rings = {
-		{.id = 7, .context = 3, .cpu_ns = 100, .waiting = true}};
+		{.port = 7, .context = 3, .cpu_ns = 100, .waiting = true}};
 	scene.probe.ring = compile_sample();
 	require(!scene.look() && scene.after(ring_hold_ns));
 	scene.figures.noteHold(true);
@@ -1610,9 +1656,10 @@ void a_pause_and_a_gap_time_a_ring_thread_anew()
 void a_ring_thread_that_goes_ends_its_hold()
 {
 	Scene scene;
+	scene.figures.noteVenusContexts(1);
 	scene.probe.rings = {
-		{.id = 7, .context = 3, .cpu_ns = 100, .waiting = true},
-		{.id = 8, .context = 4, .cpu_ns = 100, .waiting = true}};
+		{.port = 7, .context = 3, .cpu_ns = 100, .waiting = true},
+		{.port = 8, .context = 4, .cpu_ns = 100, .waiting = true}};
 	scene.probe.ring = compile_sample();
 	require(!scene.look() && scene.after(ring_hold_ns));
 	require(scene.log.ring_holds() == 2 && scene.probe.ring_samples == 2);
@@ -1631,8 +1678,9 @@ void a_ring_thread_that_goes_ends_its_hold()
 void only_the_newest_holds_are_kept_and_the_close_writes_the_open_one()
 {
 	Scene scene;
+	scene.figures.noteVenusContexts(1);
 	scene.probe.rings = {
-		{.id = 7, .context = 3, .cpu_ns = 100, .waiting = true}};
+		{.port = 7, .context = 3, .cpu_ns = 100, .waiting = true}};
 	scene.probe.ring = compile_sample();
 	(void)scene.look();
 	for (int hold = 0; hold < 6; ++hold) {
@@ -1671,19 +1719,108 @@ void only_the_newest_holds_are_kept_and_the_close_writes_the_open_one()
 		"the close did not write the open hold");
 	require(scene.log.ring_hold(ring_hold_records - 1).held_ns ==
 		ring_hold_ns + second);
+	require(scene.probe.ports_held() == 0, "a port was kept past the close");
 }
 
 void ring_threads_past_the_limit_are_not_followed()
 {
 	Scene scene;
-	for (std::uint64_t id = 1; id <= ring_limit + 6; ++id)
-		scene.probe.rings.push_back({.id = id,
-			.context = static_cast<std::uint32_t>(id),
+	scene.figures.noteVenusContexts(1);
+	for (std::uint32_t id = 1; id <= ring_limit + 6; ++id)
+		scene.probe.rings.push_back({.port = id,
+			.context = id,
 			.cpu_ns = 1,
 			.waiting = true});
 	scene.probe.ring = idle_sample();
 	require(!scene.look() && !scene.after(ring_hold_ns));
 	require(scene.probe.ring_samples == ring_limit);
+	require(scene.probe.ports_held() == static_cast<int>(ring_limit),
+		"a port of a thread that is not followed was kept");
+}
+
+/* Finding the ring threads reads every thread of the process, so it is done
+ * only while a Vulkan context is there, and then only after the rings may
+ * have changed: the threads that are followed are read by their ports. */
+void ring_threads_are_looked_for_only_when_they_may_have_changed()
+{
+	Scene scene;
+	scene.probe.rings = {
+		{.port = 7, .context = 3, .cpu_ns = 100, .waiting = true}};
+	scene.probe.ring = compile_sample();
+	require(!scene.look() && !through(scene, 10 * second));
+	require(scene.probe.ring_finds == 0 && scene.probe.ring_reads == 0 &&
+			scene.log.quiet(),
+		"looked for with no Vulkan context");
+
+	scene.figures.noteVenusContexts(1);
+	for (unsigned look = 0; look < ring_find_looks; ++look)
+		(void)scene.after(250 * millisecond);
+	require(scene.probe.ring_finds == ring_find_looks &&
+		scene.probe.ring_reads == 0 && scene.probe.ports_held() == 1);
+	require(through(scene, 5 * second));
+	require(scene.probe.ring_finds == ring_find_looks &&
+			scene.probe.ring_reads != 0,
+		"looked for again with nothing changed");
+	require(scene.log.ring_holds() == 1);
+
+	/* Another ring is found once the guest has asked for one. */
+	scene.probe.rings.push_back(
+		{.port = 8, .context = 3, .cpu_ns = 100, .waiting = true});
+	(void)scene.after(250 * millisecond);
+	require(scene.probe.ring_finds == ring_find_looks &&
+		scene.probe.ports_held() == 1);
+	scene.figures.noteVenusRingRequest();
+	(void)scene.after(250 * millisecond);
+	require(scene.probe.ring_finds == ring_find_looks + 1 &&
+		scene.probe.ports_held() == 2);
+	require(scene.log.ring_hold(0).state == Hold::held,
+		"a sweep lost a hold");
+	for (unsigned look = 0; look < 12; ++look)
+		(void)scene.after(250 * millisecond);
+	require(scene.log.ring_holds() == 2 &&
+		scene.log.ring_hold(1).thread == 2);
+
+	/* One that cannot be read any more is looked for at once. */
+	const unsigned finds = scene.probe.ring_finds;
+	require(finds == 2 * ring_find_looks);
+	scene.probe.rings.erase(scene.probe.rings.begin());
+	require(scene.after(250 * millisecond));
+	require(scene.probe.ring_finds == finds + 1 &&
+		scene.probe.ports_held() == 1);
+
+	/* With the context gone its rings go, and the looks stop. */
+	scene.probe.rings.clear();
+	scene.figures.noteVenusContexts(0);
+	require(scene.after(250 * millisecond));
+	require(scene.probe.ports_held() == 0);
+	const unsigned swept = scene.probe.ring_finds;
+	const unsigned read = scene.probe.ring_reads;
+	require(!through(scene, 10 * second));
+	require(scene.probe.ring_finds == swept &&
+			scene.probe.ring_reads == read && scene.log.quiet(),
+		"looked for after the last context went");
+}
+
+/* A thread that ran while it was sampled was in another command, or in none. */
+void a_sample_that_is_not_waiting_is_no_hold()
+{
+	Scene scene;
+	scene.figures.noteVenusContexts(1);
+	scene.probe.rings = {
+		{.port = 7, .context = 3, .cpu_ns = 100, .waiting = true}};
+	scene.probe.ring = compile_sample();
+	scene.probe.ring.stack.waiting = false;
+	require(!scene.look() && !scene.after(ring_hold_ns));
+	require(scene.probe.ring_samples == 1 &&
+		scene.probe.sampled_cpu_ns == 100 &&
+		scene.log.ring_holds() == 0);
+	scene.probe.ring.stack.waiting = true;
+	require(!scene.after(second));
+	scene.probe.rings[0].cpu_ns = 101;
+	require(!scene.after(250 * millisecond));
+	require(scene.after(ring_hold_ns));
+	require(scene.probe.ring_samples == 2 &&
+		scene.probe.sampled_cpu_ns == 101);
 }
 
 void the_ring_threads_are_told_apart_by_name()
@@ -1809,6 +1946,8 @@ int main(int argc, char **argv)
 		a_ring_thread_that_goes_ends_its_hold();
 		only_the_newest_holds_are_kept_and_the_close_writes_the_open_one();
 		ring_threads_past_the_limit_are_not_followed();
+		ring_threads_are_looked_for_only_when_they_may_have_changed();
+		a_sample_that_is_not_waiting_is_no_hold();
 		the_ring_threads_are_told_apart_by_name();
 		a_walk_says_whether_a_ring_thread_is_in_a_command();
 		a_walk_says_whether_it_is_a_metal_compile();

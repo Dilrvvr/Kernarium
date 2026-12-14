@@ -166,6 +166,10 @@ struct GraphicsWaitSnapshot final {
     std::uint32_t lastErrorReply {};
     std::uint32_t rendererErrors {};
     std::uint32_t lastRendererError {};
+    /* The Vulkan (Venus) contexts there are, and a count that moves when the
+     * renderer's ring threads may have come or gone. */
+    std::uint32_t venusContexts {};
+    std::uint64_t venusRingChanges {};
     std::uint64_t longCalls {};
     /* The call, or the fences, were being written for as long as the reader
      * looked: what it holds of that part is not to be used. */
@@ -420,6 +424,18 @@ public:
         lastRendererError_.store(code, std::memory_order_relaxed);
     }
 
+    /* The device, after a Venus context was made or went, and when the guest
+     * asked the renderer for a ring: its ring threads come and go with these
+     * and with nothing else. */
+    void noteVenusContexts(std::size_t contexts) noexcept
+    {
+        venusContexts_.store(static_cast<std::uint32_t>(contexts),
+            std::memory_order_relaxed);
+        bump(venusRingChanges_);
+    }
+
+    void noteVenusRingRequest() noexcept { bump(venusRingChanges_); }
+
     /* A reclaim of cached GPU memory, from whichever thread runs it; the
      * caller lets one run at a time. */
     void beginReclaim() noexcept
@@ -490,6 +506,9 @@ public:
         result.rendererErrors = rendererErrors_.load(std::memory_order_relaxed);
         result.lastRendererError =
             lastRendererError_.load(std::memory_order_relaxed);
+        result.venusContexts = venusContexts_.load(std::memory_order_relaxed);
+        result.venusRingChanges =
+            venusRingChanges_.load(std::memory_order_relaxed);
         result.longCalls = longTotal_.load(std::memory_order_acquire);
         return result;
     }
@@ -725,6 +744,8 @@ private:
     std::atomic<std::uint32_t> lastErrorReply_ {0};
     std::atomic<std::uint32_t> rendererErrors_ {0};
     std::atomic<std::uint32_t> lastRendererError_ {0};
+    std::atomic<std::uint32_t> venusContexts_ {0};
+    std::atomic<std::uint64_t> venusRingChanges_ {0};
 
     std::atomic<std::uint64_t> reclaimCount_ {0};
     std::atomic<std::uint64_t> reclaimTotalNs_ {0};

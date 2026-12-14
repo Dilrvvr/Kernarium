@@ -20,6 +20,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <mach/mach.h>
 #include <mutex>
 #include <pthread.h>
 #include <span>
@@ -640,30 +641,43 @@ void the_watch_waits_until_a_call_turns_slow()
  * so these carry them. */
 void staged_ring_loop(int more, int job, const std::atomic<bool> *stop)
 	__asm__("_vkr_ring_thread");
-void staged_pipeline(int job) __asm__("_mtl_new_render_pipeline");
+char staged_pipeline(int job) __asm__("_mtl_new_render_pipeline");
 
-[[gnu::noinline]] void staged_pipeline(int job)
+[[gnu::noinline]] char staged_pipeline(int job)
 {
-	staged_block(job);
+	char byte = 0;
+	require(read(job, &byte, 1) == 1);
 	require(job >= 0);
+	return byte;
 }
 
+/* A command that runs a little and waits a little. */
 [[gnu::noinline]] void staged_short_command()
 {
-	const auto end = std::chrono::steady_clock::now() + 2ms;
+	const auto end = std::chrono::steady_clock::now() + 1ms;
 	while (std::chrono::steady_clock::now() < end) {
 	}
+	(void)usleep(3000);
 }
 
 [[gnu::noinline]] void staged_ring_loop(
 	int more, int job, const std::atomic<bool> *stop)
 {
-	if (job >= 0)
-		staged_pipeline(job);
-	while (stop != nullptr && !stop->load(std::memory_order_acquire)) {
-		staged_short_command();
-		(void)usleep(1000);
+	/* Each byte ends the compile: after a short command, or a change of
+	 * the thread's name, the thread is in another. */
+	while (job >= 0) {
+		const char what = staged_pipeline(job);
+		if (what == 's')
+			staged_short_command();
+		else if (what == 'n')
+			(void)pthread_setname_np("audio-worker");
+		else if (what == 'o')
+			(void)pthread_setname_np("vkr-ring-10");
+		else
+			break;
 	}
+	while (stop != nullptr && !stop->load(std::memory_order_acquire))
+		staged_short_command();
 	char byte = 0;
 	require(read(more, &byte, 1) == 1);
 	require(more >= 0);
@@ -709,6 +723,21 @@ public:
 			require(write(job_[1], "r", 1) == 1);
 		compiling_ = false;
 	}
+	/* The thread runs a short command and is in the next compile. */
+	void step()
+	{
+		require(write(job_[1], "s", 1) == 1);
+	}
+	/* The thread is another context's ring's, or no ring's any more, and
+	 * is in a compile. */
+	void move()
+	{
+		require(write(job_[1], "o", 1) == 1);
+	}
+	void rename()
+	{
+		require(write(job_[1], "n", 1) == 1);
+	}
 
 private:
 	int more_[2]{-1, -1};
@@ -719,23 +748,71 @@ private:
 	std::thread thread_;
 };
 
+/* The ring threads a pass finds, whose ports it holds until it goes. */
+class Rings final {
+public:
+	Rings()
+		: count{uml::runtime::host_graphics_probe().find_ring_threads(
+			  found)}
+	{
+		require(count <= found.size());
+	}
+	~Rings()
+	{
+		for (std::size_t index = 0; index < count; ++index)
+			uml::runtime::host_graphics_probe().release_ring_thread(
+				found[index].port);
+	}
+	Rings(const Rings &) = delete;
+	Rings &operator=(const Rings &) = delete;
+
+	[[nodiscard]] const RingThread &of(std::uint32_t context) const
+	{
+		for (std::size_t index = 0; index < count; ++index)
+			if (found[index].context == context)
+				return found[index];
+		require(false, "no ring thread of the context");
+		return found[0];
+	}
+
+	std::array<RingThread, 8> found{};
+	std::size_t count{};
+};
+
+/* The holds this process has on a port. */
+[[nodiscard]] mach_port_urefs_t holds_of(std::uint32_t port)
+{
+	mach_port_urefs_t holds = 0;
+	require(mach_port_get_refs(mach_task_self(), port,
+			MACH_PORT_RIGHT_SEND, &holds) == KERN_SUCCESS);
+	return holds;
+}
+
+[[nodiscard]] thread_extended_info_data_t extended_info(std::uint32_t port)
+{
+	thread_extended_info_data_t extended{};
+	mach_msg_type_number_t words = THREAD_EXTENDED_INFO_COUNT;
+	require(thread_info(port, THREAD_EXTENDED_INFO,
+			reinterpret_cast<thread_info_t>(&extended), &words) ==
+		KERN_SUCCESS);
+	return extended;
+}
+
 /* The `count` ring threads there are have reached their waits: none runs. */
 [[nodiscard]] bool still(std::size_t count)
 {
 	auto &probe = uml::runtime::host_graphics_probe();
 	return within(5s, [&] {
-		std::array<RingThread, 8> first{};
-		std::array<RingThread, 8> then{};
-		if (probe.ring_threads(first) != count)
+		const Rings rings;
+		if (rings.count != count)
 			return false;
 		std::this_thread::sleep_for(50ms);
-		if (probe.ring_threads(then) != count)
-			return false;
-		for (std::size_t index = 0; index < count; ++index)
-			if (!then[index].waiting ||
-			    then[index].id != first[index].id ||
-			    then[index].cpu_ns != first[index].cpu_ns)
+		for (std::size_t index = 0; index < count; ++index) {
+			RingThread then = rings.found[index];
+			if (!probe.read_ring_thread(then) || !then.waiting ||
+			    then.cpu_ns != rings.found[index].cpu_ns)
 				return false;
+		}
 		return true;
 	});
 }
@@ -743,46 +820,154 @@ private:
 void the_host_probe_takes_the_ring_threads()
 {
 	auto &probe = uml::runtime::host_graphics_probe();
-	std::array<RingThread, 8> found{};
-	require(probe.ring_threads(found) == 0);
+	require(Rings{}.count == 0);
 	const StagedRing idle{"vkr-ring-5", StagedRing::Role::idle};
 	const StagedRing compiling{"vkr-ring-6", StagedRing::Role::compiling};
 	/* Neither a ring's monitor nor a driver's thread is a ring thread. */
 	const Staged monitor{"vkr-ringmon-5", Staged::Role::idle};
 	require(still(2), "the ring threads do not come to rest");
-	require(probe.ring_threads(found) == 2);
-	const RingThread &first = found[found[0].context == 5 ? 0 : 1];
-	const RingThread &second_one = found[found[0].context == 5 ? 1 : 0];
-	require(first.context == 5 && second_one.context == 6 &&
-		first.id != 0 && second_one.id != 0 &&
-		first.id != second_one.id && first.waiting &&
+	const Rings rings;
+	require(rings.count == 2);
+	const RingThread &first = rings.of(5);
+	const RingThread &second_one = rings.of(6);
+	require(first.port != 0 && second_one.port != 0 &&
+		first.port != second_one.port && first.waiting &&
 		second_one.waiting);
-	std::array<RingThread, 1> one{};
-	require(probe.ring_threads(one) == 2 && one[0].id != 0);
+	/* The CPU time is the thread's in the system as well as its own. */
+	const auto times = extended_info(first.port);
+	require(times.pth_system_time != 0 &&
+		first.cpu_ns ==
+			times.pth_user_time + times.pth_system_time);
 
-	const RingSample compile = probe.sample_ring(second_one.id);
+	/* Each pass holds the ports it gave out, and no other, once. */
+	const auto held = holds_of(first.port);
+	const auto held_second = holds_of(second_one.port);
+	{
+		const Rings again;
+		require(holds_of(first.port) == held + 1 &&
+			holds_of(second_one.port) == held_second + 1);
+	}
+	require(holds_of(first.port) == held &&
+		holds_of(second_one.port) == held_second);
+	std::array<RingThread, 1> one{};
+	require(probe.find_ring_threads(one) == 2 && one[0].port != 0);
+	require(holds_of(first.port) + holds_of(second_one.port) ==
+		held + held_second + 1);
+	probe.release_ring_thread(one[0].port);
+
+	const RingSample compile = probe.sample_ring(second_one);
 	require(compile.stack.taken && compile.stack.waiting &&
 		compile.in_command && compile.compile &&
 		names(compile.stack, "mtl_new_render_pipeline") &&
 		!names(compile.stack, "vkr_ring_thread"));
-	const RingSample wait = probe.sample_ring(first.id);
+	const RingSample wait = probe.sample_ring(first);
 	require(wait.stack.taken && wait.stack.waiting && !wait.in_command &&
 		!wait.compile);
-	require(!probe.sample_ring(~std::uint64_t{}).stack.taken);
 
-	/* One that runs short commands uses CPU time all the while. */
+	/* One that has gone is read no more. */
+	std::array<RingThread, 8> found{};
+	std::size_t count = 0;
+	{
+		const StagedRing leaving{"vkr-ring-8", StagedRing::Role::idle};
+		require(still(3));
+		count = probe.find_ring_threads(found);
+	}
+	require(count == 3);
+	for (std::size_t index = 0; index < count; ++index) {
+		RingThread gone = found[index];
+		if (gone.context == 8)
+			require(!probe.read_ring_thread(gone) &&
+				!probe.sample_ring(gone).stack.taken);
+		probe.release_ring_thread(found[index].port);
+	}
+
+	/* The thread that looks is neither found nor held. */
+	require(pthread_setname_np("vkr-ring-99") == 0);
+	require(Rings{}.count == 2);
+	require(!probe.sample_ring({.port = pthread_mach_thread_np(
+					    pthread_self()),
+				    .context = 99,
+				    .waiting = true})
+			.stack.taken);
+	require(pthread_setname_np("") == 0);
+
+	/* One that runs short commands is seen running, and uses CPU time all
+	 * the while. */
 	const StagedRing working{"vkr-ring-7", StagedRing::Role::working};
-	const auto used = [&] {
-		std::array<RingThread, 8> now{};
-		const std::size_t count = probe.ring_threads(now);
-		for (std::size_t index = 0; index < count; ++index)
-			if (now[index].context == 7)
-				return now[index].cpu_ns;
-		return std::uint64_t{};
-	};
-	const std::uint64_t before = used();
-	require(within(5s, [&] { return used() > before; }),
+	const Rings with_working;
+	RingThread now = with_working.of(7);
+	const std::uint64_t before = now.cpu_ns;
+	require(within(5s,
+			[&] {
+				require(probe.read_ring_thread(now));
+				return !now.waiting;
+			}),
+		"a working ring thread is never seen running");
+	require(within(5s,
+			[&] {
+				require(probe.read_ring_thread(now));
+				return now.cpu_ns > before;
+			}),
 		"no CPU time of a working ring thread");
+}
+
+/* A thread that has run since it was read is in another command than the one
+ * it was read in, or in none, so it is not sampled; nor is one that is no
+ * ring's any more. */
+void the_host_probe_leaves_a_ring_thread_that_ran()
+{
+	auto &probe = uml::runtime::host_graphics_probe();
+	StagedRing ring{"vkr-ring-9", StagedRing::Role::compiling};
+	require(still(1));
+	const Rings rings;
+	const RingThread listed = rings.of(9);
+	require(probe.sample_ring(listed).in_command);
+
+	/* Woken between the list and the sample: a short command, then a
+	 * compile again, in which it waits as it did. */
+	ring.step();
+	require(within(5s,
+			[&] {
+				RingThread now = listed;
+				require(probe.read_ring_thread(now));
+				return now.cpu_ns != listed.cpu_ns;
+			}) &&
+		still(1));
+	const RingSample later = probe.sample_ring(listed);
+	require(!later.stack.taken && !later.in_command,
+		"a thread that ran since it was read was sampled");
+	RingThread now = listed;
+	require(probe.read_ring_thread(now));
+	require(probe.sample_ring(now).in_command);
+
+	/* Renamed between them, to another context's ring and to no ring: it
+	 * is not read as the thread it was, or sampled, even with the CPU time
+	 * it has by then. */
+	for (const bool another : {true, false}) {
+		if (another)
+			ring.move();
+		else
+			ring.rename();
+		require(within(5s,
+				[&] {
+					RingThread then = now;
+					return !probe.read_ring_thread(then);
+				}),
+			"a renamed thread is read as before");
+		require(!probe.sample_ring(now).stack.taken);
+		require(within(5s, [&] {
+			const auto one = extended_info(now.port);
+			std::this_thread::sleep_for(50ms);
+			const auto other = extended_info(now.port);
+			now.cpu_ns =
+				other.pth_user_time + other.pth_system_time;
+			return other.pth_run_state != TH_STATE_RUNNING &&
+				one.pth_user_time + one.pth_system_time ==
+					now.cpu_ns;
+		}));
+		require(!probe.sample_ring(now).stack.taken,
+			"a renamed thread was sampled");
+	}
 }
 
 /* One held in a compile is written with its stack, and its end; one that
@@ -794,53 +979,77 @@ void the_watch_records_a_ring_thread_held_in_a_compile()
 	std::uint16_t available = 0;
 	std::uint16_t used = 0;
 	figures.publishRing(&available, &used);
+	figures.noteVenusContexts(1);
 	Written written;
 	const StagedRing idle{"vkr-ring-5", StagedRing::Role::idle};
 	StagedRing compiling{"vkr-ring-6", StagedRing::Role::compiling};
 	require(still(2));
-	const GraphicsWaitWatch watch{figures,
-		[&written](std::string_view slot) { written.take(slot); }};
-	require(looked() && written.count() == 0, "a record before its time");
-	fake_now += 2 * second;
-	require(within(3s,
-		[&] {
-			return written.holds(
-				"\nring thread in one command: thread ");
-		}),
-		"no record of a ring thread held in a compile");
-	require(written.holds(", of Vulkan context 6, ") &&
-		written.holds(", still in it\n in a Metal compile: yes\n") &&
-		written.holds(" where the ring thread was (waiting, ") &&
-		written.holds("mtl_new_render_pipeline") &&
-		written.holds("longer: 1\n") &&
-		!written.holds("of Vulkan context 5"));
-
-	compiling.finish_command();
-	require(within(3s,
-		[&] { return written.holds(", then went on\n"); }),
-		"the end of the command is not written");
-	require(still(2) && looked());
-	fake_now += 2 * second;
-	require(asleep(figures), "ring threads that wait keep the watch up");
-	const unsigned count = written.count();
-	const auto reads = clock_reads.load();
-	fake_now += 10 * second;
-	std::this_thread::sleep_for(700ms);
-	require(written.count() == count && clock_reads.load() == reads,
-		"a sleeping watch looked");
-
-	/* The guest's notice wakes the watch; the commands that follow are
-	 * short ones. */
-	const StagedRing working{"vkr-ring-7", StagedRing::Role::working};
-	figures.noteKick();
-	set_ring(available, 1);
-	set_ring(used, 1);
-	for (int step = 0; step < 4; ++step) {
-		require(looked(), "the watch does not look");
-		fake_now += 2 * second;
+	std::uint32_t port = 0;
+	mach_port_urefs_t held = 0;
+	{
+		const Rings rings;
+		port = rings.of(5).port;
+		held = holds_of(port) - 1;
 	}
-	require(looked() && !figures.parked() && written.count() == count,
-		"short commands were written");
+	{
+		const GraphicsWaitWatch watch{figures,
+			[&written](std::string_view slot) {
+				written.take(slot);
+			}};
+		require(looked() && written.count() == 0,
+			"a record before its time");
+		/* A sweep holds the port more while it is in it. */
+		require(within(3s, [&] { return holds_of(port) == held + 1; }),
+			"the watch does not hold the port of a ring it follows");
+		fake_now += 2 * second;
+		require(within(3s,
+				[&] {
+					return written.holds(
+						"\nring thread in one command: thread ");
+				}),
+			"no record of a ring thread held in a compile");
+		require(written.holds(", of Vulkan context 6, ") &&
+			written.holds(
+				", still in it\n in a Metal compile: yes\n") &&
+			written.holds(
+				" where the ring thread was (waiting, ") &&
+			written.holds("mtl_new_render_pipeline") &&
+			written.holds("longer: 1\n") &&
+			!written.holds("of Vulkan context 5"));
+
+		compiling.finish_command();
+		require(within(3s,
+				[&] { return written.holds(", then went on\n"); }),
+			"the end of the command is not written");
+		require(still(2) && looked());
+		fake_now += 2 * second;
+		require(asleep(figures),
+			"ring threads that wait keep the watch up");
+		const unsigned count = written.count();
+		const auto reads = clock_reads.load();
+		fake_now += 10 * second;
+		std::this_thread::sleep_for(700ms);
+		require(written.count() == count && clock_reads.load() == reads,
+			"a sleeping watch looked");
+
+		/* The guest asks for a ring and notices the service thread,
+		 * which wakes the watch; the commands that follow are short
+		 * ones. */
+		const StagedRing working{
+			"vkr-ring-7", StagedRing::Role::working};
+		figures.noteVenusRingRequest();
+		figures.noteKick();
+		set_ring(available, 1);
+		set_ring(used, 1);
+		for (int step = 0; step < 6; ++step) {
+			require(looked(), "the watch does not look");
+			fake_now += 2 * second;
+		}
+		require(looked() && !figures.parked() &&
+				written.count() == count,
+			"short commands were written");
+	}
+	require(holds_of(port) == held, "the watch kept a port");
 }
 
 /* With a session open, the product's watch writes the record's own slot. */
@@ -943,6 +1152,7 @@ int main()
 		the_host_probe_takes_a_queue_thread_deep_in_a_recursion();
 		the_host_probe_keeps_the_first_queues_of_the_busy_threads();
 		the_host_probe_takes_the_ring_threads();
+		the_host_probe_leaves_a_ring_thread_that_ran();
 		the_watch_records_a_ring_thread_held_in_a_compile();
 		the_watch_looks_when_a_call_turns_slow();
 		the_watch_waits_until_a_call_turns_slow();

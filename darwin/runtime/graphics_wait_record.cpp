@@ -788,10 +788,12 @@ bool Log::follow_ring(Ring &ring, const RingThread &thread,
 	/* One that is runnable has not waited: it may yet prove to. */
 	if (!thread.waiting)
 		return changed;
-	const RingSample sample = probe.sample_ring(thread.id);
-	/* One sample for each stillness, whether or not it could be taken. */
+	const RingSample sample = probe.sample_ring(thread);
+	/* One sample for each stillness, whether or not it could be taken. A
+	 * thread that has run since it was read gives none, and its CPU time
+	 * starts it anew at the next look. */
 	ring.sampled = true;
-	if (!sample.stack.taken || !sample.in_command)
+	if (!sample.stack.taken || !sample.stack.waiting || !sample.in_command)
 		return changed;
 	RingHold &kept = holds_[hold_total_ % holds_.size()];
 	kept = RingHold{.number = ++hold_total_,
@@ -807,53 +809,92 @@ bool Log::follow_ring(Ring &ring, const RingThread &thread,
 	return true;
 }
 
-bool Log::follow_rings(
-	std::uint64_t now_ns, bool paused, Probe &probe) noexcept
+bool Log::keep_rings(std::span<const RingThread> found, std::uint64_t now_ns,
+	Probe &probe) noexcept
+{
+	bool changed = false;
+	for (std::size_t index = 0; index < ring_count_; ++index)
+		rings_[index].seen = false;
+	/* One already followed has a hold on its port of its own. */
+	for (const RingThread &thread : found)
+		for (std::size_t index = 0; index < ring_count_; ++index)
+			if (rings_[index].port == thread.port) {
+				rings_[index].seen = true;
+				probe.release_ring_thread(thread.port);
+			}
+	std::size_t kept = 0;
+	for (std::size_t index = 0; index < ring_count_; ++index) {
+		if (rings_[index].seen) {
+			rings_[kept++] = rings_[index];
+		} else {
+			changed = end_hold(rings_[index], Hold::unseen) ||
+				changed;
+			probe.release_ring_thread(rings_[index].port);
+		}
+	}
+	ring_count_ = kept;
+	for (const RingThread &thread : found) {
+		bool known = false;
+		for (std::size_t index = 0; index < ring_count_; ++index)
+			known = known || rings_[index].port == thread.port;
+		/* Those followed are all among the found, which are no more
+		 * than there is room for. */
+		if (known)
+			continue;
+		rings_[ring_count_++] = Ring{.port = thread.port,
+			.context = thread.context,
+			.thread = ++ring_threads_total_,
+			.cpu_ns = thread.cpu_ns,
+			.since_ns = now_ns};
+	}
+	return changed;
+}
+
+bool Log::follow_rings(std::uint64_t now_ns, const GraphicsWaitSnapshot &seen,
+	Probe &probe) noexcept
 {
 	const bool resumed = rings_looked_ns_ != 0 &&
 		since(now_ns, rings_looked_ns_) > ring_gap_ns;
 	rings_looked_ns_ = now_ns;
-	std::array<RingThread, ring_limit> found{};
-	const std::size_t count =
-		std::min(probe.ring_threads(found), found.size());
-	bool changed = false;
 	rings_quiet_ = true;
-	/* The threads followed that are still there, in their places. */
-	for (std::size_t index = 0; index < ring_count_; ++index)
-		rings_[index].seen = false;
+	/* A ring thread is a Vulkan context's: with none of those and none
+	 * followed there is nothing to look for. */
+	if (seen.venusContexts == 0 && ring_count_ == 0) {
+		ring_changes_ = seen.venusRingChanges;
+		ring_finds_ = 0;
+		return false;
+	}
+	if (seen.venusRingChanges != ring_changes_) {
+		ring_changes_ = seen.venusRingChanges;
+		ring_finds_ = ring_find_looks;
+	}
+	/* The followed threads are read by their ports. A sweep of the
+	 * process's threads, which costs far more, is made only after the
+	 * rings may have changed or one of them could not be read. */
+	std::array<RingThread, ring_limit> found{};
+	std::size_t count = ring_count_;
+	bool find = ring_finds_ != 0;
+	for (std::size_t index = 0; !find && index < ring_count_; ++index) {
+		found[index] = {.port = rings_[index].port,
+			.context = rings_[index].context};
+		find = !probe.read_ring_thread(found[index]);
+	}
+	bool changed = false;
+	if (find) {
+		if (ring_finds_ != 0)
+			--ring_finds_;
+		count = std::min(
+			probe.find_ring_threads(found), found.size());
+		changed = keep_rings(
+			std::span{found}.first(count), now_ns, probe);
+	}
 	for (std::size_t at = 0; at < count; ++at)
 		for (std::size_t index = 0; index < ring_count_; ++index)
-			if (rings_[index].id == found[at].id)
-				rings_[index].seen = true;
-	std::size_t kept = 0;
-	for (std::size_t index = 0; index < ring_count_; ++index) {
-		if (rings_[index].seen)
-			rings_[kept++] = rings_[index];
-		else
-			changed = end_hold(rings_[index], Hold::unseen) ||
-				changed;
-	}
-	ring_count_ = kept;
-
-	for (std::size_t at = 0; at < count; ++at) {
-		const RingThread &thread = found[at];
-		Ring *ring = nullptr;
-		for (std::size_t index = 0; index < ring_count_; ++index)
-			if (rings_[index].id == thread.id)
-				ring = &rings_[index];
-		if (ring == nullptr) {
-			if (ring_count_ == rings_.size())
-				continue;
-			ring = &rings_[ring_count_++];
-			*ring = Ring{.id = thread.id,
-				.thread = ++ring_threads_total_,
-				.cpu_ns = thread.cpu_ns,
-				.since_ns = now_ns};
-		}
-		changed = follow_ring(*ring, thread, now_ns, paused, resumed,
-				  probe) ||
-			changed;
-	}
+			if (rings_[index].port == found[at].port)
+				changed = follow_ring(rings_[index], found[at],
+						  now_ns, seen.held, resumed,
+						  probe) ||
+					changed;
 	return changed;
 }
 
@@ -927,7 +968,7 @@ bool Log::look(std::uint64_t now_ns, const GraphicsWaitFigures &figures,
 	}
 	const auto ring = figures.readRing();
 	bool changed = collect_long_calls(now_ns, seen, figures, probe);
-	changed = follow_rings(now_ns, seen.held, probe) || changed;
+	changed = follow_rings(now_ns, seen, probe) || changed;
 
 	const bool queued =
 		!seen.held && ring && ring->available != ring->used;
@@ -983,8 +1024,11 @@ bool Log::close(std::uint64_t now_ns, const GraphicsWaitFigures &figures,
 	bool changed = look(now_ns, figures, probe);
 	closed_ = true;
 	/* A hold still open is written as long as it got. */
-	for (std::size_t index = 0; index < ring_count_; ++index)
+	for (std::size_t index = 0; index < ring_count_; ++index) {
 		changed = rings_[index].hold != 0 || changed;
+		probe.release_ring_thread(rings_[index].port);
+	}
+	ring_count_ = 0;
 	if (open_) {
 		GraphicsWaitSnapshot seen = figures.snapshot();
 		for (int again = 0; seen.torn() && again < 3; ++again)
