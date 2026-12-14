@@ -307,10 +307,12 @@ private:
 			sendReply(descriptor_, client, clientLength, error, text);
 		require(replied || command == "trim on" || command == "trim off",
 			"the request's socket is still open");
-		if (command == "wake" && holdSuspend == Hold::lateFailure)
+		if (command == "wake" && holdSuspend == Hold::lateFailure) {
+			uml::testing::awaitClientClosed(client);
 			require(sendReply(descriptor_, suspendClient_,
 				suspendClientLength_, 1U, "Suspend failed: -16"),
 				"the aborted suspend's socket is still open");
+		}
 		return command;
 	}
 

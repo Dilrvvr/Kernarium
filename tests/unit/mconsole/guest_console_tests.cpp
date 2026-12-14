@@ -30,6 +30,7 @@
 
 namespace {
 
+using uml::testing::awaitClientClosed;
 using uml::testing::awaitRequest;
 using uml::testing::bindServer;
 using uml::testing::receiveRequest;
@@ -199,6 +200,7 @@ void serveHeldSuspend(int server, const HeldSuspend &scenario,
 			require(sendReply(server, client, clientLength, 0U, "running"));
 			if (scenario.replyToWake && !wakeAnswered) {
 				wakeAnswered = true;
+				awaitClientClosed(client);
 				held.sent.push_back(sendReply(server, suspendClient,
 					suspendClientLength, scenario.replyToWake->first,
 					scenario.replyToWake->second));
@@ -1367,6 +1369,7 @@ void aWaitingMemoryRequestDoesNotHoldTheConsole()
 	const ::uml::device::GuestConsoleRun run {true};
 	const int server = bindServer(consolePath());
 	std::atomic_bool done {};
+	std::atomic_bool woken {};
 	std::mutex heardMutex;
 	std::vector<std::string> heard;
 	const auto heardCount = [&] {
@@ -1378,11 +1381,9 @@ void aWaitingMemoryRequestDoesNotHoldTheConsole()
 		socklen_t clientLength {};
 		sockaddr_un slow {};
 		socklen_t slowLength {};
-		std::chrono::steady_clock::time_point slowAt;
 		bool slowPending = false;
 		while (!done.load()) {
-			if (slowPending &&
-			    std::chrono::steady_clock::now() >= slowAt) {
+			if (slowPending && woken.load()) {
 				slowPending = false;
 				(void)sendReply(server, slow, slowLength, 0U,
 					"total=64 available=32 free=16");
@@ -1398,8 +1399,6 @@ void aWaitingMemoryRequestDoesNotHoldTheConsole()
 			if (command == "mem") {
 				slow = client;
 				slowLength = clientLength;
-				slowAt = std::chrono::steady_clock::now() +
-					std::chrono::milliseconds {800};
 				slowPending = true;
 			} else {
 				(void)sendReply(server, client, clientLength, 0U,
@@ -1417,6 +1416,8 @@ void aWaitingMemoryRequestDoesNotHoldTheConsole()
 	require(std::chrono::steady_clock::now() - began <
 		std::chrono::milliseconds {600},
 		"a wake waited for the memory request's reply");
+	/* Its reply follows only now. */
+	woken.store(true);
 	GuestMemoryFigures figures;
 	require(query->await(std::chrono::seconds {10}, figures) ==
 		GuestMemoryResult::done);
@@ -1854,6 +1855,7 @@ void anUnconfirmedSuspendKeepsItsSocket()
 		sendRawReply(server, suspendClient, suspendLength, 0U, 0U, "", 3U);
 		expectRequest(server, "wake", client, length);
 		require(sendReply(server, client, length, 0U, "running"));
+		awaitClientClosed(client);
 		require(sendReply(server, suspendClient, suspendLength, 0U,
 			"suspended"));
 		expectRequest(server, "wake", client, length);
