@@ -168,6 +168,7 @@ permanent	tests/unit/gpu/shaders/line_multiview_spirv.hpp	generated SPIR-V heade
 permanent	tests/unit/gpu/shaders/multi_draw_unroll_spirv.hpp	generated SPIR-V header
 permanent	tests/unit/gpu/shaders/partial_position_spirv.hpp	generated SPIR-V header
 permanent	tests/unit/gpu/shaders/point_clipping_spirv.hpp	generated SPIR-V header
+permanent	tests/unit/gpu/shaders/pre_render_heap_spirv.hpp	generated SPIR-V header
 permanent	tests/unit/gpu/shaders/provoking_unroll_spirv.hpp	generated SPIR-V header
 permanent	tests/unit/gpu/shaders/raster_polygon_spirv.hpp	generated SPIR-V header
 permanent	tests/unit/gpu/shaders/restart_unroll_spirv.hpp	generated SPIR-V header

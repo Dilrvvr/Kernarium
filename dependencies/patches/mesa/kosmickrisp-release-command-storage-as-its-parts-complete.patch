@@ -56,7 +56,7 @@ index fe33fa37ebb2097d0b9fa507df97bcde278c3cc1..6781c38b5e51ad9b3817c1345dec8ff2
  The restart in a command buffer of its own does not remove the loss either. An
  encoder whose command buffer starts while the one before it is still running
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 8be788f87ea0995ffd3a97ec0f30820d088658aa..47a37cadc8784072f074c674ea0b2f1b2fed1832 100644
+index 228d587bf8c601868016a896704e527e58ece67a..d28a3d23ba15ea80b1892c7a1bf4cb37c2ce6b6e 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -113,7 +113,11 @@ static void
@@ -120,7 +120,7 @@ index 8be788f87ea0995ffd3a97ec0f30820d088658aa..47a37cadc8784072f074c674ea0b2f1b
     cmd->metal.current = NULL;
     cmd->metal.begun = false;
     cmd->metal.current_has_encoder = false;
-@@ -261,6 +273,28 @@ release_uncommitted_metal(struct kk_cmd_buffer *cmd)
+@@ -262,6 +274,28 @@ release_uncommitted_metal(struct kk_cmd_buffer *cmd)
     cmd->last_submission = NULL;
  }
  
@@ -149,7 +149,7 @@ index 8be788f87ea0995ffd3a97ec0f30820d088658aa..47a37cadc8784072f074c674ea0b2f1b
  bool
  kk_cmd_buffer_open(struct kk_cmd_buffer *cmd)
  {
-@@ -279,14 +313,13 @@ kk_cmd_buffer_open(struct kk_cmd_buffer *cmd)
+@@ -280,14 +314,13 @@ kk_cmd_buffer_open(struct kk_cmd_buffer *cmd)
     if (primary == NULL)
        goto fail;
  
@@ -167,7 +167,7 @@ index 8be788f87ea0995ffd3a97ec0f30820d088658aa..47a37cadc8784072f074c674ea0b2f1b
  
     if (cmd->vk.base.object_name)
        mtl_command_buffer_set_label(primary, cmd->vk.base.object_name);
-@@ -295,6 +328,7 @@ kk_cmd_buffer_open(struct kk_cmd_buffer *cmd)
+@@ -296,6 +329,7 @@ kk_cmd_buffer_open(struct kk_cmd_buffer *cmd)
     cmd->metal.cmd_buf = primary;
     cmd->metal.current = primary;
     cmd->metal.allocator = allocator;
@@ -175,7 +175,7 @@ index 8be788f87ea0995ffd3a97ec0f30820d088658aa..47a37cadc8784072f074c674ea0b2f1b
     cmd->metal.begun = true;
     return true;
  
-@@ -476,9 +510,9 @@ kk_EndCommandBuffer(VkCommandBuffer commandBuffer)
+@@ -477,9 +511,9 @@ kk_EndCommandBuffer(VkCommandBuffer commandBuffer)
  }
  
  /* Ends current, encodes the compute recorded for it ahead of it, and makes a
@@ -188,7 +188,7 @@ index 8be788f87ea0995ffd3a97ec0f30820d088658aa..47a37cadc8784072f074c674ea0b2f1b
  static bool
  kk_cmd_buffer_new_part(struct kk_cmd_buffer *cmd, bool ordered)
  {
-@@ -495,13 +529,35 @@ kk_cmd_buffer_new_part(struct kk_cmd_buffer *cmd, bool ordered)
+@@ -496,13 +530,35 @@ kk_cmd_buffer_new_part(struct kk_cmd_buffer *cmd, bool ordered)
        return false;
     }
  
@@ -225,7 +225,7 @@ index 8be788f87ea0995ffd3a97ec0f30820d088658aa..47a37cadc8784072f074c674ea0b2f1b
     util_dynarray_append(&cmd->metal.extras, extra);
     cmd->metal.current = next;
     cmd->metal.current_has_encoder = false;
-@@ -525,9 +581,9 @@ kk_cmd_buffer_pre_render_split(struct kk_cmd_buffer *cmd)
+@@ -527,9 +583,9 @@ kk_cmd_buffer_pre_render_split(struct kk_cmd_buffer *cmd)
   * only once everything committed before it has completed, for the layered or
   * multiview render encoder about to open on it. A command buffer with no
   * encoder yet becomes that command buffer, and one that has encoders ends and
@@ -239,7 +239,7 @@ index 8be788f87ea0995ffd3a97ec0f30820d088658aa..47a37cadc8784072f074c674ea0b2f1b
  kk_cmd_buffer_begin_ordered(struct kk_cmd_buffer *cmd)
  {
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index 390ca948fcee3c8e84b622bc9f763e76980c449a..c6efa8983492a885635798901dcd96ccae0bb3c3 100644
+index e1fabf10785b1f115e60f30ead2f569b7f18a738..aa5db1fe4ed9d8f170eb046b5275e38cadfa74ee 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -368,6 +368,8 @@ struct kk_ts_stage_entry {
@@ -302,7 +302,7 @@ index 7bb8ebe609d109cd034f38c4bd885e7c0c19c468..9d7778258ddf64fe165c1e397af7aea3
  /* A take returns the newest allocator, so a workload that records fewer
   * submissions at once than the cache holds never takes the oldest, and their
 diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
-index 75ab166176665c5ec09f41acfeee2239dc27ff12..0d03f4617a09449d5817b7b946cb6564334dad50 100644
+index 09437e4f52db91c97aa58c7413b6bc2170ecf333..2411b17979695057164b1970701c1b8a1d906bb5 100644
 --- a/src/kosmickrisp/vulkan/kk_queue.c
 +++ b/src/kosmickrisp/vulkan/kk_queue.c
 @@ -52,7 +52,7 @@ struct kk_commit;
@@ -425,7 +425,7 @@ index 75ab166176665c5ec09f41acfeee2239dc27ff12..0d03f4617a09449d5817b7b946cb6564
     recording->metal.cmd_buf = NULL;
     util_dynarray_clear(&recording->metal.extras);
     recording->metal.current = NULL;
-@@ -840,6 +877,9 @@ kk_queue_commit_recording(struct kk_queue *queue, struct kk_cmd_buffer *origin,
+@@ -841,6 +878,9 @@ kk_queue_commit_recording(struct kk_queue *queue, struct kk_cmd_buffer *origin,
                                  part->options);
        mtl_release(part->options);
        part->options = NULL;
@@ -435,7 +435,7 @@ index 75ab166176665c5ec09f41acfeee2239dc27ff12..0d03f4617a09449d5817b7b946cb6564
     }
  
     *commit_out = commit;
-@@ -911,12 +951,15 @@ kk_queue_probe(struct kk_queue *queue)
+@@ -912,12 +952,15 @@ kk_queue_probe(struct kk_queue *queue)
     commit->feedback = kk_queue_feedback_ref(feedback);
     commit->allocator_cache =
        kk_command_allocator_cache_ref(dev->allocator_cache);

@@ -14,10 +14,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 2 insertions(+), 1 deletion(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index d5b7b9761141248b683bd4757d2067ba549324df..8c37d04064dfb080b5662c77ee45a305f27b45b6 100644
+index 18db05ff797139100c4f62c2f3c168de36d44016..fb1fa94744c617dcc264eb0bc5e1abd63405150d 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -4584,7 +4584,8 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -4598,7 +4598,8 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
  
     const struct vk_dynamic_graphics_state *dyn =
        &cmd->vk.dynamic_graphics_state;
