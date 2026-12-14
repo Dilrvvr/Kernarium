@@ -477,7 +477,9 @@ sleeps with no wakeups while all carriers are idle and calls no frameworks on
 the watch thread, and long graphics waits from `uml-gpu-watch`
 (`runtime/graphics_wait_watch.hpp`), which sleeps with no wakeups while the
 graphics queue is idle and reads only the figures the GPU service publishes
-(`platform/graphics_wait_figures.hpp`) and the service thread's stack.
+(`platform/graphics_wait_figures.hpp`), the service thread's stack and, while
+that thread waits on a queue of the GPU driver's, the stacks of the driver's
+queue threads.
 
 **Restarts and background holds.** Because iOS cannot re-exec or respawn, a
 restarting guest reboots in-process under a boot-loop guard
