@@ -297,14 +297,14 @@ class LostConnectionTests(unittest.TestCase):
         self.assertFalse(self.device.alive(pid))
         self.assertFalse(self.device.root.exists())
 
-    def test_census_timeout_still_ends_the_known_supervisor_and_children(self):
+    def test_a_failed_census_still_ends_the_known_supervisor_and_children(self):
         self.device.scenarios([{"kind": "serve", "child": True}])
         process, _, _ = self.supervise(named=True)
         invoked = self.device.invocations()[0]
-        timeout = subprocess.TimeoutExpired(["ps"], 5)
+        failing = OSError("no process list")
         with (
-            mock.patch.object(self.device, "live_processes", side_effect=timeout) as census,
-            self.assertRaises(subprocess.TimeoutExpired),
+            mock.patch.object(self.device, "live_processes", side_effect=failing) as census,
+            self.assertRaisesRegex(OSError, "no process list"),
         ):
             self.device.cleanup()
         census.assert_called_once()
@@ -495,7 +495,7 @@ class RecordedProcessTests(unittest.TestCase):
 
     def watch(self) -> subprocess.Popen:
         """A watch of the fixture's: it works in the fixture's state directory.
-        Returns once `ps` shows that, which a framework Python's launcher
+        Returns once the census sees that, which a framework Python's launcher
         delays until it has re-executed the interpreter."""
         watch = self.lead_a_session(
             "ipad-automation.py",
@@ -508,7 +508,7 @@ class RecordedProcessTests(unittest.TestCase):
         self.device.wait(
             lambda: watch.pid in self.device.live_processes(set(), {}),
             10,
-            "ps shows the watch's arguments",
+            "the census sees the watch's arguments",
         )
         return watch
 
@@ -522,7 +522,7 @@ class RecordedProcessTests(unittest.TestCase):
                 {"pid": other.pid, "pgid": other.pid, "nonce": NONCE, "started": time.time()}
             )
         )
-        failing = subprocess.TimeoutExpired("ps", 5)
+        failing = OSError("no process list")
         with mock.patch.object(self.device, "live_processes", side_effect=failing):
             self.device.reap()
         with self.assertRaises(subprocess.TimeoutExpired):
@@ -533,12 +533,22 @@ class RecordedProcessTests(unittest.TestCase):
         (self.directory / "watch.lock").write_text(
             json.dumps({"pid": watch.pid, "start": "", "device": self.device.udid}) + "\n"
         )
-        failing = subprocess.TimeoutExpired("ps", 5)
+        failing = OSError("no process list")
         with mock.patch.object(self.device, "live_processes", side_effect=failing):
             self.device.reap()
         self.assertEqual(watch.wait(timeout=10), -signal.SIGKILL)
 
-    def test_the_census_needs_no_path_to_find_ps(self) -> None:
+    def test_the_census_starts_no_program(self) -> None:
+        # A listing program that has to be started and given a bound does not
+        # come back within it on a loaded host.
+        watch = self.watch()
+        refused = AssertionError("the census started a program")
+        with mock.patch("subprocess.Popen", side_effect=refused):
+            self.assertTrue(self.device.is_a_live_process_of_the_fixture(watch.pid))
+            self.device.census_cleanup()
+        self.assertEqual(watch.wait(timeout=10), -signal.SIGKILL)
+
+    def test_a_reaper_with_no_path_ends_the_fixtures_processes(self) -> None:
         # The reaper's PATH is the tool guard of a test, which is gone when an
         # interrupt has unwound the test.
         watch = self.watch()
