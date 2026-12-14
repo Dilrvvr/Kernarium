@@ -437,7 +437,9 @@ libraries (`run_android_oldapp.py`).
 
 Framework, policy, and CTS fixes live in `patches/projects/` and `overlay/`.
 The product uses software KeyMint/gatekeeper, enforcing SELinux, no
-`system_other`, and no modules/DLKMs. Known non-defect CTS outcomes:
+`system_other`, and no modules/DLKMs. No remote key provisioning is configured
+(no server registers a software KeyMint), so KeyMint signs attestations with
+its own keys. Known non-defect CTS outcomes:
 
 - LineageOS `restricted_networking_mode` stays on by default (CTS runs set 0).
 - `HostsideVpnTests#testAutomaticOnOffKeepaliveModeClose`, `...NoClose`, and
