@@ -35,11 +35,15 @@ FEX, and no other framework carries FEXCore or the x86-64 engine
 `package-ios-frameworks.sh --runtimes x86_64` packages it. Framework names remain
 stable across patch releases and kernel commits, and each carries its kernel
 ELF in signed Mach-O `__TEXT`
-([architecture](../docs/architecture.md#memory-and-executable-code)). Packaging
-bundles each runtime's dSYM in its XCFramework (enriched with kernel ELF
-symbols by `scripts/kernel-dsym-symbols.py`) and strips the framework binary
-with `strip -S` so build-host debug-map paths do not ship while keeping the
-matching UUID.
+([architecture](../docs/architecture.md#memory-and-executable-code)). Its
+`Info.plist` records that kernel's full release (`KernariumKernelRelease`), from
+the accepted bundle's manifest; applications name the kernel from it.
+Packaging refuses a runtime that records another release than the kernel it
+embeds, and `scripts/check-embedded-artifacts.py` holds the record to the
+accepted bundle. Packaging bundles each runtime's dSYM in its XCFramework
+(enriched with kernel ELF symbols by `scripts/kernel-dsym-symbols.py`) and strips
+the framework binary with `strip -S` so build-host debug-map paths do not ship
+while keeping the matching UUID.
 
 Kernarium executes one run per launch on the `uml-launcher` thread, leaving the
 main thread to UIKit and MetalKit. Guest-initiated restarts reboot inside the

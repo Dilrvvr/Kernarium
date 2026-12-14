@@ -143,6 +143,17 @@ uml_add_tooling_test(
     TIMEOUT 240
 )
 
+# The x86_64 kernel is held to the application that embeds its runtime, which
+# is Deckarium, the same way.
+uml_add_tooling_test(
+    NAME andarium-embedded-artifacts-x86-kernel
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_check_embedded_artifacts.py
+        X86KernelTests
+    LABELS andarium;package
+    TIMEOUT 240
+)
+
 # The document pickers open the files a person picks as copies: no fileImporter
 # in the application, no document picker without `asCopy: true` outside
 # Shared/CopyDocumentPicker.swift, and each of its three call sites presents
