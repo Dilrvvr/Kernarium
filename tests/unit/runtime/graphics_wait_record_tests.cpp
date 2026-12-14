@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <string>
 #include <string_view>
@@ -83,7 +84,67 @@ public:
 	}
 	/* Every sample finds other frames than the one before it. */
 	bool varied{};
+	/* What a sweep of the driver's threads finds at a job: how many, and
+	 * the first of them. */
+	std::size_t busy{};
+	std::array<Peer, peer_limit> threads{};
+	unsigned sweeps{};
+
+	std::size_t sample_busy_queue_threads(
+		std::uint32_t, std::span<Peer> found) noexcept override
+	{
+		++sweeps;
+		for (std::size_t index = 0;
+		     index < busy && index < found.size() &&
+		     index < threads.size();
+		     ++index)
+			found[index] = threads[index];
+		return busy;
+	}
 };
+
+[[nodiscard]] Stack stack_of(
+	bool waiting, std::initializer_list<Frame> frames) noexcept
+{
+	Stack stack{};
+	stack.taken = true;
+	stack.waiting = waiting;
+	for (const Frame &frame : frames)
+		stack.frames[stack.count++] = frame;
+	return stack;
+}
+
+[[nodiscard]] Frame system_frame(std::uint64_t offset) noexcept
+{
+	return {"libsystem_kernel.dylib", offset, nullptr, 0, true};
+}
+
+[[nodiscard]] Frame driver_frame(
+	const char *symbol, std::uint64_t offset) noexcept
+{
+	return {"MesaGallium", offset, symbol, 0x10, false};
+}
+
+/* The service thread in a fence of one of the driver's queues. */
+[[nodiscard]] Stack queue_wait() noexcept
+{
+	return stack_of(true,
+		{system_frame(0x2000),
+			driver_frame("_util_queue_fence_wait", 0x110000),
+			driver_frame("staged_sync", 0x220000),
+			driver_frame("staged_flush", 0x330000),
+			{"KRuntime", 0x440000, "staged_create_fence",
+				0x40, false}});
+}
+
+/* A driver thread at work. */
+[[nodiscard]] Stack compiling(std::uint64_t at) noexcept
+{
+	return stack_of(false,
+		{driver_frame("kk_compile_shaders", at),
+			driver_frame("zink_draw", 0x550000),
+			driver_frame("staged_batch", 0x660000)});
+}
 
 [[nodiscard]] Stack two_frames() noexcept
 {
@@ -412,6 +473,9 @@ void a_long_call_is_kept_and_sampled_once()
 	call(2 * second);
 	require(scene.look() && scene.log.long_count() == 2 &&
 		!scene.log.long_call(1).stack.taken);
+	require(scene.text().find(" no stack was taken of this call\n") !=
+			std::string::npos,
+		scene.text());
 
 	for (unsigned extra = 0; extra < 2 * uml::platform::graphicsLongCalls;
 	     ++extra)
@@ -511,7 +575,7 @@ void a_deep_stack_keeps_what_is_not_the_systems()
 		"the record does not say what it left out");
 	require(slot.find("KosmicKrisp [image+0x101f]\n", listed + 1) ==
 			std::string::npos &&
-			slot.find("(waiting): in the same frames as last listed "
+			slot.find("(waiting): in the same frames as stack 1 "
 				  "above\n") != std::string::npos,
 		"a stack is listed twice");
 }
@@ -671,6 +735,382 @@ void an_entry_has_the_wall_time_it_happened_at()
 		text);
 }
 
+void a_queue_wait_takes_the_driver_threads_stacks()
+{
+	Scene scene;
+	scene.probe.stack = queue_wait();
+	scene.probe.busy = 1;
+	scene.probe.threads[0] = {Queue::threaded_context, compiling(0xaaa)};
+	scene.post();
+	(void)scene.look();
+	scene.figures.beginCall(GraphicsActivity::command, 0x207, 3);
+	require(scene.after(3 * second), "no record at 3 s");
+	const Record &first = scene.log.record(0);
+	require(first.peers.looked && first.peers.busy == 1 &&
+			first.peers.count == 1 &&
+			first.peers.found[0].stack.frames[0].offset == 0xaaa,
+		"the record lacks the thread it waited for");
+	/* The call that ends was sampled as it turned slow, both threads. */
+	scene.figures.endCall();
+	require(scene.look() && scene.log.long_count() == 1);
+	const LongCall &kept = scene.log.long_call(0);
+	require(kept.stack.taken && kept.peers.looked && kept.peers.count == 1,
+		"the slow call lacks the thread it waited for");
+
+	const std::string text = scene.text();
+	const std::size_t service =
+		text.find(" where the service thread was (waiting, stack 1), "
+			  "innermost first:\n");
+	const std::size_t worker =
+		text.find(" a driver thread at a job then, the threaded "
+			  "context's worker (running, stack 2), innermost "
+			  "first:\n  MesaGallium kk_compile_shaders+0x10 "
+			  "[image+0xaaa]\n");
+	require(service != std::string::npos && worker != std::string::npos &&
+			service < worker,
+		text);
+	/* The same frames again are pointed to. */
+	require(text.find(" where the service thread was (waiting): in the "
+			  "same frames as stack 1 above\n a driver thread at "
+			  "a job then, the threaded context's worker "
+			  "(running): in the same frames as stack 2 above\n") !=
+			std::string::npos,
+		text);
+}
+
+void a_queue_wait_with_no_thread_at_a_job_says_so()
+{
+	Scene scene;
+	scene.probe.stack = queue_wait();
+	scene.post();
+	(void)scene.look();
+	require(scene.after(3 * second));
+	require(scene.probe.sweeps == 1 && scene.log.record(0).peers.looked &&
+		scene.log.record(0).peers.count == 0);
+	const std::string text = scene.text();
+	require(text.find(" the thread it waited for: none of the driver's "
+			  "queue threads was found at a job\n") !=
+				std::string::npos &&
+			text.find("a driver thread at a job then") ==
+				std::string::npos,
+		text);
+}
+
+void only_a_queue_wait_takes_the_driver_threads()
+{
+	/* A compile on the service thread waits for another process. */
+	Scene scene;
+	scene.probe.stack = stack_of(true,
+		{system_frame(0x3000),
+			driver_frame("staged_library", 0x770000),
+			driver_frame("staged_sync", 0x880000)});
+	scene.probe.busy = 1;
+	scene.post();
+	(void)scene.look();
+	require(scene.after(3 * second));
+	require(scene.probe.sweeps == 0 && !scene.log.record(0).peers.looked);
+	require(scene.text().find("the thread it waited for") ==
+		std::string::npos);
+	Stack wait = queue_wait();
+	require(waits_for_queue(wait));
+	wait.frames[1] = driver_frame("_util_queue_fence_wait_timeout", 0x1);
+	require(waits_for_queue(wait));
+	wait.taken = false;
+	require(!waits_for_queue(wait));
+}
+
+/* With its queue full the service thread waits for room, behind the worker. */
+void a_wait_for_room_in_a_queue_takes_the_driver_threads()
+{
+	Scene scene;
+	scene.probe.stack = stack_of(true,
+		{system_frame(0x2000), driver_frame("cnd_wait", 0x10000),
+			driver_frame("util_queue_add_job_locked", 0x20000),
+			driver_frame("staged_flush", 0x330000)});
+	scene.probe.busy = 1;
+	scene.probe.threads[0] = {Queue::threaded_context, compiling(0x1000)};
+	scene.post();
+	(void)scene.look();
+	require(scene.after(3 * second));
+	require(scene.probe.sweeps == 1 && scene.log.record(0).peers.looked);
+	require(scene.text().find(" a driver thread at a job then, the threaded"
+				  " context's worker") != std::string::npos,
+		scene.text());
+}
+
+/* A thread only passing through the enqueue waits for nobody: running in it,
+ * woken in its condition wait, or blocked in an allocation or a thread's
+ * creation inside it. */
+void passing_through_an_enqueue_takes_no_driver_threads()
+{
+	const Frame enqueue =
+		driver_frame("util_queue_add_job_locked", 0x20000);
+	const Frame flush = driver_frame("staged_flush", 0x330000);
+	const Frame condition = driver_frame("cnd_wait", 0x10000);
+	const Frame allocation{
+		"libsystem_malloc.dylib", 0x4000, "calloc", 0x10, true};
+	const Stack passing[] = {
+		stack_of(false, {enqueue, flush}),
+		stack_of(false, {condition, enqueue, flush}),
+		stack_of(true,
+			{system_frame(0x2000), allocation, enqueue, flush}),
+		stack_of(true,
+			{system_frame(0x2000),
+				driver_frame("staged_thread_create", 0x30000),
+				enqueue, flush}),
+		/* The condition wait has to be inside the enqueue. */
+		stack_of(true,
+			{system_frame(0x2000), enqueue, condition, flush}),
+	};
+	for (const Stack &stack : passing) {
+		Scene scene;
+		scene.probe.stack = stack;
+		scene.probe.busy = 1;
+		scene.probe.threads[0] = {
+			Queue::threaded_context, compiling(0x1000)};
+		scene.post();
+		(void)scene.look();
+		require(scene.after(3 * second));
+		require(scene.probe.sweeps == 0 &&
+				!scene.log.record(0).peers.looked,
+			scene.text());
+		require(scene.text().find("thread it waited for") ==
+					std::string::npos &&
+				scene.text().find("a driver thread at a job") ==
+					std::string::npos,
+			scene.text());
+	}
+}
+
+/* A slot with room for the service thread's stack but not for the driver
+ * threads' says that theirs were left out; one with less says so of both. */
+void a_full_slot_keeps_the_service_threads_stack_first()
+{
+	Scene scene;
+	scene.probe.stack = queue_wait();
+	scene.probe.busy = 1;
+	Stack work = compiling(0x1000);
+	for (; work.count < peer_frame_limit; ++work.count)
+		work.frames[work.count] = driver_frame(
+			"staged_compile_of_a_long_named_variant0",
+			0x400000 + work.count);
+	scene.probe.threads[0] = {Queue::threaded_context, work};
+	scene.figures.beginCall(GraphicsActivity::command, 0x207, 7);
+	require(!scene.after(graphicsLongCallNs));
+	scene.figures.endCall();
+	require(scene.look());
+	bool service_alone = false;
+	bool neither = false;
+	for (std::size_t size = slot_bytes; size >= 512; size -= 16) {
+		std::string slot(size, '\0');
+		slot.resize(scene.log.format(
+			slot.data(), slot.size(), 1'700'000'000, 1'700'000'100));
+		const bool service = slot.find(" where the service thread was") !=
+			std::string::npos;
+		if (slot.find(" the stacks of the driver's threads at a job were"
+			      " left out for room\n") != std::string::npos) {
+			require(service &&
+					slot.find(" a driver thread at a job") ==
+						std::string::npos,
+				slot);
+			service_alone = true;
+		}
+		if (slot.find(" the stacks taken here were left out for room\n") !=
+			std::string::npos) {
+			require(!service, slot);
+			neither = true;
+		}
+	}
+	require(service_alone && neither);
+}
+
+void more_threads_at_a_job_than_are_kept_are_counted()
+{
+	Scene scene;
+	scene.probe.stack = queue_wait();
+	scene.probe.busy = 5;
+	scene.probe.threads[0] = {Queue::threaded_context, compiling(0xaaa)};
+	scene.probe.threads[1] = {Queue::submit, compiling(0xbbb)};
+	scene.post();
+	(void)scene.look();
+	require(scene.after(3 * second));
+	const std::string text = scene.text();
+	require(scene.log.record(0).peers.count == peer_limit &&
+			text.find(", the driver's submit thread (running") !=
+				std::string::npos &&
+			text.find(" and 3 more driver threads at a job, not "
+				  "listed\n") != std::string::npos,
+		text);
+}
+
+void the_queue_threads_are_told_apart_by_name()
+{
+	require(queue_of("Andarium:gdrv0") == Queue::threaded_context);
+	require(queue_of("gdrv0") == Queue::threaded_context);
+	require(queue_of("a:b:gdrv12") == Queue::threaded_context);
+	require(queue_of("Andarium:zfq0") == Queue::submit);
+	require(queue_of("Andarium:zcfq3") == Queue::pipeline_cache);
+	require(queue_of("zcq0") == Queue::pipeline_cache);
+	for (const std::string_view other : {"", "gdrv", "gdrv0x", "xgdrv0",
+		     "Andarium:disk$0", "uml-gpu-watch", "zfq:"})
+		require(!queue_of(other), "a thread of no queue");
+}
+
+void a_queue_thread_is_at_a_job_past_its_wait_for_the_next()
+{
+	const std::array<Frame, 6> idle{system_frame(1), system_frame(2),
+		driver_frame("cnd_wait", 3),
+		driver_frame("util_queue_thread_func", 4),
+		driver_frame("impl_thrd_routine", 5), system_frame(6)};
+	require(!at_a_job(idle), "a waiting queue thread is at a job");
+	const std::array<Frame, 5> working{system_frame(1),
+		driver_frame("kk_compile_shaders", 2),
+		driver_frame("staged_batch", 3),
+		driver_frame("util_queue_thread_func", 4),
+		driver_frame("impl_thrd_routine", 5)};
+	require(at_a_job(working), "a compiling thread is at no job");
+	/* A thread that waits for a fence inside its job is at one. */
+	const std::array<Frame, 4> fenced{system_frame(1),
+		driver_frame("_util_queue_fence_wait", 2),
+		driver_frame("staged_batch", 3),
+		driver_frame("util_queue_thread_func", 4)};
+	require(at_a_job(fenced));
+	/* Without names nothing is told, unless the walk could not reach the
+	 * loop. */
+	std::array<Frame, stack_walk_limit> deep{};
+	for (std::size_t index = 0; index < deep.size(); ++index)
+		deep[index] = system_frame(index + 1);
+	require(!at_a_job(std::span{deep}.first(deep.size() - 1)));
+	require(at_a_job(deep), "a walk cut short is at no job");
+
+	/* The record keeps a job's frames without the loop and below. */
+	const Stack kept = peer_stack(working, false);
+	require(kept.taken && !kept.waiting && kept.count == 3 &&
+		kept.frames[2].offset == 3 && kept.omitted == 0);
+	/* A compile deep in the system's libraries keeps what asked for it. */
+	std::array<Frame, 40> compile{};
+	for (std::size_t index = 0; index < compile.size(); ++index)
+		compile[index] = index < 20 ?
+			system_frame(index) :
+			driver_frame(index == 39 ? "util_queue_thread_func" :
+						   "kk_compile_shaders",
+				index);
+	const Stack deeper = peer_stack(compile, true);
+	require(deeper.count == peer_frame_limit &&
+		deeper.gap_at == peer_head_frames &&
+		deeper.omitted == 20 - peer_head_frames &&
+		deeper.frames[peer_head_frames].offset == 20);
+}
+
+void a_call_about_to_turn_slow_is_looked_at_when_it_does()
+{
+	Scene scene;
+	scene.figures.beginCall(GraphicsActivity::command, 0x207, 3);
+	const std::uint64_t began = fake_now;
+	require(!scene.look() && scene.log.due_ns() == 0, "a young call");
+	require(!scene.after(graphicsLongCallNs - sample_lead_ns - 1));
+	require(scene.log.due_ns() == 0, "a look asked for too soon");
+	require(!scene.after(1));
+	require(scene.log.due_ns() == began + graphicsLongCallNs);
+	require(scene.probe.samples == 0, "a call that is not slow was sampled");
+	require(!scene.after(sample_lead_ns));
+	require(scene.probe.samples == 1 && scene.log.due_ns() == 0);
+	scene.figures.endCall();
+	require(scene.look() && scene.log.long_call(0).stack.taken);
+}
+
+void a_slow_call_keeps_its_stack_when_the_next_is_sampled_first()
+{
+	Scene scene;
+	scene.probe.varied = true;
+	scene.figures.beginCall(GraphicsActivity::command, 0x207, 3);
+	require(!scene.after(graphicsLongCallNs));
+	scene.figures.endCall();
+	/* The watch is late: the next call is slow already when it looks. */
+	scene.figures.beginCall(GraphicsActivity::command, 0x105, 3);
+	require(scene.after(graphicsLongCallNs));
+	require(scene.probe.samples == 2 && scene.log.long_count() == 1 &&
+		scene.log.long_call(0).stack.taken &&
+		scene.log.long_call(0).stack.frames[0].offset == 1);
+}
+
+/* A session as long calls make them: waits in the same frames, compiles in
+ * deep stacks that differ at the top, all in the slot with their stacks. */
+void the_slot_fits_the_stacks_of_a_long_session()
+{
+	static const char *const names[] = {
+		"_ZN6staged7Service15serveOneRequestEiRKNSt3__16atomicIbEExxxxxxxxxx",
+		"_ZN6staged6Device15handleOneCommandENSt3__14spanIKhLmxxxxxxxxxx",
+		"_ZN6staged8Renderer16finishOneRequestEjjyxxxxxxxxx"};
+	const auto service = [] {
+		Stack stack = queue_wait();
+		for (std::size_t index = 0; index < 12; ++index)
+			stack.frames[stack.count++] = {"KRuntime_Android_6_18_4K",
+				0x800000 + index, names[index % 3], 0x100, false};
+		return stack;
+	}();
+	const auto work = [](std::uint64_t at) {
+		Stack stack{};
+		stack.taken = true;
+		stack.count = peer_frame_limit;
+		for (std::size_t index = 0; index < stack.count; ++index)
+			stack.frames[index] = {"KosmicKrisp",
+				index < 4 ? at + index : 0xe0000 + index,
+				"staged_compile_of_a_long_named_variant0", 0x100,
+				false};
+		return stack;
+	};
+	Scene scene;
+	scene.probe.stack = service;
+	scene.probe.busy = 1;
+	for (std::uint64_t stall = 0; stall < 2; ++stall) {
+		scene.probe.threads[0] = {Queue::threaded_context,
+			work(0x1000 * (stall + 1))};
+		scene.post();
+		(void)scene.look();
+		scene.figures.beginCall(GraphicsActivity::command, 0x207, 7);
+		require(scene.after(3 * second));
+		scene.figures.endCall();
+		(void)scene.look();
+		scene.answer();
+		(void)scene.after(millisecond);
+	}
+	for (std::uint64_t call = 0; call < 6; ++call) {
+		scene.probe.threads[0] = {Queue::threaded_context,
+			work(0x10000 * (call + 1))};
+		scene.figures.beginCall(GraphicsActivity::command, 0x207, 7);
+		require(!scene.after(graphicsLongCallNs));
+		fake_now += second;
+		scene.figures.endCall();
+		require(scene.look());
+	}
+	const std::string text = scene.text();
+	require(scene.log.long_count() == uml::platform::graphicsLongCalls &&
+			text.find("left out for room") == std::string::npos &&
+			text.find("no stack was taken") == std::string::npos,
+		text);
+	std::size_t stacks = 0;
+	for (std::size_t at = text.find(" where the service thread was");
+	     at != std::string::npos;
+	     at = text.find(" where the service thread was", at + 1))
+		++stacks;
+	/* The two records with stacks, and the eight slow calls. */
+	require(stacks == 10, text);
+
+	/* A slot with no room says what it left out, and keeps every call. */
+	std::string small(4096, '\0');
+	small.resize(scene.log.format(
+		small.data(), small.size(), 1'700'000'000, 1'700'000'100));
+	require(small.find(" the stacks taken here were left out for room\n") !=
+			std::string::npos,
+		small);
+	std::size_t slow = 0;
+	for (std::size_t at = small.find("\nslow call: ");
+	     at != std::string::npos; at = small.find("\nslow call: ", at + 1))
+		++slow;
+	require(slow == scene.log.long_count(), small);
+}
+
 /* The same text whatever the machine: Andarium's parser reads the golden
  * file. */
 std::string golden_text()
@@ -697,6 +1137,9 @@ std::string golden_text()
 	scene.figures.endReclaim();
 	scene.figures.noteErrorReply(0x1205);
 	hold_fence(scene, 40);
+	scene.probe.stack = queue_wait();
+	scene.probe.busy = 1;
+	scene.probe.threads[0] = {Queue::threaded_context, compiling(0xaaa)};
 	require(scene.after(13 * second));
 	release_fence(scene, GraphicsRetirement::signalled);
 	scene.answer();
@@ -964,13 +1407,25 @@ int main(int argc, char **argv)
 		a_kick_nobody_reads_keeps_the_watch_looking();
 		the_service_call_is_named_with_its_time();
 		a_long_call_is_kept_and_sampled_once();
+		a_queue_wait_takes_the_driver_threads_stacks();
+		a_queue_wait_with_no_thread_at_a_job_says_so();
+		only_a_queue_wait_takes_the_driver_threads();
+		a_wait_for_room_in_a_queue_takes_the_driver_threads();
+		passing_through_an_enqueue_takes_no_driver_threads();
+		a_full_slot_keeps_the_service_threads_stack_first();
+		more_threads_at_a_job_than_are_kept_are_counted();
+		the_queue_threads_are_told_apart_by_name();
+		a_queue_thread_is_at_a_job_past_its_wait_for_the_next();
+		a_call_about_to_turn_slow_is_looked_at_when_it_does();
+		a_slow_call_keeps_its_stack_when_the_next_is_sampled_first();
+		the_slot_fits_the_stacks_of_a_long_session();
 		a_restarted_guest_begins_a_record_of_its_own();
 		a_new_connection_does_not_give_the_last_ones_position();
 		a_record_closed_over_a_write_says_so();
 		an_entry_has_the_wall_time_it_happened_at();
 		only_the_first_stall_and_the_newest_records_are_kept();
 		a_deep_stack_keeps_what_is_not_the_systems();
-	the_slot_holds_whole_entries_and_no_more();
+		the_slot_holds_whole_entries_and_no_more();
 		the_figures_wake_a_parked_watch();
 		a_look_never_mixes_two_writes();
 		an_interrupt_the_guest_did_not_take_is_a_wait();

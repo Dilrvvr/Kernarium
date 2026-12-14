@@ -12,6 +12,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach/mach.h>
+#include <optional>
 #include <poll.h>
 #include <pthread.h>
 #include <pthread/qos.h>
@@ -36,6 +37,7 @@ constexpr unsigned quiet_looks_to_park = 8;
 
 constexpr uintptr_t timer_event = 1;
 constexpr uintptr_t wake_event = 2;
+constexpr uintptr_t due_event = 3;
 
 /* A return address may carry a pointer signature. */
 [[nodiscard]] std::uint64_t strip_signature(std::uint64_t address) noexcept
@@ -54,7 +56,9 @@ constexpr uintptr_t wake_event = 2;
 
 /* The return addresses of the thread's frames, innermost first: what it is
  * stopped at, its link register and then each saved one. No lock is taken and
- * nothing allocated while the thread is held. */
+ * nothing allocated while the thread is held, and no more frames are read than
+ * a walk has room for, whatever the chain holds. A recursion fills the walk
+ * with one address, so that it still ends inside it. */
 [[nodiscard]] std::size_t frames_of(thread_act_t thread,
 	std::array<std::uint64_t, graphics_wait::stack_walk_limit> &addresses)
 	noexcept
@@ -72,17 +76,19 @@ constexpr uintptr_t wake_event = 2;
 	if (thread_get_state(thread, ARM_THREAD_STATE64,
 		    reinterpret_cast<thread_state_t>(&state), &words) ==
 	    KERN_SUCCESS) {
-		const auto keep = [&](std::uint64_t address) noexcept {
-			if (address != 0 && count < addresses.size() &&
-			    (count == 0 || addresses[count - 1] != address))
-				addresses[count++] = address;
-		};
-		keep(arm_thread_state64_get_pc(state));
-		keep(strip_signature(arm_thread_state64_get_lr(state)));
+		const std::uint64_t pc = arm_thread_state64_get_pc(state);
+		const std::uint64_t lr =
+			strip_signature(arm_thread_state64_get_lr(state));
+		if (pc != 0)
+			addresses[count++] = pc;
+		if (lr != 0 && lr != pc)
+			addresses[count++] = lr;
 		auto frame = static_cast<std::uintptr_t>(
 			arm_thread_state64_get_fp(state));
-		while (count < addresses.size() && frame != 0 &&
-		       (frame & 0xf) == 0) {
+		for (std::size_t steps = 0; steps < addresses.size() &&
+		     count < addresses.size() && frame != 0 &&
+		     (frame & 0xf) == 0;
+		     ++steps) {
 			std::uint64_t record[2] = {};
 			vm_size_t read = 0;
 			if (vm_read_overwrite(mach_task_self(), frame,
@@ -91,7 +97,13 @@ constexpr uintptr_t wake_event = 2;
 				    &read) != KERN_SUCCESS ||
 			    read != sizeof record)
 				break;
-			keep(strip_signature(record[1]));
+			const std::uint64_t saved = strip_signature(record[1]);
+			if (saved == 0)
+				break;
+			/* The first record can hold what the link register
+			 * still does. */
+			if (steps != 0 || saved != lr)
+				addresses[count++] = saved;
 			if (record[0] <= frame)
 				break;
 			frame = static_cast<std::uintptr_t>(record[0]);
@@ -135,6 +147,84 @@ constexpr std::uint64_t symbol_reach = 0x10000;
 	return frame;
 }
 
+/* The frames a sweep of the threads has described: the idle threads of the
+ * driver's queues stop at the same addresses, and describing one searches its
+ * image's symbols. */
+class Described final {
+public:
+	[[nodiscard]] graphics_wait::Frame of(std::uint64_t address) noexcept
+	{
+		for (std::size_t index = 0; index < count_; ++index)
+			if (addresses_[index] == address)
+				return frames_[index];
+		const graphics_wait::Frame frame = describe(address);
+		if (count_ < addresses_.size()) {
+			addresses_[count_] = address;
+			frames_[count_++] = frame;
+		}
+		return frame;
+	}
+
+private:
+	static constexpr std::size_t capacity = 96;
+	std::array<std::uint64_t, capacity> addresses_{};
+	std::array<graphics_wait::Frame, capacity> frames_{};
+	std::size_t count_{};
+};
+
+using Walked = std::array<graphics_wait::Frame, graphics_wait::stack_walk_limit>;
+
+/* The walk of `target`, described, and whether it waited when it was sampled;
+ * no frames where it cannot be read. */
+[[nodiscard]] std::size_t walk_of(thread_act_t target, Described &described,
+	Walked &walked, bool &waiting) noexcept
+{
+	thread_basic_info_data_t basic{};
+	mach_msg_type_number_t words = THREAD_BASIC_INFO_COUNT;
+	if (thread_info(target, THREAD_BASIC_INFO,
+		    reinterpret_cast<thread_info_t>(&basic), &words) !=
+	    KERN_SUCCESS)
+		return 0;
+	waiting = basic.run_state != TH_STATE_RUNNING;
+	std::array<std::uint64_t, graphics_wait::stack_walk_limit> addresses{};
+	const std::size_t count = frames_of(target, addresses);
+	/* dladdr takes the loader's lock, so only after the thread runs
+	 * again. */
+	for (std::size_t index = 0; index < count; ++index)
+		walked[index] = described.of(addresses[index]);
+	return count;
+}
+
+[[nodiscard]] std::optional<graphics_wait::Queue> queue_of_thread(
+	thread_act_t thread) noexcept
+{
+	thread_extended_info_data_t extended{};
+	mach_msg_type_number_t words = THREAD_EXTENDED_INFO_COUNT;
+	if (thread_info(thread, THREAD_EXTENDED_INFO,
+		    reinterpret_cast<thread_info_t>(&extended), &words) !=
+	    KERN_SUCCESS)
+		return std::nullopt;
+	return graphics_wait::queue_of({extended.pth_name,
+		strnlen(extended.pth_name, sizeof(extended.pth_name))});
+}
+
+/* Keeps `peer` in the order of the queues, the threads of one queue in the
+ * order they were found. */
+void keep_peer(std::span<graphics_wait::Peer> found, std::size_t &kept,
+	const graphics_wait::Peer &peer) noexcept
+{
+	std::size_t at = kept;
+	while (at > 0 && peer.queue < found[at - 1].queue)
+		--at;
+	if (at >= found.size())
+		return;
+	for (std::size_t index = std::min(kept, found.size() - 1); index > at;
+	     --index)
+		found[index] = found[index - 1];
+	found[at] = peer;
+	kept = std::min(kept + 1, found.size());
+}
+
 class HostProbe final : public graphics_wait::Probe {
 public:
 	bool kick_pending(int descriptor) noexcept override
@@ -157,28 +247,57 @@ public:
 	{
 		graphics_wait::Stack stack{};
 		const auto target = static_cast<thread_act_t>(thread);
-		thread_basic_info_data_t basic{};
-		mach_msg_type_number_t words = THREAD_BASIC_INFO_COUNT;
-		if (target == pthread_mach_thread_np(pthread_self()) ||
-		    thread_info(target, THREAD_BASIC_INFO,
-			    reinterpret_cast<thread_info_t>(&basic), &words) !=
-			    KERN_SUCCESS)
+		if (target == pthread_mach_thread_np(pthread_self()))
 			return stack;
-		std::array<std::uint64_t, graphics_wait::stack_walk_limit>
-			addresses{};
-		const std::size_t count = frames_of(target, addresses);
+		Described described;
+		Walked walked{};
+		bool waiting = false;
+		const std::size_t count =
+			walk_of(target, described, walked, waiting);
 		if (count == 0)
 			return stack;
 		stack.taken = true;
-		stack.waiting = basic.run_state != TH_STATE_RUNNING;
-		/* dladdr takes the loader's lock, so only after the thread runs
-		 * again. */
-		std::array<graphics_wait::Frame, graphics_wait::stack_walk_limit>
-			walked{};
-		for (std::size_t index = 0; index < count; ++index)
-			walked[index] = describe(addresses[index]);
+		stack.waiting = waiting;
 		graphics_wait::keep_frames(stack, std::span{walked}.first(count));
 		return stack;
+	}
+
+	std::size_t sample_busy_queue_threads(std::uint32_t waiter,
+		std::span<graphics_wait::Peer> found) noexcept override
+	{
+		thread_act_array_t threads{};
+		mach_msg_type_number_t total = 0;
+		if (task_threads(mach_task_self(), &threads, &total) !=
+		    KERN_SUCCESS)
+			return 0;
+		const auto self = pthread_mach_thread_np(pthread_self());
+		Described described;
+		Walked walked{};
+		std::size_t busy = 0;
+		std::size_t kept = 0;
+		for (mach_msg_type_number_t index = 0; index < total; ++index) {
+			const thread_act_t thread = threads[index];
+			const auto queue = thread != self && thread != waiter ?
+				queue_of_thread(thread) : std::nullopt;
+			if (queue) {
+				bool waiting = false;
+				const std::size_t count = walk_of(
+					thread, described, walked, waiting);
+				const auto frames = std::span{walked}.first(count);
+				if (graphics_wait::at_a_job(frames)) {
+					keep_peer(found, kept,
+						{*queue,
+							graphics_wait::peer_stack(
+								frames, waiting)});
+					++busy;
+				}
+			}
+			(void)mach_port_deallocate(mach_task_self(), thread);
+		}
+		(void)vm_deallocate(mach_task_self(),
+			reinterpret_cast<vm_address_t>(threads),
+			total * sizeof(thread_act_t));
+		return busy;
 	}
 };
 
@@ -218,6 +337,19 @@ struct GraphicsWaitWatch::State final {
 		struct kevent event {};
 		EV_SET(&event, timer_event, EVFILT_TIMER,
 			armed ? EV_ADD : EV_DELETE, 0, look_period_ms, nullptr);
+		change(event);
+	}
+
+	/* A look of its own at `due_ns`, on the figures' clock, for a call that
+	 * turns slow then. */
+	void arm_due(std::uint64_t due_ns) const noexcept
+	{
+		const std::uint64_t now = figures.now();
+		const std::uint64_t wait = due_ns > now ? due_ns - now : 0;
+		struct kevent event {};
+		EV_SET(&event, due_event, EVFILT_TIMER, EV_ADD | EV_ONESHOT,
+			NOTE_USECONDS | NOTE_CRITICAL,
+			static_cast<intptr_t>(wait / 1000 + 1), nullptr);
 		change(event);
 	}
 
@@ -268,6 +400,8 @@ struct GraphicsWaitWatch::State final {
 			const std::uint64_t seen = figures.activityCount();
 			if (log.look(figures.now(), figures, probe))
 				write();
+			if (log.due_ns() != 0)
+				arm_due(log.due_ns());
 			quiet_looks = log.quiet() ? quiet_looks + 1 : 0;
 			if (quiet_looks < quiet_looks_to_park)
 				continue;

@@ -6,7 +6,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
+#include <string_view>
 
 namespace uml::runtime::graphics_wait {
 
@@ -24,6 +26,10 @@ namespace uml::runtime::graphics_wait {
  * The text is plain words with units, for a reader who has the record alone.
  * Every record and long call may carry the service thread's stack: function
  * names where the images keep them, and image offsets for the build's symbols.
+ * A service thread that waits on a fence of one of the driver's queues, or for
+ * room in one, waits for another thread, so the stacks of the driver's queue threads that are at
+ * a job follow, or a line saying that none was found. A stack the slot has no
+ * room for, or that was never taken, is said to be so.
  *
  * Everything here is arithmetic on its arguments and on the figures
  * (platform/graphics_wait_figures.hpp): what it cannot read from them it asks
@@ -38,6 +44,15 @@ inline constexpr std::size_t stack_walk_limit = 64;
 inline constexpr std::size_t stack_frame_limit = 20;
 /* The innermost frames kept when system frames have to be left out. */
 inline constexpr std::size_t stack_head_frames = 6;
+/* The driver threads whose stacks a sample keeps, and the frames of each: the
+ * innermost two or three say what such a thread is blocked on, and below the
+ * queue's own loop every one of them is the same. */
+inline constexpr std::size_t peer_limit = 2;
+inline constexpr std::size_t peer_frame_limit = 14;
+inline constexpr std::size_t peer_head_frames = 3;
+/* How long before a call turns slow a look asks for one of its own when it
+ * does, so that a call that ends before the next periodic look is sampled. */
+inline constexpr std::uint64_t sample_lead_ns = 500'000'000ULL;
 /* The records of the session's first stall are kept, and the newest of the
  * later ones. */
 inline constexpr std::size_t first_stall_records = 3;
@@ -71,8 +86,55 @@ struct Stack final {
 };
 
 /* Keeps of a walked stack what the record has room for: the innermost
- * frames, and always the first that is not the system's with its callers. */
-void keep_frames(Stack &stack, std::span<const Frame> walked) noexcept;
+ * `head` frames, and always the first that is not the system's with its
+ * callers, `limit` frames in all. */
+void keep_frames(Stack &stack, std::span<const Frame> walked,
+	std::size_t head = stack_head_frames,
+	std::size_t limit = stack_frame_limit) noexcept;
+
+/* The queues of the driver whose threads the service thread can wait for, in
+ * the order their threads are kept. */
+enum class Queue : std::uint8_t {
+	/* The threaded context's worker, which runs the context's calls. */
+	threaded_context,
+	/* The thread that submits to the GPU. */
+	submit,
+	/* The threads that read and write the pipeline cache. */
+	pipeline_cache,
+};
+
+/* Which queue a thread of this name serves; nothing where it is none of them.
+ * Mesa names a queue's thread after the process, the queue and a number. */
+[[nodiscard]] std::optional<Queue> queue_of(std::string_view name) noexcept;
+
+/* Whether a queue thread is past its wait for the next job, from its whole
+ * walk, innermost first. A walk that names no queue loop tells nothing, unless
+ * it is as long as a walk can be and so did not reach the loop. */
+[[nodiscard]] bool at_a_job(std::span<const Frame> walked) noexcept;
+
+/* A queue thread's walk as the record keeps it: without the queue's loop and
+ * what is below it. */
+[[nodiscard]] Stack peer_stack(
+	std::span<const Frame> walked, bool waiting) noexcept;
+
+/* Whether a thread waits on a fence of one of the driver's queues or for room
+ * in one, and so for another thread. */
+[[nodiscard]] bool waits_for_queue(const Stack &stack) noexcept;
+
+struct Peer final {
+	Queue queue{};
+	Stack stack{};
+};
+
+/* The driver's threads found at a job while the sampled thread waited. */
+struct Peers final {
+	/* The thread waited for a queue, so the threads were looked for. */
+	bool looked{};
+	/* How many were at a job, and how many of them are in `found`. */
+	std::size_t busy{};
+	std::size_t count{};
+	std::array<Peer, peer_limit> found{};
+};
 
 /* What the record asks of the host. */
 class Probe {
@@ -87,6 +149,11 @@ public:
 	[[nodiscard]] virtual std::int64_t wall_ms() noexcept = 0;
 	/* The stack of the thread whose Mach port this is. */
 	[[nodiscard]] virtual Stack sample(std::uint32_t thread) noexcept = 0;
+	/* The driver's queue threads, other than `waiter`, that are at a job,
+	 * the threaded context's before the rest: how many there are, with the
+	 * stacks of the first `found` has room for. */
+	[[nodiscard]] virtual std::size_t sample_busy_queue_threads(
+		std::uint32_t waiter, std::span<Peer> found) noexcept = 0;
 
 protected:
 	~Probe() = default;
@@ -122,6 +189,7 @@ struct Record final {
 		retired{};
 	int pressure{};
 	Stack stack{};
+	Peers peers{};
 };
 
 struct LongCall final {
@@ -129,6 +197,7 @@ struct LongCall final {
 	/* The wall clock when it ended. */
 	std::int64_t ended_utc_ms{};
 	Stack stack{};
+	Peers peers{};
 };
 
 class Log final {
@@ -155,6 +224,14 @@ public:
 	[[nodiscard]] bool close(std::uint64_t now_ns,
 		const ::uml::platform::GraphicsWaitFigures &figures,
 		Probe &probe) noexcept;
+
+	/* When the next look is wanted besides the periodic ones, on the figures'
+	 * clock: the call in progress turns slow then; 0 when none is about
+	 * to. */
+	[[nodiscard]] std::uint64_t due_ns() const noexcept
+	{
+		return due_ns_;
+	}
 
 	/* Whether the last look found nothing to wait for, so that no time can
 	 * pass into a record until something happens. */
@@ -222,6 +299,8 @@ private:
 	/* The call in progress that was sampled, by its start. */
 	std::uint64_t sampled_start_{};
 	Stack sampled_{};
+	Peers sampled_peers_{};
+	std::uint64_t due_ns_{};
 	std::uint64_t long_seen_{};
 	std::array<LongCall, ::uml::platform::graphicsLongCalls> long_{};
 	std::uint64_t long_total_{};
