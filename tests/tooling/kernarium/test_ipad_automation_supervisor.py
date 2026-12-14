@@ -32,6 +32,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from automation_fakes import FakeDevice, guard_device_tools  # noqa: E402
+import system_processes  # noqa: E402
 
 
 SCRIPT = Path(__file__).resolve().parents[3] / "Kernarium/scripts/ipad-automation.py"
@@ -537,6 +538,64 @@ class RecordedProcessTests(unittest.TestCase):
         with mock.patch.object(self.device, "live_processes", side_effect=failing):
             self.device.reap()
         self.assertEqual(watch.wait(timeout=10), -signal.SIGKILL)
+
+    def test_a_record_of_another_layout_is_refused_and_nothing_is_signalled(self) -> None:
+        # On another layout the pids, parents and groups read are other fields,
+        # and the cleanup signals by them.
+        watch = self.watch()
+        (self.directory / "watch.lock").write_text(
+            json.dumps({"pid": watch.pid, "start": "", "device": self.device.udid}) + "\n"
+        )
+        size = system_processes._RECORD
+        other = (
+            ("_RECORD", size - 8, f"one record is {size} bytes, not {size - 8}"),
+            ("_RECORD", size + 8, f"one record is {size} bytes, not {size + 8}"),
+            ("_PID", 44, "its pid is"),
+            ("_PPID", 556, "its parent is"),
+            ("_PGID", 568, "its group is"),
+            ("_STAT", 37, "its status is"),
+            ("_STARTTIME", 8, "its start time is"),
+            ("_COMM", 244, "its name is"),
+        )
+        self.addCleanup(system_processes._check_layout.cache_clear)
+        for constant, value, named in other:
+            system_processes._check_layout.cache_clear()
+            with (
+                self.subTest(constant=constant, value=value),
+                mock.patch.object(system_processes, constant, value),
+                mock.patch("os.kill") as kill,
+                mock.patch("os.killpg") as killpg,
+            ):
+                with self.assertRaisesRegex(system_processes.LayoutError, named):
+                    self.device.cleanup()
+                # The recorded pids, after a census that failed otherwise.
+                with (
+                    mock.patch.object(self.device, "live_processes", side_effect=OSError),
+                    self.assertRaisesRegex(system_processes.LayoutError, named),
+                ):
+                    self.device.reap()
+                kill.assert_not_called()
+                killpg.assert_not_called()
+        self.assertIsNone(watch.poll())
+
+    def test_a_listing_that_ends_inside_a_record_is_refused(self) -> None:
+        watch = self.watch()  # its census has made the check of one record
+        read = system_processes._read
+
+        def short(name, buffer, size):
+            done = read(name, buffer, size)
+            if done and buffer is not None:
+                size.value -= 1
+            return done
+
+        with (
+            mock.patch.object(system_processes, "_read", short),
+            mock.patch("os.kill") as kill,
+        ):
+            with self.assertRaisesRegex(system_processes.LayoutError, "not a whole number"):
+                self.device.cleanup()
+            kill.assert_not_called()
+        self.assertIsNone(watch.poll())
 
     def test_the_census_starts_no_program(self) -> None:
         # A listing program that has to be started and given a bound does not
