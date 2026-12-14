@@ -1023,6 +1023,16 @@ class LintCases(RepoCase):
         self.linter("python", "--refresh", expected=1, text="case.py:1: F401:")
         self.assertEqual((self.repo / self.BASELINE).read_text(), contents)
 
+    def test_grown_baseline_is_reported_before_a_lint_that_fails(self):
+        self.put("case.py", "import math\n")
+        self.stage_and_commit("Add unused import", "case.py")
+        contents = self.enroll()
+        self.put("ruff.toml", "not a configuration\n")
+        self.linter("python", expected=1, text="ruff.toml")
+        self.put(self.BASELINE, contents.replace("\t1\n", "\t2\n"))
+        for option in ((), ("--refresh",)):
+            self.linter("python", *option, expected=1, text="working baseline grew")
+
     def test_baseline_rejects_path_columns(self):
         for path in ("/outside.py", "../outside.py"):
             self.put(self.BASELINE, f"{path}\tF401\t{'0' * 64}\t1\n")

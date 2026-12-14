@@ -587,13 +587,19 @@ struct MediaBridgeAdbTests {
     @Test func aWriteThatIsNoLongerWantedWhenItsTurnComesIsNotSentAndFreesTheFlow() async throws {
         // A clock that stands still: the writes' waits end by the peer alone.
         let clock = Clock()
+        let waiting = WriterWait()
         let chunks = FrameBox()
         let adbd = FakeAdbd(services: [Self.service: { stream in
             while let chunk = try stream.receive() { chunks.add(chunk) }
-        }], limit: nil)
+        }])
         defer { adbd.shutdown() }
         let shell = try AdbInteractiveShell(
-            connection: connect(adbd), command: MediaBridgeProtocol.startCommand(), clock: { clock.value })
+            connection: connect(adbd), command: MediaBridgeProtocol.startCommand(),
+            clock: {
+                waiting.look()
+                return clock.value
+            })
+        adbd.disarm()
         // The first write's acknowledgement is not taken in until the reader runs: the second waits.
         try shell.writeStdin(Data([1]), wait: .seconds(2))
         let wanted = Switch(true)
@@ -603,23 +609,23 @@ struct MediaBridgeAdbTests {
             let result = try? shell.writeStdin(Data([2]), wait: .seconds(15), admit: { admitted.set(true); return wanted.value })
             outcome.add(Data([result == true ? 1 : 0]))
         }
+        writer.name = "test-writer"
         writer.start()
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(outcome.frames.isEmpty && !admitted.value, "the write did not wait for the one before it")
+        #expect(await waitUntil { waiting.begun }, "the write did not wait for the one before it")
+        #expect(outcome.frames.isEmpty && !admitted.value, "the write went on without the one before it")
         // The command is no longer wanted; then the acknowledgement comes (the reader runs).
         wanted.set(false)
         let reader = Thread { while (try? shell.readStdout()) != nil {} }
         reader.start()
         #expect(await waitUntil { outcome.frames.count == 1 })
         #expect(outcome.frames.first == Data([0]), "the write that was no longer wanted went on")
-        #expect(await waitUntil { !chunks.frames.isEmpty })
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(chunks.frames.count == 1, "its bytes reached the peer")
-        // The flow is free: a later write goes.
+        // The flow is free: a later write goes, and it is the next the peer has
+        // after the first.
         let later = Box<Bool>()
         Thread { later.value = (try? shell.writeStdin(Data([3]), wait: .seconds(5), admit: { true })) ?? false }.start()
         #expect(await waitUntil { later.value == true }, "the flow was not freed: \(String(describing: later.value))")
-        #expect(await waitUntil { chunks.frames.count == 2 })
+        #expect(await waitUntil { chunks.frames.count >= 2 })
+        #expect(chunks.frames.map(\.last) == [1, 3], "the refused write's bytes reached the peer")
         shell.abort()
     }
 
@@ -717,6 +723,20 @@ struct MediaBridgeAdbTests {
         #expect(queue.count == 5_000 && queue.moves <= 3 * count)
     }
 
+    /// Says when the thread named `test-writer` waits for the write before it:
+    /// its shell's clock calls `look`. The writer's first look sets its write's
+    /// deadline; its second is inside the flow wait, with the flow's lock held,
+    /// so no acknowledgement is taken before the writer waits.
+    private final class WriterWait: @unchecked Sendable {
+        private let lock = NSLock()
+        private var looks = 0
+        var begun: Bool { lock.withLock { looks >= 2 } }
+        func look() {
+            guard Thread.current.name == "test-writer" else { return }
+            lock.withLock { looks += 1 }
+        }
+    }
+
     private final class Clock: @unchecked Sendable {
         private let lock = NSLock()
         private var seconds = 0.0
@@ -776,18 +796,30 @@ struct MediaBridgeAdbTests {
     }
 
     @Test func aWriteWhoseWaitRanOutStaysTimedOutWhenTheAcknowledgementComesInTheGap() async throws {
+        // The write's time is over when the acknowledgement is taken, and the
+        // writer does not look at the clock before that: the reader's look that
+        // clears the flow, made with the flow's lock held, moves the clock on.
         let clock = Clock()
+        let waiting = WriterWait()
+        let acknowledging = Switch(false)
         let release = DispatchSemaphore(value: 0)
         defer { release.signal() }
         let taken = FrameBox()
         let adbd = FakeAdbd(services: [Self.service: { stream in
             release.wait()
             while let chunk = try stream.receive() { taken.add(chunk) }
-        }], limit: nil)
+        }])
         defer { adbd.shutdown() }
         let shell = try AdbInteractiveShell(
-            connection: connect(adbd), command: MediaBridgeProtocol.startCommand(), clock: { clock.value })
+            connection: connect(adbd), command: MediaBridgeProtocol.startCommand(),
+            clock: {
+                if Thread.current.name == "test-reader", acknowledging.value { clock.value = 10 }
+                waiting.look()
+                return clock.value
+            })
+        adbd.disarm()
         let reader = Thread { while (try? shell.readStdout()) != nil {} }
+        reader.name = "test-reader"
         reader.start()
         // The first write is not taken in until the service says: its acknowledgement is owed.
         try shell.writeStdin(Data([1]), wait: .seconds(5))
@@ -800,40 +832,50 @@ struct MediaBridgeAdbTests {
                 outcome.value = "\(error)"
             }
         }
+        writer.name = "test-writer"
         writer.start()
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(outcome.value == nil, "the write did not wait for the acknowledgement")
-        // The write's time is over, and the acknowledgement comes before the writer looks at the
-        // clock again.
-        clock.value = 10
+        #expect(await waitUntil { waiting.begun }, "the write did not wait for the acknowledgement")
+        #expect(outcome.value == nil, "the write went on without the acknowledgement")
+        acknowledging.set(true)
         release.signal()
         #expect(await waitUntil { outcome.value != nil })
         #expect(outcome.value == "\(AdbError.timedOut)", "a wait that had run out went on: \(String(describing: outcome.value))")
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(taken.frames.count == 1, "the write whose wait had run out was sent")
+        // A later write is the next the peer has after the first.
+        let later = Box<Bool>()
+        Thread { later.value = (try? shell.writeStdin(Data([3]), wait: .seconds(5), admit: { true })) ?? false }.start()
+        #expect(await waitUntil { later.value == true }, "\(String(describing: later.value))")
+        #expect(await waitUntil { taken.frames.count >= 2 })
+        #expect(taken.frames.map(\.last) == [1, 3], "the write whose wait had run out was sent")
         shell.abort()
     }
 
     @Test func aWriteIsJudgedByWhenTheAcknowledgementCameAndNotByWhenTheWriterLooksAgain() async throws {
         // The acknowledgement is taken at 1 s, inside the write's five; the writer, which a busy host
         // wakes late, looks at the clock at 6 s. The clock the reader's thread reads is the moment of
-        // the events it takes; the other threads' is the clock's own, which moves on when the
-        // acknowledgement arrives.
+        // the events it takes; the other threads' is the clock's own, which the reader's look that
+        // clears the flow moves on, with the flow's lock held.
         let clock = Clock()
+        let waiting = WriterWait()
+        let acknowledging = Switch(false)
         let release = DispatchSemaphore(value: 0)
         defer { release.signal() }
         let taken = FrameBox()
         let adbd = FakeAdbd(services: [Self.service: { stream in
             release.wait()
             while let chunk = try stream.receive() { taken.add(chunk) }
-        }], limit: nil)
-        let transport = OkayWatcher(adbd.client)
-        defer { transport.shutdown(); adbd.shutdown() }
-        let connection = AdbConnection(transport: transport)
-        try connection.handshake(signer: nil)
+        }])
+        defer { adbd.shutdown() }
         let shell = try AdbInteractiveShell(
-            connection: connection, command: MediaBridgeProtocol.startCommand(),
-            clock: { Thread.current.name == "test-reader" ? 1 : clock.value })
+            connection: connect(adbd), command: MediaBridgeProtocol.startCommand(),
+            clock: {
+                if Thread.current.name == "test-reader" {
+                    if acknowledging.value { clock.value = 6 }
+                    return 1
+                }
+                waiting.look()
+                return clock.value
+            })
+        adbd.disarm()
         let reader = Thread { while (try? shell.readStdout()) != nil {} }
         reader.name = "test-reader"
         reader.start()
@@ -848,15 +890,20 @@ struct MediaBridgeAdbTests {
                 outcome.value = "\(error)"
             }
         }
+        writer.name = "test-writer"
         writer.start()
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(outcome.value == nil, "the write did not wait for the acknowledgement")
-        transport.onNextOkay { clock.value = 6 }
+        #expect(await waitUntil { waiting.begun }, "the write did not wait for the acknowledgement")
+        #expect(outcome.value == nil, "the write went on without the acknowledgement")
+        acknowledging.set(true)
         release.signal()
         #expect(await waitUntil { outcome.value != nil })
         #expect(outcome.value == "wrote false", "a timely acknowledgement was judged by the late wake: \(String(describing: outcome.value))")
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(taken.frames.count == 1, "the write that was refused was sent")
+        // A later write is the next the peer has after the first.
+        let later = Box<Bool>()
+        Thread { later.value = (try? shell.writeStdin(Data([3]), wait: .seconds(5), admit: { true })) ?? false }.start()
+        #expect(await waitUntil { later.value == true }, "\(String(describing: later.value))")
+        #expect(await waitUntil { taken.frames.count >= 2 })
+        #expect(taken.frames.map(\.last) == [1, 3], "the write that was refused was sent")
         shell.abort()
     }
 
@@ -953,33 +1000,6 @@ private final class BackpressuredTransport: AdbTransport, @unchecked Sendable {
         }
         inner.shutdown()
     }
-}
-
-/// A transport that runs something when the next acknowledgement (OKAY) has been read from it, before
-/// the reader goes on with it.
-private final class OkayWatcher: AdbTransport, @unchecked Sendable {
-    private let inner: any AdbTransport
-    private let lock = NSLock()
-    private var hook: (@Sendable () -> Void)?
-
-    init(_ inner: any AdbTransport) { self.inner = inner }
-
-    func onNextOkay(_ hook: @escaping @Sendable () -> Void) { lock.withLock { self.hook = hook } }
-
-    func readExactly(_ count: Int) throws -> Data {
-        let data = try inner.readExactly(count)
-        if count == AdbWire.headerSize, (try? AdbMessage.Header(data))?.command == AdbWire.okay {
-            let run = lock.withLock { () -> (@Sendable () -> Void)? in
-                defer { hook = nil }
-                return hook
-            }
-            run?()
-        }
-        return data
-    }
-
-    func writeAll(_ data: Data) throws { try inner.writeAll(data) }
-    func shutdown() { inner.shutdown() }
 }
 
 /// A transport that runs something when the host is about to send a message, with the message's

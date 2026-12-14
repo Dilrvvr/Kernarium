@@ -10,9 +10,10 @@ import Foundation
 /// own; a service is a closure that talks through a `FakeStream`. Both ends
 /// are shut down `limit` after it starts, so a test whose client or service
 /// waits on something that never comes fails instead of hanging the run. A
-/// test whose own waits are all bounded passes nil when it needs the connection
-/// after a suspension, which the package's other tests can draw out past any
-/// limit here.
+/// test that needs the connection after a suspension, which the package's other
+/// tests can draw out past any limit here, ends the expiry: it calls `disarm`
+/// once its setup is over and its waits from there on are all bounded, or
+/// passes nil when its client bounds the setup itself.
 final class FakeAdbd: @unchecked Sendable {
     static let limit = DispatchTimeInterval.seconds(30)
 
@@ -76,6 +77,11 @@ final class FakeAdbd: @unchecked Sendable {
     var servicesOpened: [String] { lock.withLock { opened } }
     var tokensIssued: Int { lock.withLock { tokens } }
     var publicKeyWasOffered: Bool { lock.withLock { sawPublicKey } }
+
+    /// Ends the expiry and leaves the connection as it is.
+    func disarm() {
+        expiry.cancel()
+    }
 
     func shutdown() {
         expiry.cancel()

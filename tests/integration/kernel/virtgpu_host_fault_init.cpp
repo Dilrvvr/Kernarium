@@ -19,9 +19,9 @@
 // through DRM_IOCTL_MODE_CREATE_DUMB, which queues its command and returns. It
 // reports the same "LOSS" line.
 //
-// In both, a creation that failed with another error than ENODEV says which in
-// a line of its own, whose place in the console shows whether the backend was
-// lost by then.
+// In both, a creation that failed with another error than ENODEV says which
+// result and handle it got in a line of its own. The line's place in the console
+// does not order the call against the loss of the backend.
 //
 // vblank: virtgpu.count= times, CPU1 runs the vblank timer of the CRTC and the
 // host then holds CPU1 back past the expiry the stopped timer left queued

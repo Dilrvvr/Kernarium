@@ -732,13 +732,22 @@ class GpuGuestSafetyTests(unittest.TestCase):
 
             def attach() -> None:
                 try:
-                    # The socket appears once run_guest has started its
-                    # relay; wait for that, or for the run to end without it.
                     deadline = time.monotonic() + WEDGE_BOUND_SECONDS
-                    while not serial_path.exists():
-                        if run_ended.is_set() or time.monotonic() >= deadline:
-                            raise TimeoutError("serial socket was not created")
-                        time.sleep(0.01)
+
+                    def connect() -> socket.socket:
+                        # The path appears with the relay's bind(), before it
+                        # listens: a connection is refused until it does.
+                        while True:
+                            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                            client.settimeout(WEDGE_BOUND_SECONDS)
+                            try:
+                                client.connect(str(serial_path))
+                                return client
+                            except (FileNotFoundError, ConnectionRefusedError):
+                                client.close()
+                                if run_ended.is_set() or time.monotonic() >= deadline:
+                                    raise
+                                time.sleep(0.01)
 
                     def receive_until(
                         client: socket.socket,
@@ -752,31 +761,35 @@ class GpuGuestSafetyTests(unittest.TestCase):
                             output.extend(chunk)
 
                     first = bytearray()
-                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-                        client.settimeout(WEDGE_BOUND_SECONDS)
-                        client.connect(str(serial_path))
+                    with connect() as client:
                         receive_until(client, first, b"READY\n")
 
-                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-                        client.settimeout(WEDGE_BOUND_SECONDS)
-                        client.connect(str(serial_path))
+                    with connect() as client:
                         receive_until(client, received, b"READY\n")
                         client.sendall(b"status\n")
                         receive_until(client, received, b"ECHO:status\n")
+                        client.sendall(b"done\n")
+                        while client.recv(4096):
+                            pass
                 except BaseException as error:
+                    # Said at once: a guest still waiting for a line ends only
+                    # with the test's time limit, which would hide the cause.
+                    print(f"serial client failed: {error!r}", file=sys.stderr, flush=True)
                     client_errors.append(error)
 
             # Nothing is typed before the console is the caller's: the first
-            # line the guest reads is the one the serial client sends.
+            # line the guest reads is the one the serial client sends. It ends
+            # on the second, which the client sends once it has the echo: the
+            # relay passes nothing on to its client after the guest has exited.
             fake_emulator = (
-                "import sys,time;"
+                "import sys;"
                 f"sys.stdout.write({run_gpu_guest.PASS_MARKER!r}+"
                 "'\\nTTY:'+str(int(sys.stdin.isatty()))+'\\nREADY\\n');"
                 "sys.stdout.flush();"
                 "line=sys.stdin.buffer.readline();"
                 "sys.stdout.buffer.write(b'ECHO:'+line);"
                 "sys.stdout.buffer.flush();"
-                "time.sleep(0.2)"
+                "sys.stdin.buffer.readline()"
             )
             client_thread = threading.Thread(target=attach)
             client_thread.start()
