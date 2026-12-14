@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 15:13:58 +0900
+Subject: [PATCH] kosmickrisp: keep 32-bit tessellation I/O vectorized
+
+Upstream scalarizes all tessellation control inputs and outputs and all
+evaluation inputs because poly lowering breaks with vectorized I/O
+narrower than 32 bits. Every load of such an input is then inlined with
+its own address calculation, and each inlining indexes the whole shader
+again, so compile time grows with the square of the loads. A program
+whose evaluation shader reads large per-vertex blocks takes several
+times longer to compile than it did with its vectors whole.
+
+Scalarize only what is not 32-bit.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/vulkan/kk_shader.c | 28 ++++++++++++++++++++++------
+ 1 file changed, 22 insertions(+), 6 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index a6de9f8750a22f9509933d43c9e2987e9d1cf004..595b943098de0b2ca53008c848040571c91e1316 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -1502,6 +1502,22 @@ kk_nir_lower_vertex_id_zero_base(struct nir_shader *nir)
+    return progress;
+ }
+ 
++/* Poly lowering breaks with vectorized I/O narrower than 32 bits, which we
++ * support. 32-bit vectors stay whole: every load of a tessellation input is
++ * inlined with its address calculation, which indexes the whole shader again,
++ * so one load per component multiplies the compile time of a shader that reads
++ * large per-vertex blocks. */
++static bool
++kk_tess_io_needs_scalar(const nir_intrinsic_instr *intr,
++                        UNUSED const void *data)
++{
++   const unsigned bit_size = nir_intrinsic_infos[intr->intrinsic].has_dest
++                                ? intr->def.bit_size
++                                : intr->src[0].ssa->bit_size;
++
++   return bit_size != 32;
++}
++
+ static VkResult
+ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
+                      mesa_shader_stage logical_stage,
+@@ -1583,10 +1599,10 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
+           * For the non-emulated path we need to subtract base_instance... */
+          NIR_PASS(_, nir, msl_nir_lower_instance_id);
+    } else if (stage == MESA_SHADER_TESS_CTRL) {
+-      /* TODO_KOSMICKRISP: Poly lowering breaks with vectorized I/O less than
+-       * 32-bit, which we support. Lower TCS inputs & outputs to scalar. */
++      /* TODO_KOSMICKRISP: Lower the narrow TCS inputs & outputs to scalar. */
+       NIR_PASS(_, nir, nir_lower_io_to_scalar,
+-               nir_var_shader_in | nir_var_shader_out, NULL, NULL);
++               nir_var_shader_in | nir_var_shader_out, kk_tess_io_needs_scalar,
++               NULL);
+ 
+       kk_gather_tcs_levels(shader, nir);
+       NIR_PASS(_, nir, poly_nir_lower_tcs, false);
+@@ -1603,9 +1619,9 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
+          util_last_bit(nir->info.patch_outputs_written);
+       shader->info.tess.tcs_output_stride = poly_tcs_output_stride(nir);
+    } else if (stage == MESA_SHADER_TESS_EVAL) {
+-      /* TODO_KOSMICKRISP: Poly lowering breaks with vectorized I/O less than
+-       * 32-bit, which we support. Lower TES inputs to scalar. */
+-      NIR_PASS(_, nir, nir_lower_io_to_scalar, nir_var_shader_in, NULL, NULL);
++      /* TODO_KOSMICKRISP: Lower the narrow TES inputs to scalar. */
++      NIR_PASS(_, nir, nir_lower_io_to_scalar, nir_var_shader_in,
++               kk_tess_io_needs_scalar, NULL);
+ 
+       shader->info.tess.info.ccw = nir->info.tess.ccw;
+       shader->info.tess.info.points = nir->info.tess.point_mode;

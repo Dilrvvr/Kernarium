@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#version 450
+
+// Two views of one buffer: the same word is stored through one type and
+// loaded through the other, with a load of it on either side. A float is
+// stored as the result of an addition and a float load is an addition's
+// operand, so that the translation accesses them as floats.
+layout(local_size_x = 1) in;
+layout(std430, set = 0, binding = 0) buffer Words { uint words[]; };
+layout(std430, set = 0, binding = 1) buffer Floats { float floats[]; };
+layout(push_constant) uniform Push {
+    uint first;
+    float value;
+    float bias;
+} push;
+
+void main()
+{
+    uint i = push.first;
+
+    uint word_before = words[i];
+    floats[i] = push.value + push.bias;
+    uint word_after = words[i];
+
+    float float_before = floats[i + 1u];
+    words[i + 1u] = floatBitsToUint(push.value) + 1u;
+    float float_after = floats[i + 1u];
+
+    words[0] = word_before;
+    words[1] = word_after;
+    words[2] = floatBitsToUint(float_before + push.bias);
+    words[3] = floatBitsToUint(float_after + push.bias);
+}

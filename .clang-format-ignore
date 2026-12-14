@@ -52,6 +52,7 @@ tests/unit/gpu/shaders/geometry_side_effects_spirv.hpp
 tests/unit/gpu/shaders/layered_storage_spirv.hpp
 tests/unit/gpu/shaders/legacy_vertex_input_spirv.hpp
 tests/unit/gpu/shaders/line_multiview_spirv.hpp
+tests/unit/gpu/shaders/multi_draw_unroll_spirv.hpp
 tests/unit/gpu/shaders/partial_position_spirv.hpp
 tests/unit/gpu/shaders/point_clipping_spirv.hpp
 tests/unit/gpu/shaders/provoking_unroll_spirv.hpp
@@ -60,6 +61,7 @@ tests/unit/gpu/shaders/restart_unroll_spirv.hpp
 tests/unit/gpu/shaders/statistics_varyings_spirv.hpp
 tests/unit/gpu/shaders/tessellation_feedback_spirv.hpp
 tests/unit/gpu/shaders/transform_feedback_passes_spirv.hpp
+tests/unit/gpu/shaders/typed_alias_spirv.hpp
 tests/unit/x86_64/corpus/source/**
 tests/unit/x86_64/masked_flags/source/**
 tools/rootfs/steam-x86_64/overlay/**

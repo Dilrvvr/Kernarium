@@ -94,12 +94,18 @@ kosmickrisp_tess_bound_gpu tessellates patches at levels up to each of 19
 maxima from 0.5 to 64, for every domain, partitioning and point mode, and
 checks that none exceeds the bound kk_tess_patch_bound() gives.
 
+An emulated stage runs compute after an entry of a multi-draw has drawn,
+which ends the segment. One unroll for every entry would leave the later
+entries' indices to be overwritten after the next reset, so such a multi-draw
+unrolls each entry in the segment that draws it and pins the largest entry's
+bound rather than the sum.
+
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/kosmickrisp/libkk/kk_geometry.cl          |   8 +
  src/kosmickrisp/vulkan/kk_cmd_buffer.c        |   7 +-
  src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  24 +-
- src/kosmickrisp/vulkan/kk_cmd_draw.c          | 500 ++++++++++--
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          | 536 +++++++++++--
  src/kosmickrisp/vulkan/kk_device.c            |   9 +-
  src/kosmickrisp/vulkan/kk_device.h            |  37 +-
  src/kosmickrisp/vulkan/kk_shader.c            |  60 ++
@@ -127,7 +133,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  .../vulkan/tests/test_heap_overflow_gpu.c     |  35 +
  .../vulkan/tests/test_heap_size_override.c    | 419 ++++++++++
  .../vulkan/tests/test_tess_bound_gpu.c        | 246 ++++++
- 31 files changed, 3037 insertions(+), 70 deletions(-)
+ 31 files changed, 3072 insertions(+), 71 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_tess_bound.h
  create mode 100644 src/kosmickrisp/vulkan/tests/heap_growth_shaders/capture.vert
  create mode 100644 src/kosmickrisp/vulkan/tests/heap_growth_shaders/capture.vert.h
@@ -257,7 +263,7 @@ index 05de93987b95165948361a652913c67846d7fc1c..c3652ac94cd5d978f5b109a79b83bf0c
  
  void kk_cmd_release_dynamic_ds_state(struct kk_cmd_buffer *cmd);
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 9b9fe23420290e0e6ae6490a7dd12f8d3cc03a54..fa2de56e15faabf99224c32081dc743f5d5c2b70 100644
+index 9b9fe23420290e0e6ae6490a7dd12f8d3cc03a54..b3d68f7b2723448ef717d7a27ed4feb1c6de9aea 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 @@ -18,6 +18,7 @@
@@ -369,8 +375,8 @@ index 9b9fe23420290e0e6ae6490a7dd12f8d3cc03a54..fa2de56e15faabf99224c32081dc743f
 +   p_atomic_add(&dev->heap_live_B, -(int64_t)heap->bo->size_B);
 +   kk_destroy_bo(dev, heap->bo);
 +   free(heap);
-+}
-+
+ }
+ 
 +void
 +kk_geometry_heap_unref(struct kk_device *dev, struct kk_geometry_heap *heap)
 +{
@@ -381,8 +387,8 @@ index 9b9fe23420290e0e6ae6490a7dd12f8d3cc03a54..fa2de56e15faabf99224c32081dc743f
 +
 +   if (last)
 +      kk_geometry_heap_free(dev, heap);
- }
- 
++}
++
 +/* Takes the refusals the GPU counted in a heap since the host last read them,
 + * asks the next pin to grow the heap by what they needed, and logs the first
 + * loss. Called with heap_lock held. */
@@ -502,7 +508,10 @@ index 9b9fe23420290e0e6ae6490a7dd12f8d3cc03a54..fa2de56e15faabf99224c32081dc743f
 +      cmd->heap_demand_B += direct_B;
 +      return true;
 +   }
-+
+ 
+-   /* We need to free all allocations after each command buffer execution */
+-   if (!cmd->uses_heap) {
+-      uint64_t addr = dev->heap->gpu;
 +   simple_mtx_lock(&dev->heap_lock);
 +   if (!dev->heap_attempted)
 +      kk_heap_create_first_locked(dev, MAX2(dev->heap_wanted_B, direct_B));
@@ -512,9 +521,14 @@ index 9b9fe23420290e0e6ae6490a7dd12f8d3cc03a54..fa2de56e15faabf99224c32081dc743f
 +      return false;
 +   }
  
--   /* We need to free all allocations after each command buffer execution */
--   if (!cmd->uses_heap) {
--      uint64_t addr = dev->heap->gpu;
+-      /* Zeroing the allocated index frees everything. Force compute encoder
+-       * since this path is only taken by tessellation and unroll which already
+-       * force a compute encoder break */
+-      mtl_compute_encoder *encoder = cs_get_compute(cmd);
+-      if (!encoder)
+-         return dev->heap->gpu;
+-      kk_cmd_write(cmd, (struct libkk_imm_write){
+-                           addr + offsetof(struct poly_heap, bottom), 0});
 +   /* A draw that does not fit beside the segment's earlier draws on the
 +    * device's heap needs a larger one, which it then starts on alone. */
 +   kk_heap_observe_locked(dev, dev->heap);
@@ -547,23 +561,15 @@ index 9b9fe23420290e0e6ae6490a7dd12f8d3cc03a54..fa2de56e15faabf99224c32081dc743f
 +         heap->refcount++;
 +      }
  
--      /* Zeroing the allocated index frees everything. Force compute encoder
--       * since this path is only taken by tessellation and unroll which already
--       * force a compute encoder break */
--      mtl_compute_encoder *encoder = cs_get_compute(cmd);
--      if (!encoder)
--         return dev->heap->gpu;
--      kk_cmd_write(cmd, (struct libkk_imm_write){
--                           addr + offsetof(struct poly_heap, bottom), 0});
+-      /* Ensure heap is set to 0 before we allocate anything. */
+-      mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_DISPATCH,
+-                                       MTL_STAGE_DISPATCH);
 +      cmd->heap = heap;
 +   } else {
 +      cmd->heap_demand_B += direct_B;
 +   }
 +   simple_mtx_unlock(&dev->heap_lock);
- 
--      /* Ensure heap is set to 0 before we allocate anything. */
--      mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_DISPATCH,
--                                       MTL_STAGE_DISPATCH);
++
 +   if (retired != NULL)
 +      kk_geometry_heap_free(dev, retired);
 +
@@ -579,8 +585,7 @@ index 9b9fe23420290e0e6ae6490a7dd12f8d3cc03a54..fa2de56e15faabf99224c32081dc743f
 +   }
 +   return true;
 +}
- 
--      cmd->uses_heap = true;
++
 +/* Grows the device's heap ahead of a multi-draw whose largest entry is known
 + * to reserve largest_B, when it does not fit beside the segment's earlier
 + * draws, so the first entry moves the segment to a heap that holds it instead
@@ -593,7 +598,8 @@ index 9b9fe23420290e0e6ae6490a7dd12f8d3cc03a54..fa2de56e15faabf99224c32081dc743f
 +   if (cmd->heap_in_segment &&
 +       cmd->heap_demand_B + largest_B < cmd->heap->usable_B)
 +      return;
-+
+ 
+-      cmd->uses_heap = true;
 +   simple_mtx_lock(&dev->heap_lock);
 +   struct kk_geometry_heap *retired = NULL;
 +   if (!dev->heap_attempted) {
@@ -746,16 +752,17 @@ index 9b9fe23420290e0e6ae6490a7dd12f8d3cc03a54..fa2de56e15faabf99224c32081dc743f
     draw.index.el_size_B = 4u;
     draw.primitive_type = mesa_prim_to_mtl_primitive_type(gfx->tess.prim);
     return draw;
-@@ -3750,6 +4053,78 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -3750,6 +4053,80 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
     return draw;
  }
  
-+/* The most a direct draw's restart unroll reserves: the bound
++/* The most a direct draw's restart unroll reserves in one segment: the bound
 + * poly_setup_unroll_for_draw() reserves for each of its draws, as if none had
-+ * a restart. */
++ * a restart, summed over the entries or, when each is unrolled in a segment of
++ * its own, for the largest one. */
 +static uint64_t
 +kk_unroll_heap_bound(const struct kk_draw_command *data,
-+                     bool discard_adjacency)
++                     bool discard_adjacency, bool per_entry)
 +{
 +   if (data->indirect)
 +      return 0;
@@ -772,7 +779,8 @@ index 9b9fe23420290e0e6ae6490a7dd12f8d3cc03a54..fa2de56e15faabf99224c32081dc743f
 +      uint64_t draw_B = prims * per_prim * sizeof(uint32_t);
 +      if (data->line_raster_runs)
 +         draw_B += prims * sizeof(uint32_t);
-+      total_B += align64(draw_B, 16);
++      draw_B = align64(draw_B, 16);
++      total_B = per_entry ? MAX2(total_B, draw_B) : total_B + draw_B;
 +   }
 +   return total_B;
 +}
@@ -825,7 +833,21 @@ index 9b9fe23420290e0e6ae6490a7dd12f8d3cc03a54..fa2de56e15faabf99224c32081dc743f
  /* Records the draw once its state is flushed. */
  static void
  kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
-@@ -3790,15 +4165,41 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -3785,30 +4162,93 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+    const bool discard_adjacency =
+       requires_unroll_adjacency(data, emulation);
+    const bool unroll = requires_unroll(cmd, data, emulation);
++   /* A stage the driver emulates runs compute after an entry of a multi-draw
++    * has drawn. That ends the render encoder and with it the heap segment, and
++    * the next segment's reset lets the stage's outputs overwrite what one
++    * unroll produced for the later entries. Unroll each entry in the segment
++    * that draws it. */
++   const bool unroll_each =
++      unroll && data->draw_count > 1u &&
++      (emulate_transform_feedback || emulate_geometry || emulate_line_raster ||
++       materialize_line_raster || emulate_polygon_points);
+    if (KK_DEBUG(UNROLL))
+       fprintf(stderr,
                "KK_UNROLL unrolled=%u provoking_rewrite=%u provoking_last=%u\n",
                unroll, unroll && rewrite_direct_provoking,
                emulation->provoking_last);
@@ -844,20 +866,25 @@ index 9b9fe23420290e0e6ae6490a7dd12f8d3cc03a54..fa2de56e15faabf99224c32081dc743f
            data->prim == MESA_PRIM_LINE_STRIP_ADJACENCY);
 -      if (!kk_unroll_geometry(cmd, data, rewrite_direct_provoking,
 -                              discard_adjacency))
--         return;
 +   }
-+   /* A tessellated draw pins the heap for each of its draws below, before
-+    * anything uses it, so that the first heap is already large enough. */
-+   if (needs_heap && !tess &&
-+       !kk_heap_prepare(cmd, unroll ? kk_unroll_heap_bound(data,
-+                                                           discard_adjacency)
-+                                    : 0))
-+      return;
++   const uint64_t unroll_bound_B =
++      unroll ? kk_unroll_heap_bound(data, discard_adjacency, unroll_each) : 0u;
++   if (unroll_each) {
++      /* The loop below unrolls from the indirect form of the entries. */
++      if (!kk_convert_to_indirect_draw(cmd, data))
++         return;
++   } else {
++      /* A tessellated draw pins the heap for each of its draws below, before
++       * anything uses it, so that the first heap is already large enough. */
++      if (needs_heap && !tess && !kk_heap_prepare(cmd, unroll_bound_B))
++         return;
 +
-+   if (unroll && !kk_unroll_geometry(cmd, data, rewrite_direct_provoking,
-+                                     discard_adjacency))
-+      return;
-+
++      if (unroll && !kk_unroll_geometry(cmd, data, rewrite_direct_provoking,
++                                        discard_adjacency))
+          return;
+    }
+ 
+-   for (uint32_t i = 0; i < data->draw_count; i++) {
 +   /* The entries of a direct multi-draw pin the heap one by one; grow it once
 +    * for the largest of them. */
 +   if (tess && data->draw_count > 1u) {
@@ -867,21 +894,43 @@ index 9b9fe23420290e0e6ae6490a7dd12f8d3cc03a54..fa2de56e15faabf99224c32081dc743f
 +         largest_B = MAX2(largest_B, kk_tess_heap_bound(cmd, &entry));
 +      }
 +      kk_heap_expect(cmd, largest_B);
-    }
++   }
++
++   struct kk_draw_command *const batch = data;
++   struct kk_draw_command entry;
++   for (uint32_t i = 0; i < batch->draw_count; i++) {
+       /* KK_WORKAROUND_26: every entry of a multi-draw is a Metal draw of its
+        * own, so one that follows a draw in the same encoder restarts it just
+        * as a separate draw call's flush would. */
+       if (i > 0u && kk_layered_draw_needs_encoder_restart(cmd))
+          kk_flush_gfx_state(cmd);
  
-    for (uint32_t i = 0; i < data->draw_count; i++) {
-@@ -3810,6 +4211,11 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
- 
-       struct kk_draw_data draw_data = build_draw_data(cmd, data, i);
- 
+-      struct kk_draw_data draw_data = build_draw_data(cmd, data, i);
++      /* `data` is what entry `index` of draws this iteration: the batch, or a
++       * batch of this one entry, unrolled where its heap segment begins. */
++      uint32_t index = i;
++      if (unroll_each) {
++         entry = *batch;
++         entry.indirect_command.addr +=
++            (uint64_t)i * entry.indirect_command.stride;
++         entry.draw_count = 1;
++         if (!kk_heap_prepare(cmd, unroll_bound_B) ||
++             !kk_unroll_geometry(cmd, &entry, rewrite_direct_provoking,
++                                 discard_adjacency))
++            return;
++         data = &entry;
++         index = 0;
++      }
++
++      struct kk_draw_data draw_data = build_draw_data(cmd, data, index);
++
 +      /* The per-draw upload records the heap the tessellator reserves from,
 +       * so it has to grow first. */
 +      if (tess && !kk_heap_prepare(cmd, kk_tess_heap_bound(cmd, &draw_data)))
 +         return;
-+
+ 
        if (data->upload_mask &&
            !kk_upload_per_draw_data(cmd, data->upload_mask, i, &draw_data,
-                                    data->prim))
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
 index d14417b2171cc3c1ac6cdea0b6f75c7f10c91e85..d26746f34ae1b8bb66b7ba37f922c531addf4bc5 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
