@@ -25,7 +25,22 @@ differences decides the bound of BOUND_NS added latency:
 
 and the change: BETTER below zero, WORSE above zero, NONE around zero.
 
-usage: timer_latency.py OUT_DIR
+A directory holds one comparison, planned before its first boot in
+manifest.json: the arms, the cells (engine and vCPU count), the blocks of each
+cell, the required statistics and every other input.  Every boot must match the
+plan, or the directory is refused.  The required rows are every timer kind in
+every planned cell, of each required statistic.  The verdict and the exit
+status are
+
+    PASS          0  every planned block ran and every required row is WITHIN
+    FAIL          1  a required row EXCEEDS, or a guest showed a fault
+    (refused)     2  the directory is not the comparison its manifest plans
+    INCONCLUSIVE  3  anything else
+
+--exploratory judges the complete blocks of an unfinished comparison.  Its rows
+are labelled and it never passes.
+
+usage: timer_latency.py [--exploratory] OUT_DIR
 """
 
 from __future__ import annotations
@@ -86,9 +101,26 @@ T95 = {
 }
 ORDERS = {1: "ABBA", 0: "BAAB"}
 
+MANIFEST = "manifest.json"
+ATTEMPTS = "attempts.jsonl"
+MANIFEST_FORMAT = 1
+REQUIRED = ("max", "p50")
+PASS, FAIL, REFUSED, INCONCLUSIVE = 0, 1, 2, 3
+VERDICTS = {PASS: "PASS", FAIL: "FAIL", INCONCLUSIVE: "INCONCLUSIVE"}
+# The fields a boot must share with the plan, apart from its arm's launcher.
+BOOT_FIELDS = ("probe_sha256", "release", "memory", "reps", "spinner")
+
 
 class Invalid(Exception):
     """The evidence cannot be judged."""
+
+
+class Early(Invalid):
+    """A timer fired before its deadline: a fault of the guest, not of the evidence."""
+
+
+class Refused(Exception):
+    """The directory does not hold the comparison its manifest plans."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -123,6 +155,9 @@ class Boot:
     scheduling: dict
     # kind -> statistic -> ns, of the whole lateness
     lateness: dict
+    # kind -> ns, the largest lateness of any sample
+    peak: dict
+    uname: str = ""
 
 
 def parse_probe(text: str) -> tuple[int, int, list[Sample]]:
@@ -212,7 +247,7 @@ def split_samples(samples: list[Sample], states: list[tuple[int, str]]) -> list[
         start, end = sample.deadline, sample.stamp
         slack = CLOCK_TOLERANCE_NS + max(sample.uncertainty, 0)
         if sample.uncertainty <= UNCERTAINTY_LIMIT_NS and end < start - slack:
-            raise Invalid(f"a stamp {start - end} ns before its deadline")
+            raise Early(f"a stamp {start - end} ns before its deadline")
         while waking_at < len(wakings) and wakings[waking_at] < start - CLOCK_TOLERANCE_NS:
             waking_at += 1
         delivery = None
@@ -288,6 +323,15 @@ def judge_boot(probe: str, trace: str, meta: dict) -> Boot:
         position=meta["position"],
         engine=meta["engine"],
         cpus=meta["cpus"],
+        uname=meta.get("uname", ""),
+        peak={
+            kind: max(
+                split.lateness
+                for sample, split in zip(samples, splits, strict=True)
+                if sample.kind == kind
+            )
+            for kind in range(len(KINDS))
+        },
         **tables,
     )
 
@@ -354,6 +398,10 @@ def judge_row(boots: list[Boot], kind: int, statistic: str) -> dict | None:
     mean, low, high = interval(differences)
     scheduling = statistics.mean(mean_difference(boots, "scheduling", kind, statistic))
     lateness = statistics.mean(mean_difference(boots, "lateness", kind, statistic))
+    blocks = complete_blocks(boots)
+    peaks = {
+        arm: max(b.peak[kind] for b in boots if b.block in blocks and b.arm == arm) for arm in "AB"
+    }
     return {
         "engine": boots[0].engine,
         "cpus": boots[0].cpus,
@@ -365,8 +413,19 @@ def judge_row(boots: list[Boot], kind: int, statistic: str) -> dict | None:
         "high_ms": high / 1e6,
         "scheduling_mean_ms": scheduling / 1e6,
         "lateness_mean_ms": lateness / 1e6,
+        "peak_a_ms": peaks["A"] / 1e6,
+        "peak_b_ms": peaks["B"] / 1e6,
         "bound": bound_verdict(low, high),
         "change": change_verdict(low, high),
+    }
+
+
+def complete_blocks(boots: list[Boot]) -> set[int]:
+    """The blocks of one cell that have all four boots."""
+    return {
+        block
+        for block in {boot.block for boot in boots}
+        if sorted(b.position for b in boots if b.block == block) == [1, 2, 3, 4]
     }
 
 
@@ -383,6 +442,164 @@ def judge(boots: list[Boot]) -> list[dict]:
     return rows
 
 
+def boot_name(engine: str, cpus: int, block: int, position: int, arm: str) -> str:
+    return f"{engine}-{cpus}-b{block:02d}-{position}{arm}"
+
+
+def load_manifest(directory: pathlib.Path) -> dict:
+    try:
+        manifest = json.loads((directory / MANIFEST).read_text())
+    except FileNotFoundError:
+        raise Refused(f"no {MANIFEST}: the directory is not a planned comparison") from None
+    except ValueError as error:
+        raise Refused(f"{MANIFEST} cannot be read: {error}") from None
+    for field, value in (
+        ("format", MANIFEST_FORMAT),
+        ("bound_ns", BOUND_NS),
+        ("samples", SAMPLES),
+    ):
+        if manifest.get(field) != value:
+            raise Refused(f"{MANIFEST} has {field} {manifest.get(field)!r}, not {value!r}")
+    required = manifest.get("required")
+    if not required or not set(required) <= set(STATISTICS):
+        raise Refused(f"{MANIFEST} requires {required!r}, not some of {STATISTICS}")
+    if not manifest.get("cells") or manifest.get("blocks", 0) < 1:
+        raise Refused(f"{MANIFEST} plans no cell or no block")
+    return manifest
+
+
+def check_boot(manifest: dict, name: str, meta: dict) -> None:
+    """Refuses a boot that the plan does not hold or that ran other inputs."""
+    try:
+        cell = [meta["engine"], meta["cpus"]]
+        block, position, arm = meta["block"], meta["position"], meta["arm"]
+        planned = (
+            cell in manifest["cells"]
+            and 1 <= block <= manifest["blocks"]
+            and 1 <= position <= 4
+            and arm == ORDERS[block % 2][position - 1]
+            and name == boot_name(*cell, block, position, arm)
+        )
+        if not planned:
+            raise Refused(f"{name}: the plan holds no such boot")
+        if meta["launcher_sha256"] != manifest["arms"][arm]["launcher_sha256"]:
+            raise Refused(f"{name}: ran another launcher than arm {arm} of the plan")
+        for field in BOOT_FIELDS:
+            if meta[field] != manifest[field]:
+                raise Refused(f"{name}: ran with another {field} than the plan")
+    except KeyError as missing:
+        raise Refused(f"{name}: boot.json lacks {missing}") from None
+
+
+def load_attempts(directory: pathlib.Path) -> list[dict]:
+    """The runner's record of the boots it started and how they ended.  A line
+    a killed runner left half written counts as a failure of the harness."""
+    try:
+        text = (directory / ATTEMPTS).read_text(errors="replace")
+    except FileNotFoundError:
+        return []
+    attempts = []
+    for line in text.splitlines():
+        try:
+            attempts.append(json.loads(line))
+        except ValueError:
+            attempts.append({"event": "failed", "category": "harness", "reason": "a torn record"})
+    return attempts
+
+
+def load_comparison(directory: pathlib.Path) -> tuple[dict, list[Boot], list[dict]]:
+    """The plan, the finished boots and the attempts, checked against the plan."""
+    manifest = load_manifest(directory)
+    boots = []
+    for path in sorted(directory.glob("*/boot.json")):
+        if path.parent.name.endswith(".partial"):
+            continue
+        meta = json.loads(path.read_text())
+        check_boot(manifest, path.parent.name, meta)
+        boots.append(load_boot(path.parent))
+    for engine, cpus in manifest["cells"]:
+        for arm in "AB":
+            names = {b.uname for b in boots if (b.engine, b.cpus, b.arm) == (engine, cpus, arm)} - {
+                ""
+            }
+            if len(names) > 1:
+                raise Refused(f"arm {arm} booted different kernels: {sorted(names)}")
+    return manifest, boots, load_attempts(directory)
+
+
+@dataclasses.dataclass(frozen=True)
+class Verdict:
+    status: int
+    reasons: list[str]
+    rows: list[dict]
+    notes: list[str]
+
+
+def judge_comparison(
+    manifest: dict, boots: list[Boot], attempts: list[dict], exploratory: bool = False
+) -> Verdict:
+    required = manifest["required"]
+    rows, failed, open_ = [], [], []
+    for engine, cpus in manifest["cells"]:
+        chosen = [b for b in boots if (b.engine, b.cpus) == (engine, cpus)]
+        complete = complete_blocks(chosen)
+        whole = complete == set(range(1, manifest["blocks"] + 1))
+        if not whole:
+            open_.append(f"{engine} {cpus}: {len(complete)} of {manifest['blocks']} blocks")
+        for kind in range(len(KINDS)):
+            for statistic in STATISTICS:
+                row = judge_row(chosen, kind, statistic) if chosen else None
+                wanted = statistic in required
+                if row is None:
+                    if wanted:
+                        open_.append(f"{engine} {cpus} {KINDS[kind]} {statistic}: not judged")
+                    continue
+                row["required"] = "yes" if wanted else "no"
+                rows.append(row)
+                if not wanted:
+                    continue
+                name = f"{engine} {cpus} {KINDS[kind]} {statistic}"
+                if row["bound"] == "EXCEEDS" and whole and not exploratory:
+                    failed.append(f"{name} EXCEEDS")
+                elif row["bound"] != "WITHIN":
+                    open_.append(f"{name} {row['bound']}")
+    notes = []
+    for attempt in attempts:
+        if attempt.get("event") != "failed":
+            continue
+        line = (
+            f"failed attempt {attempt.get('boot', '?')} ({attempt.get('category')}): "
+            f"{attempt.get('reason')}"
+        )
+        notes.append(line)
+        if attempt.get("category") == "fatal":
+            failed.append(line)
+        elif attempt.get("category") != "harness":
+            open_.append(line)
+    if exploratory:
+        open_.insert(0, "EXPLORATORY: judged on a subset, decides nothing")
+    if failed:
+        return Verdict(FAIL, failed, rows, notes)
+    return Verdict(INCONCLUSIVE if open_ else PASS, open_, rows, notes)
+
+
+def report(verdict: Verdict) -> None:
+    reasons = "" if verdict.status == PASS else ": " + "; ".join(verdict.reasons[:8])
+    more = len(verdict.reasons) - 8
+    print(f"VERDICT {VERDICTS[verdict.status]}{reasons}" + (f"; {more} more" if more > 0 else ""))
+    if verdict.rows:
+        columns = list(verdict.rows[0])
+        print("\t".join(columns))
+        for row in verdict.rows:
+            print(
+                "\t".join(
+                    f"{row[c]:.3f}" if isinstance(row[c], float) else str(row[c]) for c in columns
+                )
+            )
+    for note in verdict.notes:
+        print(note)
+
+
 def blocks_needed(differences: list[float], margin: float = BOUND_NS) -> int:
     """The fewest blocks whose interval half-width, at this spread, is below the margin."""
     spread = statistics.stdev(differences)
@@ -393,26 +610,25 @@ def blocks_needed(differences: list[float], margin: float = BOUND_NS) -> int:
 
 
 def main(arguments: list[str]) -> int:
-    if len(arguments) != 1:
-        print("usage: timer_latency.py OUT_DIR", file=sys.stderr)
-        return 2
-    directories = sorted(
-        p.parent
-        for p in pathlib.Path(arguments[0]).glob("*/boot.json")
-        if not p.parent.name.endswith(".partial")
-    )
-    boots = [load_boot(directory) for directory in directories]
-    if not boots:
-        print("no boots", file=sys.stderr)
-        return 2
-    rows = judge(boots)
-    if not rows:
-        print("fewer than two complete blocks", file=sys.stderr)
-        return 2
-    print("\t".join(rows[0]))
-    for row in rows:
-        print("\t".join(f"{v:.3f}" if isinstance(v, float) else str(v) for v in row.values()))
-    return 1 if any(r["statistic"] == "max" and r["bound"] == "EXCEEDS" for r in rows) else 0
+    exploratory = "--exploratory" in arguments
+    rest = [a for a in arguments if a != "--exploratory"]
+    if len(rest) != 1 or rest[0].startswith("-"):
+        print("usage: timer_latency.py [--exploratory] OUT_DIR", file=sys.stderr)
+        return REFUSED
+    try:
+        manifest, boots, attempts = load_comparison(pathlib.Path(rest[0]))
+        verdict = judge_comparison(manifest, boots, attempts, exploratory)
+    except Refused as problem:
+        print(f"REFUSED: {problem}", file=sys.stderr)
+        return REFUSED
+    except Early as problem:
+        print(f"VERDICT FAIL: {problem}")
+        return FAIL
+    except (Invalid, OSError, ValueError) as problem:
+        print(f"VERDICT INCONCLUSIVE: the evidence cannot be judged: {problem}")
+        return INCONCLUSIVE
+    report(verdict)
+    return verdict.status
 
 
 if __name__ == "__main__":

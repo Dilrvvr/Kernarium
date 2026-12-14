@@ -10,12 +10,18 @@ provisioned, keeps its screen on and is waited for until it is idle.  Then the
 probe (tests/integration/kernel/timer_latency_probe.cpp, built here with the
 host's clang++ and ld.lld) runs as the shell user under a kernel trace of
 sched_switch and sched_waking on the monotonic clock, the probe's own.
-timer_latency.py judges the blocks.
+timer_latency.py judges the blocks, and this runner ends with its verdict and
+exit status (the one of timer_latency.py, or 1 for a guest fault that stops it).
 
-A boot that finished is kept in --out and not run again, so an interrupted run
-resumes.  One guest runs at a time, every wait has a deadline, the guest is
-stopped on any exit and is reached through the shared adb server, always named
-with `-s`.
+--out holds one comparison.  Its plan (manifest.json: the arms' and the probe's
+digests, the release, memory, vCPUs, spinner, repetitions, cells, blocks and
+required statistics) is written before the first boot, and a run that differs
+from it in any of them is refused.  A boot that finished is kept and not run
+again, so an interrupted run resumes.  A failed or interrupted boot is kept in
+failed/ and attempts.jsonl records it.
+
+One guest runs at a time, every wait has a deadline, the guest is stopped on
+any exit and is reached through the shared adb server, always named with `-s`.
 usage: run_android_timer_latency.py --arm-a BIN [--arm-b BIN] --out DIR
 """
 
@@ -23,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import pathlib
 import re
@@ -57,6 +64,15 @@ QUIET_WINDOW_SECONDS = 3
 QUIET_LIMIT_SECONDS = 180
 PRESSURE_LIMIT_SECONDS = 600
 COMPILE_SECONDS = 240
+DEFAULT_CELLS = ["gadgets:4"]
+DEFAULT_BLOCKS = 4
+# The probe's exit statuses that mean a timer did not fire, or fired twice.
+TIMER_FAULTS = {
+    14: "a timerfd did not expire within 2 s",
+    16: "a one-shot timerfd expired twice",
+    21: "an interval timer's signal did not come within 2 s",
+    22: "a one-shot interval timer signalled twice",
+}
 FREESTANDING = [
     "--target=aarch64-linux-gnu",
     "-std=c++20",
@@ -98,6 +114,89 @@ def build_probe(clang: str, lld: str, scratch: pathlib.Path) -> pathlib.Path:
         if result.returncode != 0:
             raise Failure(f"{what} the probe failed ({result.returncode}): {result.stdout[-1500:]}")
     return out
+
+
+class BootFailed(Exception):
+    """A boot that gave no evidence.  `category` is "fatal" (the guest showed a
+    fault), "guest" (the guest failed some other way) or "harness"."""
+
+    def __init__(self, category: str, reason: str) -> None:
+        super().__init__(reason)
+        self.category = category
+        self.reason = reason
+
+
+def digest(path: pathlib.Path) -> str:
+    hasher = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def release_identity(release: pathlib.Path | None) -> dict:
+    """Which release the arms boot: its directory's name and manifest digest."""
+    directory = boot_android.release_path(release)
+    return {
+        "name": directory.name,
+        "manifest_sha256": digest(directory / "release-manifest.json"),
+    }
+
+
+def plan(options, probe: pathlib.Path) -> dict:
+    """The comparison's manifest: everything a later run has to repeat."""
+    return {
+        "format": timer_latency.MANIFEST_FORMAT,
+        "bound_ns": timer_latency.BOUND_NS,
+        "samples": timer_latency.SAMPLES,
+        "arms": {arm: {"launcher_sha256": digest(path)} for arm, path in options.arms.items()},
+        "probe_sha256": digest(probe),
+        "release": release_identity(options.release),
+        "memory": options.memory,
+        "reps": options.reps,
+        "spinner": options.spinner,
+        "cells": [list(cell) for cell in options.cell],
+        "blocks": options.blocks,
+        "required": list(options.require),
+    }
+
+
+def adopt_plan(out: pathlib.Path, wanted: dict) -> None:
+    """Writes the plan of a new comparison, or refuses a run that differs from
+    the one that the directory already holds."""
+    path = out / timer_latency.MANIFEST
+    if not path.exists():
+        if any(out.glob("*/boot.json")):
+            raise timer_latency.Refused(f"{out} holds boots but no {timer_latency.MANIFEST}")
+        temporary = path.with_name(path.name + ".partial")
+        temporary.write_text(json.dumps(wanted, indent=1) + "\n")
+        temporary.rename(path)
+        return
+    held = timer_latency.load_manifest(out)
+    different = sorted(k for k in held.keys() | wanted.keys() if held.get(k) != wanted.get(k))
+    if different:
+        raise timer_latency.Refused(
+            f"the comparison in {out} was planned with another {', '.join(different)}: "
+            "use another --out"
+        )
+
+
+def record(out: pathlib.Path, name: str, event: str, **details) -> None:
+    with (out / timer_latency.ATTEMPTS).open("a") as stream:
+        stream.write(json.dumps({"boot": name, "event": event, **details}) + "\n")
+
+
+def set_aside(out: pathlib.Path, directory: pathlib.Path) -> None:
+    """Keeps what a failed boot left, where no later attempt overwrites it."""
+    if not directory.exists():
+        return
+    failed = out / "failed"
+    failed.mkdir(exist_ok=True)
+    name = directory.name.removesuffix(".partial")
+    number = 1
+    while (failed / f"{name}-{number}").exists():
+        number += 1
+    directory.rename(failed / f"{name}-{number}")
 
 
 def sysctl(name: str) -> str:
@@ -155,6 +254,15 @@ def trace_script(reps: int, spinner: str) -> str:
     )
 
 
+def check_probe_status(output: str) -> None:
+    status = re.search(r"^probe=(\d+)", output, re.M)
+    if status and int(status[1]) != 0:
+        fault = TIMER_FAULTS.get(int(status[1]))
+        if fault:
+            raise BootFailed("fatal", fault)
+        raise BootFailed("guest", f"the probe exited with status {status[1]}")
+
+
 def check_trace_run(output: str) -> None:
     for wanted in ("probe=0", "[mono]", "cat=0"):
         if wanted not in output.split():
@@ -164,6 +272,21 @@ def check_trace_run(output: str) -> None:
         raise Failure(f"the trace lost events: {output[-800:]}")
 
 
+def keep_guest_log(guest, private: pathlib.Path, work: pathlib.Path) -> str | None:
+    """Saves the launcher's log, with the guest's own when it answers, and
+    returns the first fault either holds."""
+    launcher = private / "emulator.log" if guest is None else guest.log
+    text = launcher.read_text(errors="replace") if launcher.is_file() else ""
+    if guest is not None:
+        try:
+            text += guest.log_text()
+        except (Failure, subprocess.TimeoutExpired, OSError):
+            pass
+    (work / "guest.log").write_text(text)
+    found = FATAL.search(text)
+    return found.group(0) if found else None
+
+
 def pull(guest, remote: str, local: pathlib.Path) -> None:
     result = guest.adb_run("pull", remote, str(local), timeout=180)
     if result.returncode != 0:
@@ -171,32 +294,36 @@ def pull(guest, remote: str, local: pathlib.Path) -> None:
 
 
 def run_boot(options, adb: str, probe: pathlib.Path, directory: pathlib.Path, meta: dict) -> None:
-    """One boot: settle, provision, trace the probe and keep what it gave."""
-    wait_for_memory()
-    meta["load_start"] = sysctl("vm.loadavg")
-    started = time.monotonic()
+    """One boot: settle, provision, trace the probe and keep what it gave.  A
+    failure leaves the boot's `.partial` directory and raises BootFailed."""
+    meta["load_start"] = None
     private = pathlib.Path(tempfile.mkdtemp(prefix="uml-tl-"))
     work = directory.with_name(directory.name + ".partial")
-    shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
     guest = None
+    stage = "harness"
     try:
+        wait_for_memory()
+        meta["load_start"] = sysctl("vm.loadavg")
+        started = time.monotonic()
         arm = SimpleNamespace(
             release=options.release,
             emulator=options.arms[meta["arm"]],
             adb_port=options.adb_port,
-            cpus=options.cpus,
+            cpus=meta["cpus"],
             memory=options.memory,
-            engine=options.engine,
+            engine=meta["engine"],
             boot_timeout=options.boot_timeout,
         )
+        stage = "guest"
         guest = home.start_guest(arm, adb, private)
         meta["boot_seconds"] = round(time.monotonic() - started, 1)
-        if guest.shell("nproc").strip() != str(options.cpus):
+        if guest.shell("nproc").strip() != str(meta["cpus"]):
             raise Failure("the guest does not have the vCPUs asked for")
         time.sleep(home.SETTLE_SECONDS)
         boot_android.provision_guest(adb, guest.serial)
         guest.shell("svc power stayon true")
+        stage = "harness"
         share, waited = wait_until_quiet(guest)
         meta.update(quiet_share=round(share, 3), quiet_seconds=round(waited, 1))
         meta["uname"] = guest.shell("uname -r").strip()
@@ -205,22 +332,39 @@ def run_boot(options, adb: str, probe: pathlib.Path, directory: pathlib.Path, me
         if pushed.returncode != 0:
             raise Failure(f"push failed: {pushed.stdout[-500:]}")
         guest.shell(f"chmod 755 {PROBE_PATH}")
+        stage = "guest"
         output = guest.adb_run(
             "shell",
             trace_script(options.reps, options.spinner),
             timeout=60 + 30 * options.reps,
         ).stdout
         (work / "run.txt").write_text(output)
+        check_probe_status(output)
+        stage = "harness"
         check_trace_run(output)
         pull(guest, f"{PROBE_PATH}.txt", work / "probe.txt")
         pull(guest, f"{PROBE_PATH}.trace", work / "trace.txt")
+        stage = "guest"
         guest.alive()
-        log = guest.log.read_text(errors="replace") + guest.log_text()
-        (work / "guest.log").write_text(log)
-        fatal = FATAL.search(log)
-        if fatal:
-            raise Failure(f"the guest logged: {fatal.group(0)}")
+        fault = keep_guest_log(guest, private, work)
+        if fault:
+            raise BootFailed("fatal", f"the guest logged: {fault}")
         meta["load_end"] = sysctl("vm.loadavg")
+    except (
+        Failure,
+        boot_android.LauncherError,
+        subprocess.TimeoutExpired,
+        subprocess.CalledProcessError,
+        OSError,
+    ) as problem:
+        if isinstance(problem, subprocess.TimeoutExpired):
+            reason = f"timed out: {problem.cmd[:4]}"
+        else:
+            reason = str(problem)
+        fault = keep_guest_log(guest, private, work)
+        if fault:
+            raise BootFailed("fatal", f"the guest logged: {fault}; {reason}") from problem
+        raise BootFailed(stage, reason) from problem
     finally:
         try:
             if guest is not None:
@@ -229,9 +373,14 @@ def run_boot(options, adb: str, probe: pathlib.Path, directory: pathlib.Path, me
             shutil.rmtree(private, ignore_errors=True)
     # Judging the boot now stops the run on evidence that cannot be judged,
     # before the boot counts as finished.
-    timer_latency.judge_boot(
-        (work / "probe.txt").read_text(), (work / "trace.txt").read_text(errors="replace"), meta
-    )
+    try:
+        timer_latency.judge_boot(
+            (work / "probe.txt").read_text(), (work / "trace.txt").read_text(errors="replace"), meta
+        )
+    except timer_latency.Early as problem:
+        raise BootFailed("fatal", str(problem)) from problem
+    except timer_latency.Invalid as problem:
+        raise BootFailed("harness", str(problem)) from problem
     with (work / "trace.txt").open("rb") as source, gzip.open(work / "trace.txt.gz", "wb") as sink:
         shutil.copyfileobj(source, sink)
     (work / "trace.txt").unlink()
@@ -239,17 +388,107 @@ def run_boot(options, adb: str, probe: pathlib.Path, directory: pathlib.Path, me
     work.rename(directory)
 
 
+def run_cells(options, adb: str, probe: pathlib.Path, manifest: dict) -> None:
+    """Runs every planned boot that --out does not hold yet."""
+    out = options.out
+    for engine, cpus in options.only or options.cell:
+        for block in range(1, options.blocks + 1):
+            for position, arm in enumerate(timer_latency.ORDERS[block % 2], 1):
+                name = timer_latency.boot_name(engine, cpus, block, position, arm)
+                directory = out / name
+                if (directory / "boot.json").is_file():
+                    timer_latency.check_boot(
+                        manifest, name, json.loads((directory / "boot.json").read_text())
+                    )
+                    print(f"{name}: kept", flush=True)
+                    continue
+                # What an interrupted run left is kept, not overwritten.
+                partial = out / f"{name}.partial"
+                if partial.exists():
+                    record(out, name, "failed", category="harness", reason="interrupted")
+                    set_aside(out, partial)
+                set_aside(out, directory)
+                launcher = manifest["arms"][arm]["launcher_sha256"]
+                if digest(options.arms[arm]) != launcher:
+                    raise timer_latency.Refused(f"arm {arm}'s launcher changed during the run")
+                meta = {
+                    "arm": arm,
+                    "block": block,
+                    "position": position,
+                    "engine": engine,
+                    "cpus": cpus,
+                    "reps": options.reps,
+                    "spinner": options.spinner,
+                    "memory": options.memory,
+                    "launcher_sha256": launcher,
+                    "probe_sha256": manifest["probe_sha256"],
+                    "release": manifest["release"],
+                }
+                record(out, name, "started")
+                try:
+                    run_boot(options, adb, probe, directory, meta)
+                    if digest(options.arms[arm]) != launcher:
+                        raise timer_latency.Refused(f"arm {arm}'s launcher changed during a boot")
+                except BootFailed as problem:
+                    record(out, name, "failed", category=problem.category, reason=problem.reason)
+                    set_aside(out, partial)
+                    raise
+                except BaseException as problem:
+                    record(out, name, "failed", category="harness", reason=repr(problem))
+                    set_aside(out, partial if partial.exists() else directory)
+                    raise
+                record(out, name, "finished")
+                print(
+                    f"{name}: boot {meta['boot_seconds']} s, quiet after {meta['quiet_seconds']} s, "
+                    f"load {meta['load_start']} to {meta['load_end']}",
+                    flush=True,
+                )
+
+
+def parse_cell(text: str) -> tuple[str, int]:
+    engine, _, cpus = text.partition(":")
+    if engine not in ("gadgets", "jit") or not cpus.isdigit() or int(cpus) <= 0:
+        raise argparse.ArgumentTypeError(f"{text!r} is not ENGINE:CPUS, such as jit:4")
+    return engine, int(cpus)
+
+
+def parse_statistics(text: str) -> list[str]:
+    chosen = text.split(",")
+    if not set(chosen) <= set(timer_latency.STATISTICS):
+        raise argparse.ArgumentTypeError(f"{text!r}: choose among {timer_latency.STATISTICS}")
+    return chosen
+
+
 def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arm-a", required=True, type=pathlib.Path, help="control launcher")
     parser.add_argument("--arm-b", type=pathlib.Path, help="candidate launcher (default: arm A)")
     parser.add_argument("--release", type=pathlib.Path, help="installed Android release")
-    parser.add_argument("--out", required=True, type=pathlib.Path, help="evidence directory")
-    parser.add_argument("--cpus", type=int, default=4)
+    parser.add_argument(
+        "--out", required=True, type=pathlib.Path, help="the comparison's directory"
+    )
+    parser.add_argument(
+        "--cell",
+        action="append",
+        type=parse_cell,
+        metavar="ENGINE:CPUS",
+        help="a planned cell, repeatable (default: gadgets:4)",
+    )
+    parser.add_argument(
+        "--only",
+        action="append",
+        type=parse_cell,
+        metavar="ENGINE:CPUS",
+        help="run only these planned cells now, repeatable",
+    )
+    parser.add_argument("--blocks", type=int, default=DEFAULT_BLOCKS, help="blocks of each cell")
+    parser.add_argument(
+        "--require",
+        type=parse_statistics,
+        default=list(timer_latency.REQUIRED),
+        help="the statistics whose rows decide the verdict (default: max,p50)",
+    )
     parser.add_argument("--memory", default="4G")
-    parser.add_argument("--engine", choices=("gadgets", "jit"), default="gadgets")
-    parser.add_argument("--blocks", type=int, default=6, help="last block to run")
-    parser.add_argument("--first-block", type=int, default=1)
     parser.add_argument("--reps", type=int, default=5, help="probe repetitions in each boot")
     parser.add_argument("--spinner", choices=("syscall", "compute"), default="syscall")
     parser.add_argument("--adb", default="adb")
@@ -262,8 +501,13 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--clang", help="clang++ that builds the probe (default: on PATH)")
     parser.add_argument("--lld", help="ld.lld that links it (default: on PATH)")
     options = parser.parse_args(argv)
-    if min(options.cpus, options.reps, options.blocks, options.first_block) <= 0:
+    if min(options.reps, options.blocks) <= 0:
         parser.error("counts must be positive")
+    options.cell = options.cell or [parse_cell(c) for c in DEFAULT_CELLS]
+    if len(set(options.cell)) != len(options.cell):
+        parser.error("a cell is named twice")
+    if options.only and not set(options.only) <= set(options.cell):
+        parser.error("--only names a cell that --cell does not plan")
     options.arms = {"A": options.arm_a, "B": options.arm_b or options.arm_a}
     return options
 
@@ -274,44 +518,27 @@ def main(argv: list[str]) -> int:
     lld = options.lld or shutil.which("ld.lld")
     if not clang or not lld:
         print("--clang and --lld (or clang++ and ld.lld on PATH) build the probe", file=sys.stderr)
-        return 2
-    adb = str(boot_android.resolve_executable(options.adb, sdk_fallback=True))
-    options.out.mkdir(parents=True, exist_ok=True)
+        return timer_latency.REFUSED
     scratch = pathlib.Path(tempfile.mkdtemp(prefix="uml-tlp-"))
     try:
+        adb = str(boot_android.resolve_executable(options.adb, sdk_fallback=True))
+        options.out.mkdir(parents=True, exist_ok=True)
         probe = build_probe(clang, lld, scratch)
-        for block in range(options.first_block, options.blocks + 1):
-            for position, arm in enumerate(timer_latency.ORDERS[block % 2], 1):
-                name = f"{options.engine}-{options.cpus}-b{block:02d}-{position}{arm}"
-                directory = options.out / name
-                if (directory / "boot.json").is_file():
-                    print(f"{name}: kept", flush=True)
-                    continue
-                meta = {
-                    "arm": arm,
-                    "block": block,
-                    "position": position,
-                    "engine": options.engine,
-                    "cpus": options.cpus,
-                    "reps": options.reps,
-                    "spinner": options.spinner,
-                    "emulator": str(options.arms[arm]),
-                }
-                run_boot(options, adb, probe, directory, meta)
-                print(
-                    f"{name}: boot {meta['boot_seconds']} s, quiet after {meta['quiet_seconds']} s, "
-                    f"load {meta['load_start']} to {meta['load_end']}",
-                    flush=True,
-                )
-    except (Failure, boot_android.LauncherError, timer_latency.Invalid) as problem:
+        manifest = plan(options, probe)
+        adopt_plan(options.out, manifest)
+        run_cells(options, adb, probe, manifest)
+    except timer_latency.Refused as problem:
+        print(f"REFUSED: {problem}", file=sys.stderr)
+        return timer_latency.REFUSED
+    except BootFailed as problem:
+        print(f"FAIL ({problem.category}): {problem.reason}", file=sys.stderr)
+    except (Failure, boot_android.LauncherError, OSError) as problem:
         print(f"FAIL: {problem}", file=sys.stderr)
-        return 1
-    except subprocess.TimeoutExpired as problem:
-        print(f"FAIL: timed out: {problem.cmd[:4]}", file=sys.stderr)
-        return 1
+        return timer_latency.INCONCLUSIVE
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    return 0
+    # The verdict is the judge's, on everything the directory now holds.
+    return timer_latency.main([str(options.out)])
 
 
 if __name__ == "__main__":

@@ -324,34 +324,366 @@ class JudgeTests(unittest.TestCase):
         self.assertLess(judge.blocks_needed(steady), judge.blocks_needed(noisy))
         self.assertGreaterEqual(judge.blocks_needed(steady), 2)
 
-    def test_the_command_reads_the_boots_it_is_given(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="timer-latency-") as name:
-            out = Path(name)
-            for number in (1, 2):
-                for position, arm in enumerate(judge.ORDERS[number % 2], 1):
-                    directory = out / f"b{number}-{position}{arm}"
-                    directory.mkdir()
-                    probe, trace = synthetic(
-                        reps=1, delivery=20_000 + (2 * MILLISECOND if arm == "B" else 0)
-                    )
-                    (directory / "probe.txt").write_text(probe)
-                    with gzip.open(directory / "trace.txt.gz", "wt") as stream:
-                        stream.write(trace)
-                    (directory / "boot.json").write_text(
-                        json.dumps(
-                            {
-                                "arm": arm,
-                                "block": number,
-                                "position": position,
-                                "engine": "jit",
-                                "cpus": 4,
-                            }
-                        )
-                    )
-            printed = io.StringIO()
-            with contextlib.redirect_stdout(printed):
-                self.assertEqual(judge.main([str(out)]), 1)
-            self.assertIn("EXCEEDS", printed.getvalue())
+
+RELEASE = {"name": "r1", "manifest_sha256": "r" * 64}
+
+
+def manifest(cells=(("jit", 4),), blocks_=2, **changes) -> dict:
+    result = {
+        "format": judge.MANIFEST_FORMAT,
+        "bound_ns": judge.BOUND_NS,
+        "samples": judge.SAMPLES,
+        "arms": {arm: {"launcher_sha256": arm.lower() * 64} for arm in "AB"},
+        "probe_sha256": "p" * 64,
+        "release": RELEASE,
+        "memory": "4G",
+        "reps": 1,
+        "spinner": "syscall",
+        "cells": [list(cell) for cell in cells],
+        "blocks": blocks_,
+        "required": list(judge.REQUIRED),
+    }
+    result.update(changes)
+    return result
+
+
+def write_boot(out: Path, plan: dict, meta: dict, shape: dict) -> Path:
+    name = judge.boot_name(
+        meta["engine"], meta["cpus"], meta["block"], meta["position"], meta["arm"]
+    )
+    directory = out / name
+    directory.mkdir()
+    probe, trace = synthetic(reps=1, **shape)
+    (directory / "probe.txt").write_text(probe)
+    with gzip.open(directory / "trace.txt.gz", "wt") as stream:
+        stream.write(trace)
+    full = {
+        "launcher_sha256": plan["arms"][meta["arm"]]["launcher_sha256"],
+        **{field: plan[field] for field in judge.BOOT_FIELDS},
+        **meta,
+    }
+    (directory / "boot.json").write_text(json.dumps(full))
+    return directory
+
+
+def comparison(out: Path, shape=lambda arm, block: {}, plan: dict | None = None) -> dict:
+    """Every planned boot of a comparison, each with `shape(arm, block)`."""
+    plan = plan or manifest()
+    (out / judge.MANIFEST).write_text(json.dumps(plan))
+    for engine, cpus in plan["cells"]:
+        for block in range(1, plan["blocks"] + 1):
+            for position, arm in enumerate(judge.ORDERS[block % 2], 1):
+                meta = {
+                    "arm": arm,
+                    "block": block,
+                    "position": position,
+                    "engine": engine,
+                    "cpus": cpus,
+                }
+                write_boot(out, plan, meta, shape(arm, block))
+    return plan
+
+
+def run_judge(out: Path, *arguments: str) -> tuple[int, str]:
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+        status = judge.main([*arguments, str(out)])
+    return status, printed.getvalue()
+
+
+def later(milliseconds: int):
+    """Arm B's every wake-up later by so much."""
+    return lambda arm, block: (
+        {"delivery": 20_000 + milliseconds * MILLISECOND} if arm == "B" else {}
+    )
+
+
+def noisy_maximum(arm: str, block: int) -> dict:
+    """Peaks that differ by 8 ms between the arms, one way in one block and the
+    other way in the next; the median is the same everywhere."""
+    return {"wobble": 8 * MILLISECOND if (arm == "B") == (block % 2 == 1) else 0}
+
+
+class TemporaryComparison(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory(prefix="timer-latency-")
+        self.addCleanup(temporary.cleanup)
+        self.out = Path(temporary.name)
+
+
+class VerdictTests(TemporaryComparison):
+    def test_only_every_required_row_within_passes(self) -> None:
+        comparison(self.out)
+        status, printed = run_judge(self.out)
+        self.assertEqual(status, judge.PASS, printed)
+        self.assertTrue(printed.startswith("VERDICT PASS\n"), printed)
+
+    def test_a_required_row_past_the_bound_fails(self) -> None:
+        comparison(self.out, later(2))
+        status, printed = run_judge(self.out)
+        self.assertEqual(status, judge.FAIL, printed)
+
+    def test_a_shifted_median_fails_while_the_maximum_is_undecided(self) -> None:
+        def shape(arm, block):
+            return {**noisy_maximum(arm, block), **later(2)(arm, block)}
+
+        comparison(self.out, shape)
+        _manifest, boots, _attempts = judge.load_comparison(self.out)
+        rows = judge.judge_comparison(_manifest, boots, []).rows
+        self.assertEqual(row(rows, "max")["bound"], "UNDECIDED")
+        self.assertEqual(row(rows, "p50")["bound"], "EXCEEDS")
+        self.assertEqual(run_judge(self.out)[0], judge.FAIL)
+
+    def test_an_undecided_required_row_is_inconclusive(self) -> None:
+        comparison(self.out, noisy_maximum)
+        status, printed = run_judge(self.out)
+        self.assertEqual(status, judge.INCONCLUSIVE, printed)
+        self.assertIn("max UNDECIDED", printed)
+
+    def test_only_the_planned_statistics_decide(self) -> None:
+        comparison(self.out, noisy_maximum, manifest(required=["p50"]))
+        self.assertEqual(run_judge(self.out)[0], judge.PASS)
+
+    def test_the_end_to_end_peaks_are_kept_beside_the_statistic(self) -> None:
+        def shape(arm, block):
+            return {"wobble": 30 * MILLISECOND} if arm == "B" and block == 1 else {}
+
+        plan = comparison(self.out, shape)
+        _manifest, boots, _attempts = judge.load_comparison(self.out)
+        first = row(judge.judge_comparison(plan, boots, []).rows, "p50")
+        self.assertAlmostEqual(first["peak_a_ms"], 0.025)
+        self.assertAlmostEqual(first["peak_b_ms"], 30.025)
+
+    def test_an_unfinished_comparison_is_inconclusive(self) -> None:
+        # The third block would fail: two Bs are slow and the last A is missing.
+        plan = manifest(blocks_=3)
+        comparison(self.out, lambda arm, block: later(5)(arm, block) if block == 3 else {}, plan)
+        (self.out / "jit-4-b03-4A" / "boot.json").unlink()
+        status, printed = run_judge(self.out)
+        self.assertEqual(status, judge.INCONCLUSIVE, printed)
+        self.assertIn("jit 4: 2 of 3 blocks", printed)
+
+    def test_an_exploratory_subset_is_labelled_and_never_passes(self) -> None:
+        comparison(self.out, plan=manifest(blocks_=3))
+        (self.out / "jit-4-b03-4A" / "boot.json").unlink()
+        status, printed = run_judge(self.out, "--exploratory")
+        self.assertEqual(status, judge.INCONCLUSIVE, printed)
+        self.assertIn("EXPLORATORY", printed.splitlines()[0])
+        self.assertIn("WITHIN", printed)
+
+    def test_a_cell_that_never_ran_is_not_a_pass(self) -> None:
+        plan = manifest(cells=(("jit", 4), ("gadgets", 4)))
+        comparison(self.out, plan=plan)
+        for directory in self.out.glob("gadgets-*"):
+            (directory / "boot.json").unlink()
+        status, printed = run_judge(self.out)
+        self.assertEqual(status, judge.INCONCLUSIVE, printed)
+        self.assertIn("gadgets 4: 0 of 2 blocks", printed)
+
+    def test_failed_attempts_stay_on_the_record(self) -> None:
+        comparison(self.out)
+        attempts = self.out / judge.ATTEMPTS
+        for category, status in (
+            ("harness", judge.PASS),
+            ("guest", judge.INCONCLUSIVE),
+            ("fatal", judge.FAIL),
+        ):
+            attempts.write_text(
+                json.dumps(
+                    {
+                        "boot": "jit-4-b01-2B",
+                        "event": "failed",
+                        "category": category,
+                        "reason": "why",
+                    }
+                )
+                + "\n"
+            )
+            with self.subTest(category):
+                result, printed = run_judge(self.out)
+                self.assertEqual(result, status, printed)
+                self.assertIn("failed attempt jit-4-b01-2B", printed)
+
+    def test_a_timer_that_fired_early_fails(self) -> None:
+        comparison(self.out)
+        probe = self.out / "jit-4-b01-1A" / "probe.txt"
+        lines = probe.read_text().splitlines()
+        fields = lines[1].split()
+        fields[5] = str(int(fields[4]) - 2 * MILLISECOND)
+        lines[1] = " ".join(fields)
+        probe.write_text("\n".join(lines) + "\n")
+        status, printed = run_judge(self.out)
+        self.assertEqual(status, judge.FAIL, printed)
+        self.assertIn("before its deadline", printed)
+
+
+class RefusalTests(TemporaryComparison):
+    def change(self, name: str, **fields) -> None:
+        path = self.out / name / "boot.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), **fields}))
+
+    def test_a_directory_without_a_plan_is_refused(self) -> None:
+        comparison(self.out)
+        (self.out / judge.MANIFEST).unlink()
+        status, printed = run_judge(self.out)
+        self.assertEqual(status, judge.REFUSED, printed)
+
+    def test_a_boot_of_other_inputs_is_refused(self) -> None:
+        comparison(self.out)
+        for field, value in (
+            ("launcher_sha256", "c" * 64),
+            ("probe_sha256", "q" * 64),
+            ("release", {"name": "r2", "manifest_sha256": "s" * 64}),
+            ("memory", "8G"),
+            ("spinner", "compute"),
+            ("reps", 5),
+        ):
+            path = self.out / "jit-4-b01-2B" / "boot.json"
+            held = path.read_text()
+            self.change("jit-4-b01-2B", **{field: value})
+            with self.subTest(field):
+                status, printed = run_judge(self.out)
+                self.assertEqual(status, judge.REFUSED, printed)
+                self.assertNotIn("VERDICT", printed)
+            path.write_text(held)
+
+    def test_a_boot_the_plan_does_not_hold_is_refused(self) -> None:
+        comparison(self.out)
+        for field, value in (("arm", "A"), ("block", 3), ("cpus", 1), ("position", 3)):
+            path = self.out / "jit-4-b01-2B" / "boot.json"
+            held = path.read_text()
+            self.change("jit-4-b01-2B", **{field: value})
+            with self.subTest(field):
+                self.assertEqual(run_judge(self.out)[0], judge.REFUSED)
+            path.write_text(held)
+
+    def test_one_arm_boots_one_kernel(self) -> None:
+        comparison(self.out)
+        self.change("jit-4-b01-2B", uname="6.18.1")
+        self.change("jit-4-b01-3B", uname="6.18.2")
+        status, printed = run_judge(self.out)
+        self.assertEqual(status, judge.REFUSED, printed)
+
+
+class ComparisonRunnerTests(TemporaryComparison):
+    """The runner's own loop, with the guest left out."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        inputs = tempfile.TemporaryDirectory(prefix="timer-latency-arms-")
+        self.addCleanup(inputs.cleanup)
+        self.arm_a, self.arm_b = Path(inputs.name) / "a", Path(inputs.name) / "b"
+        self.arm_a.write_bytes(b"control")
+        self.arm_b.write_bytes(b"candidate")
+        self.boots: list[str] = []
+        self.problem: Exception | None = None
+
+    def fake_boot(self, _options, _adb, _probe, directory: Path, meta: dict) -> None:
+        work = directory.with_name(directory.name + ".partial")
+        work.mkdir()
+        (work / "run.txt").write_text("what the boot left")
+        self.boots.append(directory.name)
+        if self.problem is not None:
+            problem, self.problem = self.problem, None
+            raise problem
+        probe, trace = synthetic(reps=1)
+        (work / "probe.txt").write_text(probe)
+        with gzip.open(work / "trace.txt.gz", "wt") as stream:
+            stream.write(trace)
+        meta.update(boot_seconds=1, quiet_seconds=1, load_start="0", load_end="0")
+        (work / "boot.json").write_text(json.dumps(meta))
+        work.rename(directory)
+
+    def run_runner(self, *extra: str) -> tuple[int, str]:
+        def probe(_clang, _lld, scratch: Path) -> Path:
+            (scratch / "probe").write_bytes(b"probe")
+            return scratch / "probe"
+
+        printed = io.StringIO()
+        with (
+            mock.patch.object(runner, "build_probe", probe),
+            mock.patch.object(runner, "run_boot", self.fake_boot),
+            mock.patch.object(runner, "release_identity", lambda _release: RELEASE),
+            mock.patch.object(runner.boot_android, "resolve_executable", lambda *_a, **_k: "adb"),
+            contextlib.redirect_stdout(printed),
+            contextlib.redirect_stderr(printed),
+        ):
+            status = runner.main(
+                [
+                    "--arm-a",
+                    str(self.arm_a),
+                    "--arm-b",
+                    str(self.arm_b),
+                    "--out",
+                    str(self.out),
+                    "--blocks",
+                    "2",
+                    "--reps",
+                    "1",
+                    "--clang",
+                    "clang",
+                    "--lld",
+                    "lld",
+                    *extra,
+                ]
+            )
+        return status, printed.getvalue()
+
+    def test_the_runner_ends_with_the_verdict(self) -> None:
+        status, printed = self.run_runner()
+        self.assertEqual(status, judge.PASS, printed)
+        self.assertEqual(len(self.boots), 8)
+        status, printed = self.run_runner()
+        self.assertEqual((status, len(self.boots)), (judge.PASS, 8), printed)
+
+    def test_a_run_that_differs_from_the_plan_is_refused(self) -> None:
+        self.run_runner()
+        for change in ("arm", "spinner", "blocks"):
+            with self.subTest(change):
+                if change == "arm":
+                    self.arm_b.write_bytes(b"rebuilt candidate")
+                    status, printed = self.run_runner()
+                    self.arm_b.write_bytes(b"candidate")
+                elif change == "spinner":
+                    status, printed = self.run_runner("--spinner", "compute")
+                else:
+                    status, printed = self.run_runner("--blocks", "3")
+                self.assertEqual(status, judge.REFUSED, printed)
+                self.assertEqual(len(self.boots), 8)
+
+    def test_a_failed_boot_is_kept_and_recorded(self) -> None:
+        self.problem = runner.BootFailed("guest", "the guest went away")
+        status, printed = self.run_runner()
+        self.assertEqual(status, judge.INCONCLUSIVE, printed)
+        kept = self.out / "failed" / "gadgets-4-b01-1A-1"
+        self.assertEqual((kept / "run.txt").read_text(), "what the boot left")
+        # The retry runs the position again, and the failure stays known.
+        status, printed = self.run_runner()
+        self.assertEqual(status, judge.INCONCLUSIVE, printed)
+        self.assertEqual(self.boots.count("gadgets-4-b01-1A"), 2)
+        self.assertTrue(kept.is_dir())
+        self.assertIn("the guest went away", printed)
+
+    def test_a_guest_fault_fails_the_comparison_for_good(self) -> None:
+        self.problem = runner.BootFailed("fatal", "soft lockup")
+        self.assertEqual(self.run_runner()[0], judge.FAIL)
+        self.assertEqual(self.run_runner()[0], judge.FAIL)
+
+    def test_an_interrupted_boot_is_set_aside_not_deleted(self) -> None:
+        self.run_runner()
+        boot_ = self.out / "gadgets-4-b01-1A"
+        boot_.rename(self.out / "gadgets-4-b01-1A.partial")
+        status, printed = self.run_runner()
+        self.assertEqual(status, judge.PASS, printed)
+        self.assertTrue((self.out / "failed" / "gadgets-4-b01-1A-1" / "boot.json").is_file())
+        self.assertIn("interrupted", printed)
+
+    def test_a_timer_the_probe_saw_not_fire_is_fatal(self) -> None:
+        for status, category in (("14", "fatal"), ("21", "fatal"), ("12", "guest")):
+            with self.subTest(status), self.assertRaises(runner.BootFailed) as raised:
+                runner.check_probe_status(f"probe={status}\n")
+            self.assertEqual(raised.exception.category, category)
+        runner.check_probe_status("probe=0\n")
 
 
 class RunnerTests(unittest.TestCase):
