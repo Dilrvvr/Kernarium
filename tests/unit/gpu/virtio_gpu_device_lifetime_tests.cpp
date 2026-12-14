@@ -1531,6 +1531,65 @@ void contextCreateIsRetryableAfterEachAllocationFailure()
     }
 }
 
+/* The graphics wait watch looks through the process for the renderer's ring
+ * threads only when the device says one may have come or gone: as a Venus
+ * context is made or goes, and on the guest's request for a ring. */
+void theDeviceSaysWhenRingThreadsMayHaveChanged()
+{
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {dependencies, noGuestReads, noGuestMappings};
+    const auto seen = [] {
+        return uml::platform::graphicsWaitFigures().snapshot();
+    };
+    auto changes = seen().venusRingChanges;
+    /* The changes since it was last asked. */
+    const auto changed = [&] {
+        const auto before = changes;
+        changes = seen().venusRingChanges;
+        return changes != before;
+    };
+
+    requireOk(device,
+        requestBytes(createContext(601, protocol::virgl2CapsetId)));
+    require(seen().venusContexts == 0 && !changed());
+    const auto venus = createContext(602, protocol::venusCapsetId);
+    requireOk(device, requestBytes(venus));
+    require(seen().venusContexts == 1 && changed());
+
+    /* Only a Venus submit that begins with vkCreateRingMESA asks for a ring:
+     * a notice of one does not, nor a Virgl context's words. */
+    const auto asks = [&](std::uint32_t contextId, std::uint32_t word) {
+        auto submit = newRequest<protocol::GpuSubmit3d>(GpuCommand::submit3d);
+        submit.header.contextId = contextId;
+        submit.size = sizeof(word);
+        const auto header = requestBytes(submit);
+        std::vector<std::uint8_t> bytes(
+            header.size() + sizeof(word));
+        std::memcpy(bytes.data(), header.data(), header.size());
+        std::memcpy(bytes.data() + header.size(), &word, sizeof(word));
+        requireOk(device, bytes);
+        return changed();
+    };
+    require(asks(602, protocol::venusCreateRingCommand));
+    require(!asks(602, protocol::venusCreateRingCommand + 2));
+    require(!asks(601, protocol::venusCreateRingCommand));
+
+    protocol::GpuControlHeader destroy = venus.header;
+    destroy.type =
+        static_cast<std::uint32_t>(protocol::GpuCommand::contextDestroy);
+    destroy.contextId = 601;
+    requireOk(device, requestBytes(destroy));
+    require(seen().venusContexts == 1 && !changed());
+    destroy.contextId = 602;
+    requireOk(device, requestBytes(destroy));
+    require(seen().venusContexts == 0 && changed());
+
+    requireOk(device, requestBytes(venus));
+    require(seen().venusContexts == 1 && changed());
+    device.reset();
+    require(seen().venusContexts == 0 && changed());
+}
+
 void blobCommandsAllocateBeforeCommitAndRetry()
 {
     FakeGpuDependencies dependencies;
@@ -4550,6 +4609,7 @@ int main()
     lifecycleCommandsAllocateBeforeCommitAndRetry();
     theLedgerFollowsTheGuestsCommands();
     contextCreateIsRetryableAfterEachAllocationFailure();
+    theDeviceSaysWhenRingThreadsMayHaveChanged();
     blobCommandsAllocateBeforeCommitAndRetry();
     refusedBlobIsAnsweredAsOutOfMemory();
     refusedBlobsAreLoggedWithTheirReason();
