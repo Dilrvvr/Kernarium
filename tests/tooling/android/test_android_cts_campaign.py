@@ -1083,9 +1083,7 @@ class Resume(unittest.TestCase):
             with tempfile.TemporaryDirectory() as directory:
 
                 def start(modules):
-                    return runner.Campaign(
-                        pathlib.Path(directory), self.identity(), modules, {}
-                    )
+                    return runner.Campaign(pathlib.Path(directory), self.identity(), modules, {})
 
                 campaign = start(first)
                 campaign.finish(campaign.claim(), self.attempt())
