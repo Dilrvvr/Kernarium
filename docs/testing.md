@@ -541,13 +541,25 @@ test device. A release is qualified with every row of the list except the
 `unverified` ones, which have never run to a verdict.
 
 - The release boots with its ahead-of-time component, as a product runs it.
-- A module runs only in its place; one that cannot run there is reported NOT RUN.
+- A module runs only in its place. `--place device:camera` runs the device rows
+  on one connected test device, a fresh test guest at a time on the installed
+  Andarium build, under the device lease and at thermal state nominal; a guest
+  serves a bounded time and the rest of its row continues in a new one. The run
+  needs a lease command and a thermal command, and gives the device nothing more
+  once the lease is lost. A Mac folder and a device folder merge into the release
+  verdict. A row the device cannot take (lease, locked, too warm, a system
+  alert, a camera that is not shared, a report store without free slots) is
+  reported NOT RUN with the reason, and the release is INCOMPLETE, as it is while
+  a test guest is left on the device. The device report options and the
+  report-slot exit status are those of the other device runners.
 - A failure that `cts/known-failures.tsv` does not excuse runs alone twice; if it
-  fails both times, the campaign fails. A guest `SIGILL` fails it at once.
+  fails both times, the campaign fails. A failure any attempt saw is one,
+  whatever a retry showed. A guest `SIGILL` fails the campaign at once.
 - Only the tracked list excuses a failure, and no tool writes it: adding an entry
   is an explicit decision, committed with its reason. An entry whose test passes
   is reported for removal.
-- A campaign passes only when every module of the release set has results.
+- A campaign passes only when every module of the release set, and every single
+  test a row names, has results.
 
 ### Opt-in Android guest suites
 

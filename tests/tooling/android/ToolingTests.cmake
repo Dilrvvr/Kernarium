@@ -840,12 +840,12 @@ uml_add_tooling_test(
 
 # The Android CTS campaign without a guest: its tracked module and known-failure lists, the
 # planner and shards, tradefed's arguments, the resume of a campaign folder, the followup jobs,
-# the verdict and the aapt stand-in.
+# the verdict, the device worker against a stand-in device, and the aapt stand-in.
 uml_add_tooling_test(
     NAME android17-cts-campaign
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_android_cts_campaign.py
         --source-root ${PROJECT_SOURCE_DIR}
     LABELS android;cts
-    TIMEOUT 60
+    TIMEOUT 180
 )

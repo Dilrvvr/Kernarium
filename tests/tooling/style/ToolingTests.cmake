@@ -50,7 +50,13 @@ uml_add_tooling_test(NAME style-apple-metadata-fixtures
 foreach(
     _fixture
     IN
-    ITEMS runner-formatting-fixtures runner-lint-fixtures reformat-branch-fixture workflow-isolation
+    ITEMS
+        runner-formatting-fixtures
+        runner-lint-fixtures
+        runner-lint-rekey-fixtures
+        runner-lint-sweep-fixtures
+        reformat-branch-fixture
+        workflow-isolation
 )
     set(_fixture_timeout 55)
     if(_fixture STREQUAL "runner-formatting-fixtures")

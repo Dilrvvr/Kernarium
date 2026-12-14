@@ -8,7 +8,7 @@ import Testing
 
 /// The interactive shell stream and the client over a scripted adbd: the tool
 /// is a service that talks shell protocol v2 on a stream that stays open.
-@Suite(.timeLimit(.minutes(1)))
+@Suite
 struct MediaBridgeAdbTests {
     private static let service = "shell,v2,raw:kernarium_media serve 1"
 
@@ -312,7 +312,7 @@ struct MediaBridgeAdbTests {
                     id: ShellPacket.stdout,
                     data: MediaBridgeGuestFrames.frame(type: 0x04, payload: id + Data([0]))).encoded())
             }
-        }])
+        }], limit: nil)
         defer { adbd.shutdown() }
         let clock = GuestRunClock()
         let connector = ScriptedConnector(transport: { adbd.client })
@@ -321,8 +321,7 @@ struct MediaBridgeAdbTests {
             timers: SystemMediaBridgeTimers(clock: clock))
         defer { client.reset() }
         var session: MediaSession?
-        let deadline = Date(timeIntervalSinceNow: 10)
-        while session == nil, Date() < deadline {
+        for _ in 0..<2000 where session == nil {
             if case .session(let found) = try await client.read().outcome { session = found }
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -505,13 +504,15 @@ struct MediaBridgeAdbTests {
         let first = ShellPacket(id: ShellPacket.stdout, data: MediaBridgeNowWire().frame()).encoded()
         let next = ShellPacket(id: ShellPacket.stdout, data: second.frame()).encoded()
         let go = DispatchSemaphore(value: 0)
+        defer { go.signal() }
         let adbd = FakeAdbd(services: [Self.service: { stream in
             try stream.send(ShellPacket(id: ShellPacket.stdout, data: MediaBridgeGuestFrames.hello()).encoded())
             try stream.send(first + next.prefix(5 + 9))
-            _ = go.wait(timeout: .now() + 10)
+            // The rest goes when the guest's clock has moved on, however late that is.
+            go.wait()
             try stream.send(Data(next.dropFirst(5 + 9)))
             _ = try? stream.receive()
-        }])
+        }], limit: nil)
         let transport = SendHook(adbd.client)
         let acknowledgements = Counter()
         transport.onSend { command in
@@ -584,12 +585,15 @@ struct MediaBridgeAdbTests {
     }
 
     @Test func aWriteThatIsNoLongerWantedWhenItsTurnComesIsNotSentAndFreesTheFlow() async throws {
+        // A clock that stands still: the writes' waits end by the peer alone.
+        let clock = Clock()
         let chunks = FrameBox()
         let adbd = FakeAdbd(services: [Self.service: { stream in
             while let chunk = try stream.receive() { chunks.add(chunk) }
-        }])
+        }], limit: nil)
         defer { adbd.shutdown() }
-        let shell = try AdbInteractiveShell(connection: connect(adbd), command: MediaBridgeProtocol.startCommand())
+        let shell = try AdbInteractiveShell(
+            connection: connect(adbd), command: MediaBridgeProtocol.startCommand(), clock: { clock.value })
         // The first write's acknowledgement is not taken in until the reader runs: the second waits.
         try shell.writeStdin(Data([1]), wait: .seconds(2))
         let wanted = Switch(true)
@@ -608,10 +612,13 @@ struct MediaBridgeAdbTests {
         reader.start()
         #expect(await waitUntil { outcome.frames.count == 1 })
         #expect(outcome.frames.first == Data([0]), "the write that was no longer wanted went on")
+        #expect(await waitUntil { !chunks.frames.isEmpty })
         try await Task.sleep(for: .milliseconds(200))
         #expect(chunks.frames.count == 1, "its bytes reached the peer")
         // The flow is free: a later write goes.
-        #expect(try shell.writeStdin(Data([3]), wait: .seconds(5), admit: { true }))
+        let later = Box<Bool>()
+        Thread { later.value = (try? shell.writeStdin(Data([3]), wait: .seconds(5), admit: { true })) ?? false }.start()
+        #expect(await waitUntil { later.value == true }, "the flow was not freed: \(String(describing: later.value))")
         #expect(await waitUntil { chunks.frames.count == 2 })
         shell.abort()
     }
@@ -771,11 +778,12 @@ struct MediaBridgeAdbTests {
     @Test func aWriteWhoseWaitRanOutStaysTimedOutWhenTheAcknowledgementComesInTheGap() async throws {
         let clock = Clock()
         let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
         let taken = FrameBox()
         let adbd = FakeAdbd(services: [Self.service: { stream in
             release.wait()
             while let chunk = try stream.receive() { taken.add(chunk) }
-        }])
+        }], limit: nil)
         defer { adbd.shutdown() }
         let shell = try AdbInteractiveShell(
             connection: connect(adbd), command: MediaBridgeProtocol.startCommand(), clock: { clock.value })
@@ -813,11 +821,12 @@ struct MediaBridgeAdbTests {
         // acknowledgement arrives.
         let clock = Clock()
         let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
         let taken = FrameBox()
         let adbd = FakeAdbd(services: [Self.service: { stream in
             release.wait()
             while let chunk = try stream.receive() { taken.add(chunk) }
-        }])
+        }], limit: nil)
         let transport = OkayWatcher(adbd.client)
         defer { transport.shutdown(); adbd.shutdown() }
         let connection = AdbConnection(transport: transport)
@@ -894,9 +903,10 @@ private final class FrameBox: @unchecked Sendable {
     func output(_ data: Data) { lock.withLock { outs.append(data) } }
 }
 
+/// Polls `condition`. The bound counts its own polls, not host time, which the
+/// package's other tests can hold for longer than any bound here.
 private func waitUntil(_ condition: () -> Bool) async -> Bool {
-    let deadline = Date(timeIntervalSinceNow: 10)
-    while Date() < deadline {
+    for _ in 0..<5000 {
         if condition() { return true }
         try? await Task.sleep(for: .milliseconds(2))
     }

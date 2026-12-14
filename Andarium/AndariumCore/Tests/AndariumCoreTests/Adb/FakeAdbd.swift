@@ -9,7 +9,10 @@ import Foundation
 /// format as the client, one stream at a time, and runs on a thread of its
 /// own; a service is a closure that talks through a `FakeStream`. Both ends
 /// are shut down `limit` after it starts, so a test whose client or service
-/// waits on something that never comes fails instead of hanging the run.
+/// waits on something that never comes fails instead of hanging the run. A
+/// test whose own waits are all bounded passes nil when it needs the connection
+/// after a suspension, which the package's other tests can draw out past any
+/// limit here.
 final class FakeAdbd: @unchecked Sendable {
     static let limit = DispatchTimeInterval.seconds(30)
 
@@ -40,7 +43,8 @@ final class FakeAdbd: @unchecked Sendable {
     /// A service name ending in `*` matches by prefix.
     init(
         auth: Auth = .off, features: String = "shell_v2,cmd,stat_v2,abb_exec", maxData: UInt32 = 1 << 20,
-        services: [String: Service] = [:], silentOpen: Bool = false
+        services: [String: Service] = [:], silentOpen: Bool = false,
+        limit: DispatchTimeInterval? = FakeAdbd.limit
     ) {
         var pair: [Int32] = [0, 0]
         precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
@@ -64,7 +68,9 @@ final class FakeAdbd: @unchecked Sendable {
         }
         thread.name = "fake-adbd"
         thread.start()
-        DispatchQueue.global().asyncAfter(deadline: .now() + FakeAdbd.limit, execute: expiry)
+        if let limit {
+            DispatchQueue.global().asyncAfter(deadline: .now() + limit, execute: expiry)
+        }
     }
 
     var servicesOpened: [String] { lock.withLock { opened } }

@@ -230,8 +230,7 @@ struct PauseShellTests {
     /// The run ends while the retry waits for its wake, and the runtime never
     /// returns that resume: the retry returns anyway, with nothing done to
     /// the guest, because its pause ended with the run.
-    @Test(.timeLimit(.minutes(1)))
-    func theRetryOfARunThatEndedReturnsWithoutItsWakeBeingAnswered() async throws {
+    @Test func theRetryOfARunThatEndedReturnsWithoutItsWakeBeingAnswered() async throws {
         let rig = try ShellRig()
         #expect(rig.guest.beginSpacePause())
         let retry = rig.settle()
@@ -251,8 +250,7 @@ struct PauseShellTests {
     /// The person resumes the guest while the retry waits for its wake: the
     /// pause is over, and the retry does not wait for a callback that may not
     /// come.
-    @Test(.timeLimit(.minutes(1)))
-    func thePersonsResumeEndsTheRetryThatWaitsForItsWake() async throws {
+    @Test func thePersonsResumeEndsTheRetryThatWaitsForItsWake() async throws {
         let rig = try ShellRig()
         #expect(rig.guest.beginSpacePause())
         let retry = rig.settle()

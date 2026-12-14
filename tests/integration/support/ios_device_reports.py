@@ -435,14 +435,25 @@ def folded(path: str) -> str:
 
 
 class DeviceStore:
-    """The report store of one device."""
+    """The report store of one device. `before_command` is asked before each
+    command that reaches the device; what it raises ends the count, or the
+    move, there."""
+
+    before_command: Callable[[], None] | None = None
 
     def __init__(self, device: str) -> None:
         self.device = device
 
+    def _run(
+        self, command: Sequence[str], timeout: int, what: str
+    ) -> subprocess.CompletedProcess[bytes]:
+        if self.before_command is not None:
+            self.before_command()
+        return run_tool(command, timeout, what)
+
     def listing(self) -> list[ListedFile]:
         """The device's report files, from ``devicectl`` in memory."""
-        completed = run_tool(
+        completed = self._run(
             ios_device.device_command(
                 "device",
                 "info",
@@ -473,7 +484,7 @@ class DeviceStore:
 
     def resolve_udid(self) -> str:
         """The device's hardware UDID, which the mover is given exactly."""
-        completed = run_tool(
+        completed = self._run(
             ios_device.device_command(
                 "device",
                 "info",
@@ -536,7 +547,7 @@ class DeviceStore:
                     f"copying the reports took longer than {COPY_BUDGET} "
                     "seconds; nothing was removed"
                 )
-            completed = run_tool(
+            completed = self._run(
                 ios_device.device_command(
                     "device",
                     "copy",
@@ -599,7 +610,7 @@ class DeviceStore:
         tool = shutil.which(MOVE_TOOL)
         if tool is None:
             raise DeviceError(f"{MOVE_TOOL} is not on PATH")
-        completed = run_tool([tool, "-u", udid, str(directory.mover)], MOVE_TIMEOUT, MOVE_TOOL)
+        completed = self._run([tool, "-u", udid, str(directory.mover)], MOVE_TIMEOUT, MOVE_TOOL)
         if completed.returncode != 0:
             raise DeviceError(
                 f"{MOVE_TOOL} exited {completed.returncode} after the reports "
@@ -823,14 +834,18 @@ def preflight(
     *,
     extra_processes: Iterable[str] = (),
     emit: Callable[[str], None] = lambda line: print(line, flush=True),
+    before_command: Callable[[], None] | None = None,
 ) -> ReportSlots:
     """The check every device runner makes before it installs, launches or
     activates anything.
 
     ``options`` carries ``device`` and the ``add_arguments`` options; a
-    namespace built without ``move_device_reports`` counts only."""
+    namespace built without ``move_device_reports`` counts only.
+    ``before_command`` is the store's."""
+    store = DeviceStore(options.device)
+    store.before_command = before_command
     return ensure_report_slots(
-        DeviceStore(options.device),
+        store,
         report_processes(applications, extra_processes),
         options.device_reports_dir or default_destination(),
         leave=options.leave_device_reports,

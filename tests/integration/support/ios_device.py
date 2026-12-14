@@ -316,13 +316,22 @@ def device_lock_state(device: str, timeout: int = 60) -> str:
     return "unknown"
 
 
-def install_app(device: str, app: pathlib.Path, timeout: int) -> None:
+def install_app(
+    device: str,
+    app: pathlib.Path,
+    timeout: int,
+    before_install: Callable[[], None] | None = None,
+) -> None:
+    """Verifies the application's signature and installs it. `before_install`
+    is asked between the two, and what it raises installs nothing."""
     subprocess.run(
         ["codesign", "--verify", "--deep", "--strict", str(app)],
         check=True,
         stdin=subprocess.DEVNULL,
         timeout=timeout,
     )
+    if before_install is not None:
+        before_install()
     subprocess.run(
         device_command(
             "device",
@@ -427,6 +436,14 @@ class Console:
             self._capture.finish()
             raise
         return self
+
+    def detach(self) -> None:
+        """Ends devicectl without interrupting it, which would end the
+        application."""
+        assert self._process is not None
+        if self._process.poll() is None:
+            self._process.kill()
+            self._process.wait(10)
 
     def __exit__(self, *_exception: object) -> None:
         assert self._capture is not None and self._process is not None

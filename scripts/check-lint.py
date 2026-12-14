@@ -394,57 +394,47 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
     after_dirs = tracked_directories(root, after_rev) if after_rev is not None else None
     before_blobs = {job[0]: before_selection.read(job[0]) for job in fmt_jobs}
     formatted_blobs = {job[0]: after_selection.read(job[0]) for job in fmt_jobs}
-    with tempfile.TemporaryDirectory(dir=scratch_parent(root), prefix="check-lint-") as temp_dir:
-        work_root = Path(temp_dir)
-        write_snapshot(work_root, config_name, config_data, before_dirs, before_blobs)
-        _, _, _, before_groups = collect_for(
-            root,
-            tools,
-            language,
-            fmt_jobs,
-            work_root=work_root,
-            config_path=work_root / config_name,
-            blobs=before_blobs,
-        )
-        for path, data in formatted_blobs.items():
-            (work_root / path).write_bytes(data)
-        _, _, _, formatted_groups = collect_for(
-            root,
-            tools,
-            language,
-            fmt_jobs,
-            work_root=work_root,
-            config_path=work_root / config_name,
-            blobs=formatted_blobs,
-        )
 
-    if after_rev is None:
-        _, _, _, after_groups = collect_for(
-            root,
-            tools,
-            language,
-            fmt_jobs,
-            config_path=after_selection.config(config_name),
-        )
-    elif after_dirs == before_dirs:
-        # The protected config and selected blobs are already the child
-        # versions. An identical directory layout gives the same lint inputs.
-        after_groups = formatted_groups
-    else:
+    def snapshot_groups(directories, blobs):
         with tempfile.TemporaryDirectory(
             dir=scratch_parent(root), prefix="check-lint-"
         ) as temp_dir:
             work_root = Path(temp_dir)
-            write_snapshot(work_root, config_name, config_data, after_dirs, formatted_blobs)
-            _, _, _, after_groups = collect_for(
+            write_snapshot(work_root, config_name, config_data, directories, blobs)
+            return collect_for(
                 root,
                 tools,
                 language,
                 fmt_jobs,
                 work_root=work_root,
                 config_path=work_root / config_name,
-                blobs=formatted_blobs,
-            )
+                blobs=blobs,
+            )[3]
+
+    def working_tree_groups():
+        return collect_for(
+            root,
+            tools,
+            language,
+            fmt_jobs,
+            config_path=after_selection.config(config_name),
+        )[3]
+
+    # Each lint run reads its own copy of the sources and waits for its own
+    # linter process, so the runs go side by side.
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        before = executor.submit(snapshot_groups, before_dirs, before_blobs)
+        formatted = executor.submit(snapshot_groups, before_dirs, formatted_blobs)
+        after = None
+        if after_rev is None:
+            after = executor.submit(working_tree_groups)
+        elif after_dirs != before_dirs:
+            after = executor.submit(snapshot_groups, after_dirs, formatted_blobs)
+        before_groups = before.result()
+        formatted_groups = formatted.result()
+        # The protected config and selected blobs are already the child
+        # versions. An identical directory layout gives the same lint inputs.
+        after_groups = formatted_groups if after is None else after.result()
     transitions = []
     for key in sorted(before_groups.keys() | formatted_groups.keys()):
         path, rule, _ = key
@@ -731,6 +721,10 @@ def main():
     merging = False
     rekey_count = 0
     dropped_count = 0
+    # The history of the baseline is verified beside the lint run of the tree:
+    # after a formatting sweep each takes seconds of a linter.
+    executor = ThreadPoolExecutor(max_workers=1)
+    history = None
     if args.initialize:
         verify_history_complete(root, filename)
         if (
@@ -751,10 +745,18 @@ def main():
         if not merging:
             allowances = baseline(original.decode())
         pending = {FORMAT["revision"](root, rev).lower() for rev in args.pending_sweep}
-        verify_shrinkage(
-            root, tools, args.language, filename, allowances, merge_cap, extra_ignored=pending
+        history = executor.submit(
+            verify_shrinkage,
+            root,
+            tools,
+            args.language,
+            filename,
+            allowances,
+            merge_cap,
+            extra_ignored=pending,
         )
         if args.rekey:
+            history.result()
             if args.language not in FORMAT["LANGUAGES"]:
                 raise ValueError(f"{args.language}: re-key requires a pinned formatter")
             head_entry = git(root, "ls-tree", "-z", "HEAD", "--", filename)
@@ -770,6 +772,10 @@ def main():
                 sum(old_fps.values()) - sum(new_fps.values()) for old_fps, new_fps in transitions
             )
     size, current, locations = collect(selection, tools, args.language)
+    # Nothing is printed or written for a baseline whose history does not hold.
+    if history is not None:
+        history.result()
+    executor.shutdown()
     new = current - allowances
     stale = allowances - current
     if args.initialize:
