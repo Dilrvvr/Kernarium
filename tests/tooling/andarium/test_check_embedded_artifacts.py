@@ -200,7 +200,8 @@ def kernel_image(
         + f"%s version %s ({proc_builder}) (clang) %s\n".encode()
         + b"\0" * 32
         + b"IKCFG_ST"
-        + gzip.compress(config.encode())
+        # No time stamp: the x86_64 check compares two images byte for byte.
+        + gzip.compress(config.encode(), mtime=0)
         + b"IKCFG_ED"
         + b"\0" * 16
     )
@@ -2710,6 +2711,7 @@ class X86KernelTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(f"the application embeds no {X86_FRAMEWORK}", result.stderr)
 
+    @unittest.skipUnless(DECKARIUM_PROJECT.is_file(), "Deckarium is not checked out here")
     def test_the_deckarium_archive_phase_requires_the_packaged_kernel_and_image(self) -> None:
         script = build_phase("Check embedded artifacts", DECKARIUM_PROJECT)["script"]
         script = script if isinstance(script, str) else "\n".join(script)
