@@ -20231,7 +20231,8 @@ def verify_stale_build_properties(android_root: Path) -> None:
                 f"a link in the output directory is written through, or changes the scan: {result.stderr}"
             )
 
-        # An interrupt during a listing ends the step and removes its scratch files.
+        # An interrupt during a listing ends the step and removes its scratch files. An interrupt
+        # while the step is still creating those files is not covered here.
         root, out, product = build_tree("interrupted")
         before = snapshot_tree(root)
         log.write_text("")
@@ -20244,10 +20245,13 @@ def verify_stale_build_properties(android_root: Path) -> None:
             start_new_session=True,
         )
         try:
+            # The listing is running once the stand-in timeout has logged it. The scratch files
+            # exist before that, while the step may still be waiting for mktemp to name the second,
+            # and an interrupt there is not one during a listing.
             deadline = time.monotonic() + 30
-            while len(scratch_files(root)) < 2 and time.monotonic() < deadline:
+            while not log.read_text().endswith("\n") and time.monotonic() < deadline:
                 time.sleep(0.05)
-            if len(scratch_files(root)) < 2:
+            if not log.read_text().endswith("\n") or len(scratch_files(root)) < 2:
                 fail("the step creates no scratch files while it lists")
             os.killpg(process.pid, signal.SIGTERM)
             deadline = time.monotonic() + 30

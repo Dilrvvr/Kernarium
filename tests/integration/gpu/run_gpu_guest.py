@@ -59,6 +59,8 @@ DOCKER_HELLO_WORLD_IMAGE = "uml/hello-world:local"
 MAX_DOCKER_HELLO_WORLD_SIZE = 1024 * 1024
 MAX_SERIAL_CLIENT_BACKLOG = 1024 * 1024
 MAX_SERIAL_INPUT_BACKLOG = 1024 * 1024
+# How long an attached client has to take the last output of an ended guest.
+SERIAL_CLIENT_FLUSH_SECONDS = 5.0
 TEST_SCRIPT_GUEST_PATH = "/usr/local/libexec/uml-gpu-overlay-test"
 TEST_UNIT = "uml-gpu-overlay-test.service"
 TEST_UNIT_GUEST_PATH = f"/etc/systemd/system/{TEST_UNIT}"
@@ -224,6 +226,16 @@ class SerialConsoleSocket:
             return
         if sent > 0:
             del self.output[:sent]
+
+    def finish_output(self, seconds: float) -> None:
+        """Send the client what is still queued for it, for at most ``seconds``."""
+        deadline = time.monotonic() + seconds
+        while self.client is not None and self.output:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            if select.select([], [self.client], [], remaining)[1]:
+                self.flush_output()
 
     def close(self) -> None:
         self.close_client()
@@ -759,6 +771,8 @@ def run_guest(
                 if not data:
                     break
                 record(data)
+            if serial is not None:
+                serial.finish_output(SERIAL_CLIENT_FLUSH_SECONDS)
             return_code = process.wait(timeout=5)
 
     if return_code != 0:

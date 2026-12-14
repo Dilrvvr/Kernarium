@@ -488,7 +488,8 @@ void the_watch_hears_a_poke_and_a_stop()
  * removed), four carriers do a short burst of leaving and entering idle waits,
  * with timed waits among them, and end each in a state the test chose. If one
  * is outside an idle wait the watch must be woken, whatever the order the
- * calls of the burst interleaved in; if all are inside it must not be.
+ * calls of the burst interleaved in; if all are inside it may be woken once
+ * and, having settled, not again.
  */
 class Burst final {
 public:
@@ -640,14 +641,36 @@ void carriers_racing_never_lose_an_arming_nor_leave_one_behind()
 			++armed;
 		} else {
 			require(carriers_outside_idle() == 0);
-			const Waited waited = wait_for(150);
-			require((waited.bits & timer) == 0,
-				"every carrier idle and the watch armed (round " +
-				std::to_string(round) + ")");
+			/* A carrier settling the timer that saw another one out
+			 * may arm it after that one is back in, which costs the
+			 * watch a wake (settle_timer). The watch then settles
+			 * before it sleeps, and nothing more may come. */
+			if ((wait_for(150).bits & timer) != 0) {
+				watch_settle();
+				require((wait_for(150).bits & timer) == 0,
+					"every carrier idle and the watch armed after it "
+					"settled (round " + std::to_string(round) + ")");
+			}
 			++quiet;
 		}
 	}
 	require(armed > 10 && quiet > 3, "the bursts did not cover both ends");
+
+	/* Any quiet round may be woken by that race, so the rounds cannot tell a
+	 * wake of it from a timer the last carrier in left behind. In order it
+	 * can be told: with the four in untimed waits, one more carrier starts
+	 * with none outside, which arms the timer, and enters idle last, which
+	 * must remove it. */
+	const Burst::Plan untimed[Burst::carriers]{};
+	require(burst.run(untimed), "the carriers did not settle");
+	require(carriers_outside_idle() == 0);
+	Actor last;
+	last.run([] { carrier_named(Burst::carriers); });
+	require(carriers_outside_idle() == 1u << Burst::carriers);
+	last.run([&] { last.idle.emplace(); });
+	require(carriers_outside_idle() == 0);
+	require(wait_for(150).bits == 0,
+		"the last carrier in left the watch armed");
 }
 
 /* The handoff the timer needs to get right: the last carrier to enter its idle

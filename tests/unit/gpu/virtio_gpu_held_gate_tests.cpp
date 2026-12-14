@@ -20,6 +20,7 @@
 #include "held_gate_support.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -27,6 +28,7 @@
 #include <thread>
 
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -668,30 +670,51 @@ void theDebugLogNamesTheHeldCommands()
 {
     const auto text = captureStdout([] {
         withClosedGate([&](Held& held) {
-            (void)send(held, transferHost3d(GpuCommand::transferFromHost3d, heldContextId, 11));
-            (void)send(held, submitOf(heldContextId, heldFenceId, {virglCommand(8, 0), virglCommand(9, 0)}));
-            (void)send(held, fencedDraw(heldContextId, heldFenceId + 1));
-            (void)send(held, fencedEmptySubmit(heldContextId, heldFenceId + 2));
-            (void)send(held, fencedEmptySubmit(heldContextId, heldFenceId + 3));
-            (void)send(held, resourceCreate3d(heldContextId, 11));
-            (void)send(held, contextDestroy(heldContextId));
+            /* The closing of the gate wakes the server for a pass of its
+             * own. Once the server has drained that wake and then answered a
+             * message, the pass is over and meets nothing posted below. */
+            awaitCondition([&] {
+                pollfd wake {.fd = held.gate.wakeDescriptor(), .events = POLLIN};
+                return ::poll(&wake, 1, 0) == 0;
+            });
+            settle(held.socket);
+            /* First those that wait, published together: one pass parks them
+             * all, answers none, and writes its line all the same. */
+            auto& guest = held.guest;
+            (void)guest.place(transferHost3d(GpuCommand::transferFromHost3d, heldContextId, 11));
+            (void)guest.place(submitOf(heldContextId, heldFenceId, {virglCommand(8, 0), virglCommand(9, 0)}));
+            (void)guest.place(fencedDraw(heldContextId, heldFenceId + 1));
+            (void)guest.place(fencedEmptySubmit(heldContextId, heldFenceId + 2));
+            (void)guest.place(fencedEmptySubmit(heldContextId, heldFenceId + 3));
+            guest.publishControl();
+            guest.kickControl();
+            awaitCondition([&] {
+                std::array<std::uint32_t, 1> waiter {};
+                return held.gate.waiters(waiter) != 0;
+            });
+            settle(held.socket);
+            require(held.answered() == 0, "a request of the log row that must wait was answered");
+            (void)guest.place(resourceCreate3d(heldContextId, 11));
+            (void)guest.place(contextDestroy(heldContextId));
+            guest.publishControl();
             requireAnsweredWithoutTheGpu(held, 2, "the log row's kept requests were not answered while held");
             held.renderer.retireFences();
             held.gate.release();
             awaitCondition([&] { return held.answered() == 7; });
         });
     });
-    const auto expected =
-        "queue 0, 5 waiting, in order: "
+    const std::string parked =
         "TRANSFER_FROM_HOST_3D ctx=3; "
         "SUBMIT_3D ctx=3 fence size=8 first=cmd8/len0 cmds=8,9; "
         "SUBMIT_3D ctx=3 fence size=52 first=cmd8/len12 cmds=8; "
         "SUBMIT_3D ctx=3 fence size=0 x2";
-    require(text.find(expected) != std::string::npos, "the log of the held commands is not as expected: " + text);
+    require(text.find("queue 0, 5 waiting, in order: " + parked) != std::string::npos,
+            "the log of the held commands is not as expected: " + text);
     require(text.find("request gate opened with 5 request(s) waiting") != std::string::npos,
             "the opening line is missing: " + text);
     /* What arrived while the gate held, as it arrived. */
-    require(text.find("request gate held: queue 0, 5 parked now, 5 new: ") != std::string::npos,
+    require(text.find("request gate held: queue 0, 5 parked now, 5 new: " + parked + "\n") !=
+                std::string::npos,
             "the line of the parked requests is missing: " + text);
     /* The line of what the hold did, with the first request that waited. */
     require(text.find("held requests: waited=5 answered=0 spooled=2 peak_entries=2 peak_bytes=") != std::string::npos &&

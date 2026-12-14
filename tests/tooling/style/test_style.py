@@ -122,13 +122,14 @@ class RepoCase(unittest.TestCase):
     def formatter(self, *args, **kwargs):
         return self.run_command(sys.executable, FORMATTER, *args, **kwargs)
 
-    def linter(self, language, *args, expected=0, text=None, subprocess_cli=False):
+    def linter(self, language, *args, expected=0, text=None, absent=None, subprocess_cli=False):
         args = ("--language", language, *args)
         if subprocess_cli:
+            self.assertIsNone(absent)
             return self.run_command(sys.executable, LINTER, *args, expected=expected, text=text)
-        return self.run_cli(LINT["main"], LINTER, args, expected, text)
+        return self.run_cli(LINT["main"], LINTER, args, expected, text, absent)
 
-    def run_cli(self, main, entrypoint, args, expected, text):
+    def run_cli(self, main, entrypoint, args, expected, text, absent=None):
         # Use real, authenticated tools without rescanning the prefix for
         # each CLI call within this fixture process.
         out = io.StringIO()
@@ -156,6 +157,8 @@ class RepoCase(unittest.TestCase):
         self.assertEqual(result, expected, out.getvalue() + error.getvalue())
         if text:
             self.assertIn(text, out.getvalue() + error.getvalue())
+        if absent:
+            self.assertNotIn(absent, out.getvalue() + error.getvalue())
         return out.getvalue()
 
 
@@ -1032,6 +1035,21 @@ class LintCases(RepoCase):
         self.put(self.BASELINE, contents.replace("\t1\n", "\t2\n"))
         for option in ((), ("--refresh",)):
             self.linter("python", *option, expected=1, text="working baseline grew")
+
+    def test_a_left_out_path_is_warned_of_only_under_a_history_that_holds(self):
+        self.put("case.py", "import math\n")
+        self.put("other.py", "value = 1\n")
+        self.stage_and_commit("Add sources", "case.py", "other.py")
+        contents = self.enroll()
+        (self.repo / "case.py").unlink()
+        (self.repo / "case.py").symlink_to("missing.py")
+        warning = "refusing symlink: case.py"
+        self.linter("python", expected=1, text=warning)
+        self.put("ruff.toml", "not a configuration\n")
+        self.linter("python", expected=1, text=warning)
+        self.put(self.BASELINE, contents.replace("\t1\n", "\t2\n"))
+        for option in ((), ("--refresh",)):
+            self.linter("python", *option, expected=1, text="working baseline grew", absent=warning)
 
     def test_baseline_rejects_path_columns(self):
         for path in ("/outside.py", "../outside.py"):
