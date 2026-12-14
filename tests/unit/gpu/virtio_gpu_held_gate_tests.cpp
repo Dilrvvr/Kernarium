@@ -20,6 +20,7 @@
 #include "held_gate_support.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -677,13 +678,22 @@ void theDebugLogNamesTheHeldCommands()
                 return ::poll(&wake, 1, 0) == 0;
             });
             settle(held.socket);
-            /* Published together, so that one pass names them all. */
+            /* First those that wait, published together: one pass parks them
+             * all, answers none, and writes its line all the same. */
             auto& guest = held.guest;
             (void)guest.place(transferHost3d(GpuCommand::transferFromHost3d, heldContextId, 11));
             (void)guest.place(submitOf(heldContextId, heldFenceId, {virglCommand(8, 0), virglCommand(9, 0)}));
             (void)guest.place(fencedDraw(heldContextId, heldFenceId + 1));
             (void)guest.place(fencedEmptySubmit(heldContextId, heldFenceId + 2));
             (void)guest.place(fencedEmptySubmit(heldContextId, heldFenceId + 3));
+            guest.publishControl();
+            guest.kickControl();
+            awaitCondition([&] {
+                std::array<std::uint32_t, 1> waiter {};
+                return held.gate.waiters(waiter) != 0;
+            });
+            settle(held.socket);
+            require(held.answered() == 0, "a request of the log row that must wait was answered");
             (void)guest.place(resourceCreate3d(heldContextId, 11));
             (void)guest.place(contextDestroy(heldContextId));
             guest.publishControl();
