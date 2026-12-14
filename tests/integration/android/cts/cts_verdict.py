@@ -104,7 +104,8 @@ class Row:
             and not self.open
             and not self.errors
             and not self.refused
-            and bool(self.unions)
+            # A row over no test would pass without a test.
+            and any(union.tests for union in self.unions.values())
             and all(union.complete for union in self.unions.values())
         )
 

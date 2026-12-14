@@ -553,6 +553,26 @@ class Unfinished(unittest.TestCase):
         records[follow[0]["id"]] = ok(*parsed(xml_report(xml_module("M", tests))))
         self.assertEqual(verdict(self.modules, jobs, records)["verdict"], "PASS")
 
+    def test_a_parameter_variant_without_tests_does_not_hold_the_row_open(self):
+        for empty, full in (("M", "M[instant]"), ("M[instant]", "M")):
+            xml = xml_report(xml_module(empty, []), xml_module(full, [("c#a", "pass")]))
+            jobs, records, follow = self.main(xml)
+            self.assertEqual(follow, [])
+            self.assertEqual(verdict(self.modules, jobs, records)["verdict"], "PASS", empty)
+
+    def test_a_row_that_reports_no_test_does_not_pass(self):
+        for done, names in ((True, ("M",)), (True, ("M", "M[instant]")), (False, ("M",))):
+            xml = xml_report(*(xml_module(name, [], done=done) for name in names))
+            jobs, records, _ = self.main(xml)
+            self.assertEqual(verdict(self.modules, jobs, records)["verdict"], "INCOMPLETE", names)
+
+    def test_a_variant_not_reported_done_holds_the_row_open_though_it_has_no_tests(self):
+        xml = xml_report(
+            xml_module("M", [("c#a", "pass")]), xml_module("M[instant]", [], done=False)
+        )
+        jobs, records, _ = self.main(xml)
+        self.assertEqual(verdict(self.modules, jobs, records)["verdict"], "INCOMPLETE")
+
     def test_a_summary_that_counts_a_module_the_report_lacks_finishes_none(self):
         one = xml_module("M", [("c#a", "pass")])
         self.assertTrue(parsed(xml_report(one))[0]["done"])
