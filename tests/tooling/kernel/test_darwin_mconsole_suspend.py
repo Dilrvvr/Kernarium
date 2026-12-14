@@ -39,9 +39,9 @@ SENDER = "static ssize_t mconsole_send("
 SENDER_HEAD = "#include <errno.h>\n#include <sys/socket.h>\n#include <sys/types.h>\n"
 SENDER_TAIL = """
 ssize_t test_send(int fd, const void *reply, size_t len,
-		  const struct sockaddr *to, socklen_t to_len)
+                  const struct sockaddr *to, socklen_t to_len)
 {
-	return mconsole_send(fd, reply, len, to, to_len);
+    return mconsole_send(fd, reply, len, to, to_len);
 }
 """
 HELPER = "static bool mconsole_overtaken("
@@ -111,8 +111,11 @@ def reply_sender(line):
                 starts = [i for i, text in enumerate(hunk) if text.startswith(SENDER)]
                 if not starts:
                     continue
-                if not any("n = mconsole_send(req->originating_fd" in text
-                           for other in found for text in other):
+                if not any(
+                    "n = mconsole_send(req->originating_fd" in text
+                    for other in found
+                    for text in other
+                ):
                     raise SystemExit("a reply must be sent through mconsole_send()")
                 start = starts[0]
                 end = next(i for i in range(start, len(hunk)) if hunk[i] == "}")
@@ -192,10 +195,20 @@ def main():
         sender = reply_sender(line)
         with tempfile.TemporaryDirectory(prefix="uml-mconsole-suspend-") as temporary:
             work = Path(temporary)
-            build_and_run(work, fixtures, "mconsole_suspend",
-                          '#include "kernel.h"\n' + text + TAIL, "driver.cpp")
-            build_and_run(work, fixtures, "mconsole_send",
-                          SENDER_HEAD + sender + SENDER_TAIL, "send_driver.cpp")
+            build_and_run(
+                work,
+                fixtures,
+                "mconsole_suspend",
+                '#include "kernel.h"\n' + text + TAIL,
+                "driver.cpp",
+            )
+            build_and_run(
+                work,
+                fixtures,
+                "mconsole_send",
+                SENDER_HEAD + sender + SENDER_TAIL,
+                "send_driver.cpp",
+            )
 
 
 if __name__ == "__main__":
