@@ -1261,6 +1261,34 @@ void a_look_never_mixes_two_writes()
 	require(looks > 1000, "hardly a look was whole");
 }
 
+/* The count of ring changes is what makes a reader look: the contexts read
+ * with it are no older. */
+void a_look_reads_contexts_no_older_than_their_count()
+{
+	GraphicsWaitFigures figures;
+	std::atomic<bool> stop{false};
+	/* As many contexts as changes, one more each time. */
+	std::thread writer{[&] {
+		for (std::size_t made = 1; !stop.load(std::memory_order_relaxed);
+		     ++made)
+			figures.noteVenusContexts(made);
+	}};
+	std::uint64_t older = 0;
+	std::uint64_t looks = 0;
+	const std::uint64_t until = figures.now() + 300 * millisecond;
+	while (figures.now() < until) {
+		const auto seen = figures.snapshot();
+		++looks;
+		older += seen.venusContexts < seen.venusRingChanges ? 1 : 0;
+	}
+	stop = true;
+	writer.join();
+	require(older == 0, std::to_string(older) + " of " +
+				    std::to_string(looks) +
+				    " looks read older contexts");
+	require(looks > 1000, "hardly a look was made");
+}
+
 /* A guest that restarts is served by a new connection. A first kick that
  * stalls before the transport takes it from the ring says nothing of how far
  * the last connection's ring was taken. */
@@ -1559,6 +1587,9 @@ void an_idle_ring_thread_is_sampled_once_and_never_kept()
 	scene.probe.ring = idle_sample();
 	require(!scene.look() && !scene.after(ring_hold_ns));
 	require(scene.probe.ring_samples == 1);
+	/* The sweeps still owed for the new context. */
+	for (unsigned look = 2; look < ring_find_looks; ++look)
+		require(!scene.after(250 * millisecond));
 	for (int look = 0; look < 240; ++look) {
 		require(!scene.after(250 * millisecond));
 		require(scene.log.quiet(), "an idle ring thread kept the watch up");
@@ -1611,7 +1642,7 @@ void a_sample_that_fails_is_not_taken_again()
 		{.port = 7, .context = 3, .cpu_ns = 100, .waiting = true}};
 	require(!scene.look() && !scene.after(ring_hold_ns));
 	require(scene.probe.ring_samples == 1);
-	require(!scene.after(second) && !scene.after(second));
+	require(!through(scene, ring_find_looks * second));
 	require(scene.probe.ring_samples == 1 && scene.log.quiet() &&
 		scene.log.ring_holds() == 0);
 }
@@ -1801,6 +1832,30 @@ void ring_threads_are_looked_for_only_when_they_may_have_changed()
 		"looked for after the last context went");
 }
 
+/* A ring thread starts, and names itself, some time after it was asked for:
+ * the watch must not park with sweeps for it still owed. */
+void the_watch_stays_up_while_rings_are_still_looked_for()
+{
+	Scene scene;
+	scene.figures.noteVenusContexts(1);
+	for (unsigned look = 1; look < ring_find_looks; ++look) {
+		(void)scene.after(250 * millisecond);
+		require(!scene.log.quiet(), "quiet with sweeps owed");
+	}
+	(void)scene.after(250 * millisecond);
+	require(scene.probe.ring_finds == ring_find_looks && scene.log.quiet(),
+		"not quiet after the last sweep");
+
+	/* A paused guest owes the watch nothing until it goes on. */
+	scene.figures.noteVenusRingRequest();
+	scene.figures.noteHold(true);
+	(void)scene.after(250 * millisecond);
+	require(scene.log.quiet(), "a paused guest kept the watch up");
+	scene.figures.noteHold(false);
+	(void)scene.after(250 * millisecond);
+	require(!scene.log.quiet(), "the sweeps owed were forgotten");
+}
+
 /* A thread that ran while it was sampled was in another command, or in none. */
 void a_sample_that_is_not_waiting_is_no_hold()
 {
@@ -1935,6 +1990,7 @@ int main(int argc, char **argv)
 		the_slot_holds_whole_entries_and_no_more();
 		the_figures_wake_a_parked_watch();
 		a_look_never_mixes_two_writes();
+		a_look_reads_contexts_no_older_than_their_count();
 		an_interrupt_the_guest_did_not_take_is_a_wait();
 		a_busy_queue_does_not_carry_an_earlier_stalls_fences();
 		a_ring_thread_held_in_a_command_is_kept_once_with_its_stack();
@@ -1947,6 +2003,7 @@ int main(int argc, char **argv)
 		only_the_newest_holds_are_kept_and_the_close_writes_the_open_one();
 		ring_threads_past_the_limit_are_not_followed();
 		ring_threads_are_looked_for_only_when_they_may_have_changed();
+		the_watch_stays_up_while_rings_are_still_looked_for();
 		a_sample_that_is_not_waiting_is_no_hold();
 		the_ring_threads_are_told_apart_by_name();
 		a_walk_says_whether_a_ring_thread_is_in_a_command();

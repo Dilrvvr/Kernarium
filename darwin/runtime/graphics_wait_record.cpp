@@ -860,7 +860,6 @@ bool Log::follow_rings(std::uint64_t now_ns, const GraphicsWaitSnapshot &seen,
 	/* A ring thread is a Vulkan context's: with none of those and none
 	 * followed there is nothing to look for. */
 	if (seen.venusContexts == 0 && ring_count_ == 0) {
-		ring_changes_ = seen.venusRingChanges;
 		ring_finds_ = 0;
 		return false;
 	}
@@ -888,6 +887,11 @@ bool Log::follow_rings(std::uint64_t now_ns, const GraphicsWaitSnapshot &seen,
 		changed = keep_rings(
 			std::span{found}.first(count), now_ns, probe);
 	}
+	/* A ring thread names itself some time after it was asked for: the
+	 * watch stays up for the sweeps still owed. A guest that is paused
+	 * wakes it again when it goes on. */
+	if (ring_finds_ != 0 && seen.venusContexts != 0 && !seen.held)
+		rings_quiet_ = false;
 	for (std::size_t at = 0; at < count; ++at)
 		for (std::size_t index = 0; index < ring_count_; ++index)
 			if (rings_[index].port == found[at].port)

@@ -431,10 +431,15 @@ public:
     {
         venusContexts_.store(static_cast<std::uint32_t>(contexts),
             std::memory_order_relaxed);
-        bump(venusRingChanges_);
+        noteVenusRingRequest();
     }
 
-    void noteVenusRingRequest() noexcept { bump(venusRingChanges_); }
+    /* The count moves after what it tells of was written, and is read
+     * before it: a reader that sees a change sees the contexts of it. */
+    void noteVenusRingRequest() noexcept
+    {
+        bump(venusRingChanges_, 1, std::memory_order_release);
+    }
 
     /* A reclaim of cached GPU memory, from whichever thread runs it; the
      * caller lets one run at a time. */
@@ -506,9 +511,9 @@ public:
         result.rendererErrors = rendererErrors_.load(std::memory_order_relaxed);
         result.lastRendererError =
             lastRendererError_.load(std::memory_order_relaxed);
-        result.venusContexts = venusContexts_.load(std::memory_order_relaxed);
         result.venusRingChanges =
-            venusRingChanges_.load(std::memory_order_relaxed);
+            venusRingChanges_.load(std::memory_order_acquire);
+        result.venusContexts = venusContexts_.load(std::memory_order_relaxed);
         result.longCalls = longTotal_.load(std::memory_order_acquire);
         return result;
     }
@@ -627,11 +632,11 @@ private:
     static constexpr std::uint32_t dispatchedKnownBit = 1U << 16U;
 
     static void bump(std::atomic<std::uint64_t>& counter,
-        std::uint64_t by = 1) noexcept
+        std::uint64_t by = 1,
+        std::memory_order order = std::memory_order_relaxed) noexcept
     {
         /* One writer at a time, so no read-modify-write is needed. */
-        counter.store(counter.load(std::memory_order_relaxed) + by,
-            std::memory_order_relaxed);
+        counter.store(counter.load(std::memory_order_relaxed) + by, order);
     }
 
     static void bump(std::atomic<std::uint32_t>& counter) noexcept
