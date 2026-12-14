@@ -334,6 +334,33 @@ class JudgeTests(unittest.TestCase):
             judge.boot_statistics(samples, values, 0)["max"],
         )
 
+    def test_the_maximum_of_three_different_peaks_is_the_middle_one(self) -> None:
+        samples = [
+            judge.Sample(rep, 0, index, 0, 0, 1, 0) for rep in range(3) for index in range(4)
+        ]
+        # Peaks of 1, 2 and 9 ms: neither the smallest, the largest nor the mean.
+        peaks = {0: 1, 1: 9, 2: 2}
+        values = [peaks[s.rep] * MILLISECOND if s.index == 2 else 10_000 for s in samples]
+        self.assertEqual(judge.boot_statistics(samples, values, 0)["max"], 2 * MILLISECOND)
+
+    def test_each_quantile_is_its_own(self) -> None:
+        samples = [judge.Sample(0, 0, index, 0, 0, 1, 0) for index in range(judge.SAMPLES)]
+        found = judge.boot_statistics(samples, [index * index for index in range(96)], 0)
+        self.assertEqual(found["p50"], 2256.5)
+        self.assertEqual(found["p95"], 8145.25)
+        self.assertAlmostEqual(found["p99"], 8845.45)
+
+    def test_the_interval_is_students(self) -> None:
+        # Two block differences: mean 300 000, standard error 200 000.
+        mean, low, high = judge.interval([100_000.0, 500_000.0])
+        self.assertAlmostEqual(mean, 300_000)
+        self.assertAlmostEqual(low, 300_000 - 12.706 * 200_000, places=3)
+        self.assertAlmostEqual(high, 300_000 + 12.706 * 200_000, places=3)
+        self.assertEqual(judge.bound_verdict(low, high), "UNDECIDED")
+        # Three: mean 300 000, standard error 100 000 * sqrt(4 / 3).
+        _mean, _low, high = judge.interval([100_000.0, 300_000.0, 500_000.0])
+        self.assertAlmostEqual(high, 300_000 + 4.303 * 200_000 / 3**0.5, places=3)
+
     def test_blocks_run_in_their_order(self) -> None:
         boots = blocks(2, {})
         swapped = [judge.dataclasses.replace(b, arm={"A": "B", "B": "A"}[b.arm]) for b in boots]
@@ -483,6 +510,16 @@ class VerdictTests(TemporaryComparison):
         first = row(judge.judge_comparison(plan, boots, []).rows, "p50")
         self.assertAlmostEqual(first["peak_a_ms"], 0.025)
         self.assertAlmostEqual(first["peak_b_ms"], 30.025)
+
+    def test_the_end_to_end_peaks_include_the_wait_for_a_cpu(self) -> None:
+        def shape(arm, block):
+            return {"queued": 7 * MILLISECOND} if arm == "B" else {}
+
+        plan = comparison(self.out, shape)
+        _manifest, boots, _attempts = judge.load_comparison(self.out)
+        first = row(judge.judge_comparison(plan, boots, []).rows, "p50")
+        self.assertAlmostEqual(first["peak_b_ms"], 7.025)
+        self.assertAlmostEqual(first["mean_ms"], 0)
 
     def test_an_unfinished_comparison_is_inconclusive(self) -> None:
         # The third block would fail: two Bs are slow and the last A is missing.
@@ -1082,6 +1119,8 @@ class LifecycleTests(TemporaryComparison):
         before = signal.getsignal(signal.SIGTERM)
         reached = []
         with guests.installed():
+            # An unhandled SIGTERM would end the tests themselves.
+            self.assertEqual(signal.getsignal(signal.SIGTERM), guests.handle)
             with self.assertRaises(runner.Interrupted):
                 with guests.deferred():
                     os.kill(os.getpid(), signal.SIGTERM)
