@@ -65,12 +65,12 @@ extern "C" long probe_test_call(long number, long a, long b, long c, long, long)
         pollfd entry{};
         std::memcpy(&entry, reinterpret_cast<void*>(a), sizeof(entry));
         const auto* limit = reinterpret_cast<const TimeSpec*>(c);
-        return status_of(poll(&entry, 1,
-            static_cast<int>(limit->seconds * 1000 + limit->nanoseconds / 1000000)));
+        return status_of(poll(
+            &entry, 1, static_cast<int>(limit->seconds * 1000 + limit->nanoseconds / 1000000)));
     }
     case 260:  // wait4
-        return status_of(waitpid(static_cast<pid_t>(a), reinterpret_cast<int*>(b),
-            c ? WNOHANG : 0));
+        return status_of(
+            waitpid(static_cast<pid_t>(a), reinterpret_cast<int*>(b), c ? WNOHANG : 0));
     case 129:  // kill
         return status_of(kill(static_cast<pid_t>(a), static_cast<int>(b)));
     case 113: {  // clock_gettime
