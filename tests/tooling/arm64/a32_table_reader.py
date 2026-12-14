@@ -78,6 +78,9 @@ class Tables:
                 "kT16PrefixCount",
                 "kT16PrefixShift",
                 "kNoT16Row",
+                "kT32PrefixShift",
+                "kT32FirstPrefix",
+                "kT32PrefixCount",
             )
         }
         self.header = header
@@ -95,6 +98,7 @@ class Tables:
         require(roots is not None, "a32_encodings.cpp does not define kTreeRoots")
         self.roots = {isa: int(roots.group(i + 1)) for i, isa in enumerate(ISAS)}
         self.t16_rows = [int(v) for v in re.findall(r"\d+", array_body(source, "kT16Rows"))]
+        self.t32_starts = [int(v) for v in re.findall(r"\d+", array_body(source, "kT32Starts"))]
 
     @staticmethod
     def parse_form_enum(header: str) -> list[str]:
@@ -304,6 +308,20 @@ class Tables:
         require(
             all(row == counts["kNoT16Row"] or row < len(self.rows) for row in self.t16_rows),
             "kT16Rows names a missing row",
+        )
+        require(
+            len(self.t32_starts) == counts["kT32PrefixCount"],
+            "kT32PrefixCount differs from kT32Starts",
+        )
+        first, shift = counts["kT32FirstPrefix"], counts["kT32PrefixShift"]
+        require(
+            first << shift == THUMB32_FIRST << 16
+            and (first + counts["kT32PrefixCount"]) << shift == 1 << 32,
+            "kT32Starts does not cover the 32-bit Thumb space exactly",
+        )
+        require(
+            all(node < len(self.nodes) for node in self.t32_starts),
+            "kT32Starts names a missing node",
         )
         # The trees are acyclic: a child precedes its parent.
         for index, (bit, first, second) in enumerate(self.nodes):

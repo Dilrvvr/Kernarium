@@ -32,6 +32,8 @@ LEAF_ROWS = 4
 # The 16-bit Thumb words share a row entry by their upper bits, this many.
 T16_PREFIX_BITS = 10
 NO_T16_ROW = 65535
+# The walk of a 32-bit Thumb word starts below the tests of these upper bits.
+T32_PREFIX_BITS = 12
 # A first halfword of at least this starts a 32-bit Thumb instruction.
 THUMB32_FIRST = 0xE800
 NO_COND = 255
@@ -160,6 +162,23 @@ def build_t16_rows(trees: Trees, rows: list[tm.RowModel]) -> list[int]:
         row = found[0]
         uniform = row is not None and all(other is row for other in found)
         result.append(positions[id(row)] if uniform else NO_T16_ROW)
+    return result
+
+
+def build_t32_starts(trees: Trees) -> list[int]:
+    """For each upper-bits prefix of the 32-bit Thumb space, the node of the
+    T32 tree where a walk of any word under it arrives once the tree first
+    tests a bit below the prefix (or ends). Every test above that node reads a
+    prefix bit, so the walk from there is the walk from the root."""
+    shift = 32 - T32_PREFIX_BITS
+    result = []
+    for prefix in range(THUMB32_FIRST >> (16 - T32_PREFIX_BITS), 1 << T32_PREFIX_BITS):
+        index = trees.roots["T32"]
+        node = trees.nodes[index]
+        while node.bit >= shift:
+            index = node.second if prefix >> (node.bit - shift) & 1 else node.first
+            node = trees.nodes[index]
+        result.append(index)
     return result
 
 
@@ -331,6 +350,15 @@ def render_header(model: tm.Model) -> str:
         f"inline constexpr std::uint16_t kNoT16Row = {NO_T16_ROW};",
         "extern const std::uint16_t kT16Rows[kT16PrefixCount];",
         "",
+        "/* The walk of the T32 tree may start, for a word whose bits above",
+        " * kT32PrefixShift are kT32FirstPrefix + i, at node kT32Starts[i]: every",
+        " * test above it reads those bits. */",
+        f"inline constexpr unsigned kT32PrefixShift = {32 - T32_PREFIX_BITS};",
+        "inline constexpr std::uint32_t kT32FirstPrefix = "
+        f"{THUMB32_FIRST >> (16 - T32_PREFIX_BITS)};",
+        f"inline constexpr std::size_t kT32PrefixCount = {len(model_t32_starts(model))};",
+        "extern const std::uint16_t kT32Starts[kT32PrefixCount];",
+        "",
         "/* Run the operand program of a form on a word. */",
         "Outcome run_program(std::uint16_t program, std::uint32_t word,",
         "\tconst Context &ctx, Operands &out) noexcept;",
@@ -370,6 +398,7 @@ def _cache(model: tm.Model) -> dict:
             "placements": placements,
         }
         cache["t16_rows"] = build_t16_rows(trees, rows)
+        cache["t32_starts"] = build_t32_starts(trees)
         model._render_cache = cache
     return cache
 
@@ -388,6 +417,10 @@ def model_constraints(model):
 
 def model_t16_rows(model):
     return _cache(model)["t16_rows"]
+
+
+def model_t32_starts(model):
+    return _cache(model)["t32_starts"]
 
 
 # Tables ---------------------------------------------------------------------
@@ -470,6 +503,10 @@ def render_tables(model: tm.Model, witnesses: dict[str, int]) -> str:
         "",
         "const std::uint16_t kT16Rows[kT16PrefixCount] = {",
         *_wrap([str(i) for i in cache["t16_rows"]], 12),
+        "};",
+        "",
+        "const std::uint16_t kT32Starts[kT32PrefixCount] = {",
+        *_wrap([str(i) for i in cache["t32_starts"]], 12),
         "};",
         "",
         f"}} // namespace {NAMESPACE}",
