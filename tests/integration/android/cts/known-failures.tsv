@@ -323,9 +323,6 @@ arm64-v8a	CtsNetTestCases	android.net.cts.DnsResolverTest#testRawQueryNXDomain	t
 arm64-v8a	CtsNetTestCases	android.net.cts.DnsResolverTest#testRawQueryNXDomainInline	the resolver answers a query for a non-existent name with another response code than the test expects
 arm64-v8a	CtsNetTestCases	android.net.cts.DnsTest#testDnsWorks	no IPv6 connectivity on the default network
 arm64-v8a	CtsNetTestCases	android.net.cts.MultinetworkApiTest#testResNApi	the resolver answers a query for a non-existent name with another response code than the test expects
-arm64-v8a	CtsOpenGLTestCases	android.opengl.cts.OpenGlEsVersionTest#testOpenGlEsVersion	accepted product deviation (userdebug build and its features)
-armeabi-v7a	CtsOpenGLTestCases	android.opengl.cts.OpenGlEsVersionTest#testOpenGlEsVersion	accepted product deviation (userdebug build and its features)
-arm64-v8a	CtsOsHostTestCases	android.os.cts.BuildHostTests#testIsSecureUserBuild	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsPackageInstallerCUJDeveloperVerificationTestCases	android.packageinstaller.criticaluserjourney.cts.DeveloperVerificationViaSessionTest#newInstall_launchGrantPermission_multiPackage_userBypass_success	background activity start grace period under load
 arm64-v8a	CtsPackageInstallerCUJDeveloperVerificationTestCases	android.packageinstaller.criticaluserjourney.cts.DeveloperVerificationViaSessionTest#update_launchGrantPermission_multiPackage_userBypass_success	background activity start grace period under load
 arm64-v8a	CtsPermissionPolicyTestCases	android.permissionpolicy.cts.NoReceiveSmsPermissionTest#testAppSpecificSmsToken	SMS is not supported
@@ -339,7 +336,6 @@ arm64-v8a	CtsPermissionTestCases	android.permission.cts.SmsManagerPermissionTest
 arm64-v8a	CtsPermissionTestCases	android.permission.cts.SmsManagerPermissionTest#testSendTextMessageWithoutPersisting	no SIM card
 arm64-v8a	CtsPermissionUiTestCases	android.permissionui.cts.AppPermissionTest#installFromDownloadedFile_disabledAllowRadioButtonAndIfClickedAndRestrictedSettingDialog_SMSPermGroup	the CTS release predates a fix or flag the build carries
 arm64-v8a	CtsPermissionUiTestCases	android.permissionui.cts.AppPermissionTest#installFromLocalFile_disabledAllowRadioButtonAndIfClickedAndRestrictedSettingDialog_SMSPermGroup	the CTS release predates a fix or flag the build carries
-arm64-v8a	CtsPermissionUiTestCases	android.permissionui.cts.CameraMicIndicatorsPermissionTest#testSafetyCenterMicIndicator	the guest lacks the hardware the test needs
 arm64-v8a	CtsPermissionUiTestCases	android.permissionui.cts.EnhancedConfirmationInCallTest#testCall_DoesntBecomeTrustedIfCallerAddedDuringCall	the guest lacks the hardware the test needs
 arm64-v8a	CtsPermissionUiTestCases	android.permissionui.cts.EnhancedConfirmationInCallTest#testIncomingCall_Contact_DisplayNameMatches_PhoneNotGiven	the guest lacks the hardware the test needs
 arm64-v8a	CtsPermissionUiTestCases	android.permissionui.cts.EnhancedConfirmationInCallTest#testIncomingCall_Contact_PhoneNumberMatches	the guest lacks the hardware the test needs
