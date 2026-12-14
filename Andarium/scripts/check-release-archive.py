@@ -55,6 +55,8 @@ archive, and no other build is checked. The application must:
     silent audio output a test run asks for (KERNARIUM_AUDIO_OUTPUT): the name
     is in the code of no executable or embedded framework of an archive, which
     holds the device's slices alone.
+  - carry no launch setting that only a Debug build reads
+    (ANDARIUM_SPEECH_CHECK): a Release build compiles it out.
   - carry Bluetooth LE for the guest, central role only, and nothing else of
     Bluetooth: the usage text iOS shows when the person turns it on
     (NSBluetoothAlwaysUsageDescription, a non-empty string in Info.plist), and
@@ -227,6 +229,9 @@ TEST_SUPPORT_LIBRARIES = (b"AndariumCoreTestSupport", b"GuestHostCoreTestSupport
 # The names of the settings that the iOS Simulator's runtimes read and no device
 # runtime does (Kernarium/README.md): the silent audio output.
 SIMULATOR_ONLY_SETTINGS = (b"KERNARIUM_AUDIO_OUTPUT",)
+# The names of the launch settings that only a Debug build of the application
+# reads (Andarium/Live/LaunchEnvironment.swift).
+DEBUG_ONLY_SETTINGS = (b"ANDARIUM_SPEECH_CHECK",)
 
 MACHO_64 = 0xFEEDFACF
 FAT_MAGIC = 0xCAFEBABE
@@ -833,6 +838,15 @@ def simulator_only_settings(path: Path) -> list[str]:
     ]
 
 
+def debug_only_settings(path: Path) -> list[str]:
+    """The settings of a Debug build whose names the code of one Mach-O file
+    carries."""
+    return [
+        f"carries {name.decode()}, which only a Debug build reads"
+        for name in names_in_host_code(path, DEBUG_ONLY_SETTINGS) or []
+    ]
+
+
 def executables_of(bundle: Path) -> list[Path]:
     """The executable of one bundle, if its Info.plist names one."""
     try:
@@ -902,6 +916,7 @@ def main() -> int:
             )
             problems.extend(f"{name}: {link}" for link in test_support_links(binary))
             problems.extend(f"{name}: {setting}" for setting in simulator_only_settings(binary))
+            problems.extend(f"{name}: {setting}" for setting in debug_only_settings(binary))
             problems.extend(f"{name}: {bind}" for bind in flat_namespace_binds(binary))
         except UnsupportedContainer as error:
             problems.append(f"{name}: is {error}, which this check does not read")

@@ -1,0 +1,1374 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 15:07:16 +0900
+Subject: [PATCH] drm_hwcomposer: show each frame's colour truthfully on a
+ Darwin host
+
+The composer gets no layer dataspace. With the colour pipeline unset it
+lists only NATIVE and no HDR type, and with it set an EDID that lists
+HDR makes every frame BT.2020 PQ, whatever is scanned out.
+
+Add a colour policy for a boot that sets
+ro.vendor.hwc.drm.kernarium_colour, read once when a display is created.
+Without the property the composer behaves as before. With it, a
+connected physical display:
+
+- lists NATIVE and SRGB and, on a connector with a Colorspace property,
+  the Display P3 and Display BT.2020 modes of its EDID (BT.2020 only if
+  the primary plane lists a 10-bit format) and the BT.2100 mode of each
+  HDR type. DCI_P3 and BT2020 are not listed: the host's description
+  cannot tell their transfer from the other two;
+- lists the HDR types of the EDID's static metadata block, only on a
+  connector that also takes HDR_OUTPUT_METADATA, and then reports its
+  configs as system-converted output so that SurfaceFlinger keeps them;
+- leaves a layer on a plane only if its dataspace is the active mode's
+  encoding, it is at full brightness and it has no colour transform of
+  its own; PQ, HLG and extended-range layers are always the client's;
+- describes what is scanned out in the connector's Colorspace and HDR
+  metadata, writing them only when a frame changes what the last
+  successful commit left there;
+- is bound again when its EDID changes at the same modes, and takes no
+  colour from the previous screen when the new EDID does not parse.
+
+The CTM is unchanged. A decision is logged once when it changes.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ Android.bp                                    |   1 +
+ compositor/GenericCompositionPlanner.cpp      |   6 +-
+ .../GenericLayerMapperCompositionPlanner.cpp  |   3 +-
+ compositor/ICompositorDisplay.h               |   6 +
+ drm/DrmAtomicCommitSink.h                     |   2 +
+ drm/DrmAtomicStateManager.cpp                 |   4 +
+ drm/DrmConnector.cpp                          |   9 +
+ drm/DrmConnector.h                            |   4 +
+ drm/ResourceManager.cpp                       |  12 +-
+ drm/ResourceManager.h                         |   1 +
+ hwc/HwcDisplay.cpp                            | 178 +++++++++-
+ hwc/HwcDisplay.h                              |  23 ++
+ hwc/HwcDisplayConfigs.cpp                     |   8 +-
+ hwc/HwcDisplayConfigs.h                       |   6 +-
+ hwc/HwcLayer.cpp                              |   9 +
+ hwc/HwcLayer.h                                |  34 ++
+ hwc3/ComposerClient.cpp                       |  13 +
+ utils/ColourPolicy.h                          | 333 ++++++++++++++++++
+ utils/ColourPolicyTest.cpp                    | 254 +++++++++++++
+ utils/properties.cpp                          |   8 +
+ utils/properties.h                            |   1 +
+ 21 files changed, 901 insertions(+), 14 deletions(-)
+ create mode 100644 utils/ColourPolicy.h
+ create mode 100644 utils/ColourPolicyTest.cpp
+
+diff --git a/Android.bp b/Android.bp
+index 4183e34b81e0f8da24ca162816897ad45f2c65b9..1fe7eab93125f2959f90cb0658aaca51a1aefa9b 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -341,6 +341,7 @@ cc_test_host {
+         "tests/host_test_stubs.cpp",
+         "utils/BacklightController.cpp",
+         "utils/BacklightControllerTest.cpp",
++        "utils/ColourPolicyTest.cpp",
+         "utils/SysfsBacklightController.cpp",
+         "utils/SysfsBacklightControllerTest.cpp",
+         "utils/fd.cpp",
+diff --git a/compositor/GenericCompositionPlanner.cpp b/compositor/GenericCompositionPlanner.cpp
+index 32c7e22e2e7cc5496dc858d51cbb8376c4245a04..afc81a58db3d8e522a7c61e598502bf8fd2065c8 100644
+--- a/compositor/GenericCompositionPlanner.cpp
++++ b/compositor/GenericCompositionPlanner.cpp
+@@ -100,7 +100,8 @@ auto GenericCompositionPlanner::ValidateDisplay(
+   // Cursor fallback: convert all non-cursor layers to client composition and
+   // reattempt. (Cursor layer is preserved as _either_ cursor _or_ device
+   // composited.)
+-  if (!success && cursor_layer != nullptr) {
++  if (!success && cursor_layer != nullptr &&
++      !display->NeedsClientForColour(cursor_layer)) {
+     if (layers.back()->GetSfType() != CompositionType::kCursor) {
+       ALOGE("Cursor layer was not found at highest z-order");
+       // Continue to next fallback.
+@@ -149,7 +150,8 @@ bool GenericCompositionPlanner::IsClientLayer(const ICompositorDisplay* display,
+   return !HardwareSupportsLayerType(layer->GetSfType()) ||
+          !layer->IsLayerUsableAsDevice() || display->CtmByGpu() ||
+          (layer->GetLayerData().pi.RequireScalingOrPhasing() &&
+-          display->ForcedScalingWithGpu());
++          display->ForcedScalingWithGpu()) ||
++         display->NeedsClientForColour(layer);
+ }
+ 
+ bool GenericCompositionPlanner::HardwareSupportsLayerType(
+diff --git a/compositor/GenericLayerMapperCompositionPlanner.cpp b/compositor/GenericLayerMapperCompositionPlanner.cpp
+index 4171cfc96dded928211f4b4be17b0a1a09be6d2f..efbe7fc3a534ced321dc544c976eba576c8faade 100644
+--- a/compositor/GenericLayerMapperCompositionPlanner.cpp
++++ b/compositor/GenericLayerMapperCompositionPlanner.cpp
+@@ -229,7 +229,8 @@ bool GenericLayerMapperCompositionPlanner::MustBeClientComposited(
+   return !HardwareSupportsLayerType(layer->GetSfType()) ||
+          !layer->IsLayerUsableAsDevice() || display->CtmByGpu() ||
+          (layer->GetLayerData().pi.RequireScalingOrPhasing() &&
+-          display->ForcedScalingWithGpu());
++          display->ForcedScalingWithGpu()) ||
++         display->NeedsClientForColour(layer);
+ }
+ 
+ bool GenericLayerMapperCompositionPlanner::HardwareSupportsLayerType(
+diff --git a/compositor/ICompositorDisplay.h b/compositor/ICompositorDisplay.h
+index 0e6df24ae6e8bc72923f05f9b0f3fb939d04bb54..7fe750c294a07c98d0a6c9b59533d929cbd22487 100644
+--- a/compositor/ICompositorDisplay.h
++++ b/compositor/ICompositorDisplay.h
+@@ -49,6 +49,12 @@ class ICompositorDisplay {
+   virtual bool CtmByGpu() const = 0;
+   virtual bool ForcedScalingWithGpu() const = 0;
+ 
++  // True if showing |layer| from a plane would show its colours wrongly, so
++  // that the client has to compose it.
++  virtual bool NeedsClientForColour(const HwcLayer * /*layer*/) const {
++    return false;
++  }
++
+   // Returns the currently configured display resolution as {width, height}.
+   virtual std::pair<uint32_t, uint32_t> GetSize() const = 0;
+ };
+diff --git a/drm/DrmAtomicCommitSink.h b/drm/DrmAtomicCommitSink.h
+index 87710ee8495407d163f03818aaf9256f8d6ec18e..d61ea596aa6d61d717e1f8f8e31cc17d7d905648 100644
+--- a/drm/DrmAtomicCommitSink.h
++++ b/drm/DrmAtomicCommitSink.h
+@@ -53,6 +53,8 @@ struct AtomicCommitArgs {
+   std::optional<TransferFunction> transfer_func;
+   std::optional<ContentType> content_type;
+   std::shared_ptr<hdr_output_metadata> hdr_metadata;
++  // Removes the connector's HDR metadata; omitting it would keep the last one.
++  bool clear_hdr_metadata = false;
+   std::optional<HdcpContentType> hdcp_content_type;
+   std::optional<ContentProtection> content_protection;
+   std::optional<int32_t> min_bpc;
+diff --git a/drm/DrmAtomicStateManager.cpp b/drm/DrmAtomicStateManager.cpp
+index 99d646fe29f46f0ee6c52b7601e7e44652033fbe..e8e3a70e9af5ccb568bf88368f6f90e91583ecdb 100644
+--- a/drm/DrmAtomicStateManager.cpp
++++ b/drm/DrmAtomicStateManager.cpp
+@@ -380,6 +380,10 @@ bool DrmAtomicStateManager::SetContentProtectionIfNeeded(
+ bool DrmAtomicStateManager::SetHdrMetadataIfNeeded(const AtomicCommitArgs &args,
+                                                    AtomicRequest &request) {
+   auto *connector = pipe_->connector->Get();
++  if (args.clear_hdr_metadata && connector->GetHdrOutputMetadataProperty()) {
++    return connector->GetHdrOutputMetadataProperty()
++        .AtomicSet(*request.property_set, 0);
++  }
+   if (!args.hdr_metadata || !connector->GetHdrOutputMetadataProperty()) {
+     return true;
+   }
+diff --git a/drm/DrmConnector.cpp b/drm/DrmConnector.cpp
+index d116991dc110b92c895f55e6c46b5e3fcbb6d45d..8a188ffe71aec680f55682b49aea748c3cd0d48c 100644
+--- a/drm/DrmConnector.cpp
++++ b/drm/DrmConnector.cpp
+@@ -205,6 +205,15 @@ auto DrmConnector::GetEdidBlob() -> DrmModePropertyBlobUnique {
+   return MakeDrmModePropertyBlobUnique(*drm_->GetFd(), *blob_id);
+ }
+ 
++auto DrmConnector::EdidChanged() -> bool {
++  const auto blob = GetEdidBlob();
++  if (!blob) {
++    return seen_edid_.Changed({});
++  }
++  const auto *data = static_cast<const uint8_t *>(blob->data);
++  return seen_edid_.Changed({data, data + blob->length});
++}
++
+ bool DrmConnector::SupportsEncoder(DrmEncoder &enc) const {
+   for (int i = 0; i < connector_->count_encoders; i++) {
+     // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+diff --git a/drm/DrmConnector.h b/drm/DrmConnector.h
+index 00d05b45ad672d68f8724ce3a932de8ce1b05490..7a351f2e3ef47e21b4d017c1517b592821687dc3 100644
+--- a/drm/DrmConnector.h
++++ b/drm/DrmConnector.h
+@@ -25,6 +25,7 @@
+ #include "drm/DrmDisplayPipeline.h"
+ #include "drm/DrmProperty.h"
+ #include "drm/DrmUnique.h"
++#include "utils/ColourPolicy.h"
+ 
+ namespace android::drm_hwcomposer {
+ 
+@@ -49,6 +50,8 @@ class DrmConnector : public PipelineBindable<DrmConnector> {
+ 
+   int UpdateEdidProperty();
+   auto GetEdidBlob() -> DrmModePropertyBlobUnique;
++  // True if the EDID read now is not the one the last call read.
++  auto EdidChanged() -> bool;
+ 
+   auto GetDev() const -> DrmDevice & {
+     return *drm_;
+@@ -175,6 +178,7 @@ class DrmConnector : public PipelineBindable<DrmConnector> {
+   DrmProperty dpms_property_;
+   DrmProperty crtc_id_property_;
+   DrmProperty edid_property_;
++  colour::SeenEdid seen_edid_;
+   DrmProperty colorspace_property_;
+   DrmProperty content_type_property_;
+   DrmProperty content_protection_property_;
+diff --git a/drm/ResourceManager.cpp b/drm/ResourceManager.cpp
+index a528f576cb6851f212bdcadb4be612678396c1b0..68c67d3a69a2dd82700011c17e39c61882d2e0d8 100644
+--- a/drm/ResourceManager.cpp
++++ b/drm/ResourceManager.cpp
+@@ -114,6 +114,7 @@ void ResourceManager::Init() {
+   displays_.insert(display_names.begin(), display_names.end());
+ 
+   scale_with_gpu_ = Properties::ScaleWithGpu();
++  colour_policy_ = Properties::UseColourPolicy();
+   ctm_handling_ = Properties::GetCtmHandling();
+ 
+   if (BufferInfoGetter::GetInstance() == nullptr) {
+@@ -178,15 +179,20 @@ void ResourceManager::UpdateFrontendDisplays() {
+     auto connected = conn->IsConnected();
+     auto attached = attached_pipelines_.count(conn) != 0;
+ 
+-    if (connected && attached && !SameModes(previous_modes, *conn)) {
++    /* The colour policy takes the screen's colours from the EDID when the
++     * display is bound, so there it rebinds on a changed EDID too. */
++    const bool edid_changed = colour_policy_ && conn->EdidChanged();
++    const bool same_modes = SameModes(previous_modes, *conn);
++
++    if (colour::NeedsRebind(connected, attached, same_modes, edid_changed)) {
+       /* The mode list of a connected display changed, as a virtual display's
+        * does when its host window is resized. Rebinding rebuilds the
+        * display's configs under new IDs. The unbind and the bind each
+        * schedule a hotplug event for the same display, which coalesce, so
+        * the client sees one CONNECTED event and reloads the display's modes
+        * without a headless step in between. */
+-      ALOGI("Modes changed on connector %s, rebinding its pipeline",
+-            conn->GetName().c_str());
++      ALOGI("%s changed on connector %s, rebinding its pipeline",
++            same_modes ? "EDID" : "Modes", conn->GetName().c_str());
+       auto pipeline = attached_pipelines_[conn];
+       frontend_interface_->UnbindDisplay(pipeline);
+       frontend_interface_->BindDisplay(pipeline);
+diff --git a/drm/ResourceManager.h b/drm/ResourceManager.h
+index 03b10d8e9579777eaf6373f644efcfabbbcb3e8b..6725ea3ff716aea8583010d9338bb226c555e596 100644
+--- a/drm/ResourceManager.h
++++ b/drm/ResourceManager.h
+@@ -94,6 +94,7 @@ class ResourceManager {
+ 
+   // Android properties:
+   bool scale_with_gpu_{};
++  bool colour_policy_{};
+   CtmHandling ctm_handling_{};
+   bool color_pipeline_enabled_{};
+   bool force_p3_support_{};
+diff --git a/hwc/HwcDisplay.cpp b/hwc/HwcDisplay.cpp
+index 7f3b7ee187bcc342bdfd84d331e863bdd199d0da..4f3e0513b67a505d2185812a857f0ea6628bafb2 100644
+--- a/hwc/HwcDisplay.cpp
++++ b/hwc/HwcDisplay.cpp
+@@ -22,6 +22,7 @@
+ #include <cstdint>
+ #include <sstream>
+ 
++#include <drm/drm_fourcc.h>
+ #include <ui/ColorSpace.h>
+ #include <ui/GraphicTypes.h>
+ #include <utils/Trace.h>
+@@ -39,6 +40,7 @@
+ #include "drm/DrmDisplayPipeline.h"
+ #include "drm/DrmFbImporter.h"
+ #include "drm/DrmHwc.h"
++#include "drm/DrmPlane.h"
+ #include "drm/VSyncWorker.h"
+ #include "hwc/HwcLayer.h"
+ #include "stats/DisplayConfigurationResultReporter.h"
+@@ -101,7 +103,11 @@ auto HwcDisplay::GetDisplayConfigs() const -> std::vector<HwcDisplayConfig> {
+ }
+ 
+ HwcDisplay::HwcDisplay(DisplayHandle handle, bool is_virtual, DrmHwc *hwc)
+-    : hwc_(hwc), handle_(handle), is_virtual_(is_virtual), client_layer_(this) {
++    : hwc_(hwc),
++      handle_(handle),
++      is_virtual_(is_virtual),
++      colour_policy_(Properties::UseColourPolicy()),
++      client_layer_(this) {
+   // Create writeback layer for both virtual displays and potential readback
+   // operations
+   writeback_layer_ = std::make_unique<HwcLayer>(this);
+@@ -719,12 +725,15 @@ bool HwcDisplay::Init() {
+ #if HAS_LIBDISPLAY_INFO
+     auto edid = LibdisplayEdidWrapper::Create(
+         pipeline_->connector->Get()->GetEdidBlob());
+-    if (edid) {
+-      edid_wrapper_ = std::move(edid);
+-    } else {
++    if (!edid) {
+       ALOGW("Failed to create a LibdisplayInfo parser.");
+     }
++    colour::TakeEdidParser(edid_wrapper_, std::move(edid),
++                           ColourPolicyActive());
+ #endif
++    if (ColourPolicyActive()) {
++      InitColourPolicy();
++    }
+ 
+     // Attempt to initialize backlight
+     auto backlights = SysfsBacklightController::EnumerateBacklights();
+@@ -751,7 +760,7 @@ bool HwcDisplay::Init() {
+     pipeline_->writeback_connector = pipeline_->connector;
+   } else if (IsInHeadlessMode()) {
+     configs_.GenFakeMode(0, 0);
+-  } else if (!configs_.Init(*pipeline_->connector->Get())) {
++  } else if (!configs_.Init(*pipeline_->connector->Get(), ColourOutputType())) {
+     return false;
+   }
+ 
+@@ -798,7 +807,124 @@ auto HwcDisplay::DestroyLayer(ILayerId layer_id) -> bool {
+   return count != 0;
+ }
+ 
++void HwcDisplay::InitColourPolicy() {
++  auto &connector = *GetPipe().connector->Get();
++  std::vector<ColorMode> parsed;
++  GetEdid()->GetColorModes(parsed);
++
++  // HDR types are the transfers the EDID's static metadata block lists, on a
++  // connector that takes both the metadata and the BT.2020 Colorspace.
++  colour_hdr_types_.clear();
++  colour_pq_metadata_.reset();
++  colour_hlg_metadata_.reset();
++  if (connector.GetColorspaceProperty() &&
++      connector.GetHdrOutputMetadataProperty()) {
++    GetEdid()->GetSupportedHdrTypes(colour_hdr_types_);
++  }
++  for (const auto type : colour_hdr_types_) {
++    SetHdrOutputMetadata(type);
++    auto &metadata = type == ui::Hdr::HDR10 ? colour_pq_metadata_
++                                            : colour_hlg_metadata_;
++    metadata = std::move(hdr_metadata_);
++  }
++
++  const auto &plane = *GetPipe().primary_plane->Get();
++  const colour::Output output{
++      .colorspace = static_cast<bool>(connector.GetColorspaceProperty()),
++      .ten_bit = plane.IsFormatSupported(DRM_FORMAT_XRGB2101010) ||
++                 plane.IsFormatSupported(DRM_FORMAT_XBGR2101010) ||
++                 plane.IsFormatSupported(DRM_FORMAT_ARGB2101010) ||
++                 plane.IsFormatSupported(DRM_FORMAT_ABGR2101010),
++      .pq = colour_pq_metadata_ != nullptr,
++      .hlg = colour_hlg_metadata_ != nullptr,
++  };
++  colour_modes_ = colour::ListedModes(parsed, output);
++  colour_mode_ = ColorMode::kNative;
++  colour_connector_.Forget();
++
++  ALOGI("colour: display %d: parsed modes %s, listed modes %s, HDR types %s",
++        static_cast<int>(handle_), colour::ModeNames(parsed).c_str(),
++        colour::ModeNames(colour_modes_).c_str(),
++        output.pq ? (output.hlg ? "PQ,HLG" : "PQ")
++                  : (output.hlg ? "HLG" : "-"));
++}
++
++std::optional<OutputType> HwcDisplay::ColourOutputType() const {
++  if (!ColourPolicyActive()) {
++    return std::nullopt;
++  }
++  // SurfaceFlinger drops an SDR config's HDR types.
++  return colour_hdr_types_.empty() ? OutputType::kSdr : OutputType::kSystem;
++}
++
++bool HwcDisplay::NeedsClientForColour(const HwcLayer *layer) const {
++  if (!ColourPolicyActive()) {
++    return false;
++  }
++  const char *reason = colour::ClientReason(layer->GetDataspace(),
++                                            layer->GetBrightness(),
++                                            layer->HasColorTransform(),
++                                            colour_mode_);
++  if (layer->NoteColourDecision(reason)) {
++    ALOGI("colour: layer z=%u dataspace 0x%08x brightness %.3f: %s%s",
++          layer->GetZOrder(), layer->GetDataspace(), layer->GetBrightness(),
++          reason != nullptr ? "client, " : "plane",
++          reason != nullptr ? reason : "");
++  }
++  return reason != nullptr;
++}
++
++int32_t HwcDisplay::ScannedDataspace(
++    const CompositionPlanner::CompositionTypeMap &composition_types) const {
++  // The primary plane shows the bottom of the stack: the lowest device layer,
++  // or the client target if the client composes below it.
++  std::optional<uint32_t> device_z;
++  std::optional<uint32_t> client_z;
++  int32_t device_dataspace = 0;
++  std::optional<int32_t> cursor_dataspace;
++  for (const auto &[_, layer] : layers_) {
++    const auto it = composition_types.find(&layer);
++    if (it == composition_types.end()) {
++      continue;
++    }
++    if (it->second == CompositionType::kDevice &&
++        (!device_z || layer.GetZOrder() < *device_z)) {
++      device_z = layer.GetZOrder();
++      device_dataspace = layer.GetDataspace();
++    } else if (it->second == CompositionType::kClient) {
++      client_z = std::min(client_z.value_or(UINT32_MAX), layer.GetZOrder());
++    } else if (it->second == CompositionType::kCursor) {
++      cursor_dataspace = layer.GetDataspace();
++    }
++  }
++  if (client_z && (!device_z || *client_z <= *device_z)) {
++    return client_layer_.GetDataspace();
++  }
++  if (device_z) {
++    return device_dataspace;
++  }
++  return cursor_dataspace.value_or(colour::ModeDataspace(colour_mode_));
++}
++
++void HwcDisplay::DescribeColour(AtomicCommitArgs &args,
++                                int32_t dataspace) const {
++  const uint8_t eotf = colour::Eotf(dataspace);
++  const auto metadata = eotf == 2   ? colour_pq_metadata_
++                        : eotf == 3 ? colour_hlg_metadata_
++                                    : nullptr;
++  // A commit that leaves a property out keeps the value the connector holds.
++  const auto writes = colour_connector_.Writes(colour::ConnectorColorspace(
++                                                   dataspace),
++                                               metadata ? eotf : 0);
++  args.colorspace = writes.colorspace;
++  args.hdr_metadata = writes.eotf && *writes.eotf != 0 ? metadata : nullptr;
++  args.clear_hdr_metadata = writes.eotf && *writes.eotf == 0;
++}
++
+ auto HwcDisplay::GetColorModes() -> std::vector<ColorMode> {
++  if (ColourPolicyActive()) {
++    return colour_modes_;
++  }
+   if (IsInHeadlessMode() || !hwc_->GetResMan().UseColorPipeline()) {
+     return {ColorMode::kNative};
+   }
+@@ -828,6 +954,13 @@ auto HwcDisplay::GetColorModes() -> std::vector<ColorMode> {
+ }
+ 
+ void HwcDisplay::SetColorMode(ColorMode mode) {
++  if (ColourPolicyActive()) {
++    if (mode != colour_mode_) {
++      ALOGI("colour: mode %s", colour::ModeName(mode));
++      colour_mode_ = mode;
++    }
++    return;
++  }
+   colorspace_ = ColorUtil::ToColorspace(mode);
+ }
+ 
+@@ -835,6 +968,14 @@ void HwcDisplay::GetHdrCapabilities(std::vector<ui::Hdr> *types,
+                                     float *max_luminance,
+                                     float *max_average_luminance,
+                                     float *min_luminance) {
++  if (ColourPolicyActive()) {
++    if (!colour_hdr_types_.empty()) {
++      GetEdid()->GetHdrCapabilities(*types, max_luminance,
++                                    max_average_luminance, min_luminance);
++      *types = colour_hdr_types_;
++    }
++    return;
++  }
+   if (IsInHeadlessMode() || !hwc_->GetResMan().UseColorPipeline()) {
+     return;
+   }
+@@ -930,6 +1071,14 @@ AtomicCommitArgs HwcDisplay::CreateModesetCommit(
+ 
+   args.display_mode = config->mode;
+   args.power_mode = PowerMode::kOn;
++  if (ColourPolicyActive()) {
++    // A modeset shows the last client target again, or a black buffer.
++    const bool client_target = modeset_layer && modeset_layer->fb &&
++                               modeset_layer->fb ==
++                                   client_layer_.GetLayerData().fb;
++    DescribeColour(args, client_target ? client_layer_.GetDataspace()
++                                       : colour::ModeDataspace(colour_mode_));
++  }
+   args.composition = LayerToPlaneJoiningPlan::
+       CreateLayerToPlaneJoiningPlan(GetPipe(), std::move(composition_layers));
+   ALOGW_IF(!args.composition, "No composition for blocking modeset");
+@@ -941,6 +1090,22 @@ std::optional<AtomicCommitResult> HwcDisplay::ExecuteAtomicCommit(
+     AtomicCommitArgs &a_args) const {
+   auto commit_result = GetPipe().atomic_commit_sink->ExecuteAtomicCommit(
+       a_args);
++  if (commit_result && ColourPolicyActive()) {
++    colour::ColourWrites writes{.colorspace = a_args.colorspace};
++    if (a_args.hdr_metadata) {
++      writes.eotf = a_args.hdr_metadata->hdmi_metadata_type1.eotf;
++    } else if (a_args.clear_hdr_metadata) {
++      writes.eotf = 0;
++    }
++    if (colour_connector_.Committed(writes)) {
++      const auto &held = colour_connector_.Held();
++      ALOGI("colour: display %d: connector Colorspace %s, HDR metadata EOTF %d",
++            static_cast<int>(handle_),
++            colour::ColorspaceName(
++                held.colorspace.value_or(Colorspace::kDefault)),
++            static_cast<int>(held.eotf.value_or(0)));
++    }
++  }
+ 
+   // Log successful modesets (seamless and full), including doze, and teardowns.
+   if (a_args.display_mode || a_args.power_mode || a_args.teardown) {
+@@ -1111,6 +1276,9 @@ std::optional<AtomicCommitArgs> HwcDisplay::CreateFrameUpdateCommit(
+     a_args.writeback_release_fence = writeback_layer_->GetLayerData()
+                                          .acquire_fence;
+   }
++  if (ColourPolicyActive()) {
++    DescribeColour(a_args, ScannedDataspace(composition.composition_types));
++  }
+   return a_args;
+ }
+ 
+diff --git a/hwc/HwcDisplay.h b/hwc/HwcDisplay.h
+index efbeb49be832662f220ff6aedf857b3c739aaf6e..ec9464c2bf3a15863cf66848053f0fc2590d60f0 100644
+--- a/hwc/HwcDisplay.h
++++ b/hwc/HwcDisplay.h
+@@ -26,6 +26,7 @@
+ #include "hwc/HwcDisplayConfigs.h"
+ #include "hwc/HwcLayer.h"
+ #include "utils/BacklightController.h"
++#include "utils/ColourPolicy.h"
+ #include "utils/EdidWrapper.h"
+ 
+ namespace aidl::android::hardware::graphics::common {
+@@ -237,6 +238,8 @@ class HwcDisplay : public ICompositorDisplay {
+ 
+   bool ForcedScalingWithGpu() const override;
+ 
++  bool NeedsClientForColour(const HwcLayer *layer) const override;
++
+   const std::map<CompositionAttributes, CompositionStats> &comp_stats() const {
+     return comp_stats_;
+   }
+@@ -340,6 +343,17 @@ class HwcDisplay : public ICompositorDisplay {
+   void SetHdrOutputMetadata(ui::Hdr hdrType);
+   void SetOutputType(OutputType hdr_output_type);
+ 
++  // The colour policy (utils/ColourPolicy.h) applies to a connected, physical
++  // display of a boot that switched it on.
++  bool ColourPolicyActive() const {
++    return colour_policy_ && !is_virtual_ && !IsInHeadlessMode();
++  }
++  void InitColourPolicy();
++  std::optional<OutputType> ColourOutputType() const;
++  int32_t ScannedDataspace(
++      const CompositionPlanner::CompositionTypeMap &composition_types) const;
++  void DescribeColour(AtomicCommitArgs &args, int32_t dataspace) const;
++
+   auto GetEdid() const -> const EdidWrapperUnique & {
+     return edid_wrapper_;
+   }
+@@ -367,6 +381,15 @@ class HwcDisplay : public ICompositorDisplay {
+   const DisplayHandle handle_;
+   bool is_virtual_;
+ 
++  const bool colour_policy_;
++  ColorMode colour_mode_ = ColorMode::kNative;
++  std::vector<ColorMode> colour_modes_;
++  std::vector<ui::Hdr> colour_hdr_types_;
++  std::shared_ptr<hdr_output_metadata> colour_pq_metadata_;
++  std::shared_ptr<hdr_output_metadata> colour_hlg_metadata_;
++  // What the connector holds, as the successful commits left it.
++  mutable colour::ConnectorColour colour_connector_;
++
+   std::map<ILayerId, HwcLayer> layers_;
+   HwcLayer client_layer_;
+   std::unique_ptr<HwcLayer> writeback_layer_;
+diff --git a/hwc/HwcDisplayConfigs.cpp b/hwc/HwcDisplayConfigs.cpp
+index 027ad9223a5588d35fd5b4db9023ec1aedb2ca44..3a123277f6cb12a5bc3778fc047ba8ae21be02bb 100644
+--- a/hwc/HwcDisplayConfigs.cpp
++++ b/hwc/HwcDisplayConfigs.cpp
+@@ -83,7 +83,8 @@ void HwcDisplayConfigs::GenFakeMode(uint16_t width, uint16_t height) {
+   mm_height = kHeadlessModeDisplayHeightMm;
+ }
+ 
+-bool HwcDisplayConfigs::Init(DrmConnector &connector) {
++bool HwcDisplayConfigs::Init(DrmConnector &connector,
++                             std::optional<OutputType> only_output_type) {
+   // Ensure one config is available for headless mode in case we end up with no
+   // real modes from the connector.
+   GenFakeMode(0, 0);
+@@ -106,13 +107,16 @@ bool HwcDisplayConfigs::Init(DrmConnector &connector) {
+   mm_height = connector.GetMmHeight();
+ 
+   // Order determines preferred output type
+-  const std::vector<OutputType>
++  std::vector<OutputType>
+       hwc_supported_output_types = Properties::UseColorPipeline()
+                                        ? std::vector<
+                                              OutputType>{OutputType::kSystem,
+                                                          OutputType::kSdr}
+                                        : std::vector<OutputType>{
+                                              OutputType::kSdr};
++  if (only_output_type) {
++    hwc_supported_output_types = {*only_output_type};
++  }
+ 
+   ConfigId first_config_id = next_config_id;
+   uint32_t next_group_id = 1;
+diff --git a/hwc/HwcDisplayConfigs.h b/hwc/HwcDisplayConfigs.h
+index c7e4f01454619d8c85ab0ac1e6b17b066a6a9100..7748b836ac8186228a50b613a442b2d006d2adfe 100644
+--- a/hwc/HwcDisplayConfigs.h
++++ b/hwc/HwcDisplayConfigs.h
+@@ -17,6 +17,7 @@
+ #pragma once
+ 
+ #include <map>
++#include <optional>
+ 
+ #include "drm/DrmMode.h"
+ 
+@@ -49,7 +50,10 @@ struct HwcDisplayConfig {
+ };
+ 
+ struct HwcDisplayConfigs {
+-  bool Init(DrmConnector &connector);
++  // Lists the connector's modes under each output type the composer can offer,
++  // or under |only_output_type| alone.
++  bool Init(DrmConnector &connector,
++            std::optional<OutputType> only_output_type = std::nullopt);
+   void GenFakeMode(uint16_t width, uint16_t height);
+ 
+   // Removes problematic configs from groups after they were set.
+diff --git a/hwc/HwcLayer.cpp b/hwc/HwcLayer.cpp
+index ed4a07610e9cfd97cfad7f425348b9ee8231bd8c..ae8e332851307a62bb552150800a1476e82cc2eb 100644
+--- a/hwc/HwcLayer.cpp
++++ b/hwc/HwcLayer.cpp
+@@ -71,6 +71,15 @@ void HwcLayer::SetLayerProperties(const LayerProperties& layer_properties) {
+   if (layer_properties.damage) {
+     layer_data_.pi.damage = layer_properties.damage.value();
+   }
++  if (layer_properties.dataspace) {
++    dataspace_ = layer_properties.dataspace.value();
++  }
++  if (layer_properties.brightness) {
++    brightness_ = layer_properties.brightness.value();
++  }
++  if (layer_properties.color_transform) {
++    color_transform_ = layer_properties.color_transform.value();
++  }
+ 
+   if (has_buffer_set_) {
+     PopulateLayerData();
+diff --git a/hwc/HwcLayer.h b/hwc/HwcLayer.h
+index 4f17b1ca917159329729d6abf797a2f22bc5f59a..7ca3881c7941701148d3e774823c1b27bbd27927 100644
+--- a/hwc/HwcLayer.h
++++ b/hwc/HwcLayer.h
+@@ -55,6 +55,11 @@ class HwcLayer {
+     std::optional<LayerTransform> transform;
+     std::optional<uint32_t> z_order;
+     std::optional<DamageInfo> damage;
++    // As the client submitted them, for the colour policy: the dataspace, the
++    // brightness and whether the layer has a colour transform of its own.
++    std::optional<int32_t> dataspace;
++    std::optional<float> brightness;
++    std::optional<bool> color_transform;
+   };
+ 
+   explicit HwcLayer(ICompositorDisplay *parent_display);
+@@ -93,6 +98,28 @@ class HwcLayer {
+     return z_order_;
+   }
+ 
++  int32_t GetDataspace() const {
++    return dataspace_;
++  }
++  float GetBrightness() const {
++    return brightness_;
++  }
++  bool HasColorTransform() const {
++    return color_transform_;
++  }
++
++  // Records the colour policy's decision for this layer (the reason it is the
++  // client's, or nullptr) and returns true if it is news for the log.
++  bool NoteColourDecision(const char *reason) const {
++    if (reason == colour_reason_ &&
++        (reason == nullptr || dataspace_ == colour_reason_dataspace_)) {
++      return false;
++    }
++    colour_reason_ = reason;
++    colour_reason_dataspace_ = dataspace_;
++    return true;
++  }
++
+   const LayerData &GetLayerData() const {
+     return layer_data_;
+   }
+@@ -122,6 +149,13 @@ class HwcLayer {
+   uint32_t z_order_ = 0;
+   LayerData layer_data_;
+ 
++  int32_t dataspace_ = 0;  // UNKNOWN
++  float brightness_ = 1.0F;
++  bool color_transform_ = false;
++  // What NoteColourDecision() last saw.
++  mutable const char *colour_reason_ = nullptr;
++  mutable int32_t colour_reason_dataspace_ = 0;
++
+   /* The following buffer data can have 2 sources:
+    * 1 - Mapper@4 metadata API
+    * 2 - HWC@2 API
+diff --git a/hwc3/ComposerClient.cpp b/hwc3/ComposerClient.cpp
+index 0e5d7d90285ec6fcc6a0f1f47ac5f9945a396ba8..55c7e54bd775644bd7fd84111c8f7a18357d5b66 100644
+--- a/hwc3/ComposerClient.cpp
++++ b/hwc3/ComposerClient.cpp
+@@ -58,6 +58,7 @@
+ #include "stats/CompositionStatsAtomReporter.h"
+ #include "stats/CountActiveDisplaysReporter.h"
+ #include "stats/StatsPoller.h"
++#include "utils/ColourPolicy.h"
+ #include "utils/fd.h"
+ #include "utils/log.h"
+ #include "utils/properties.h"
+@@ -677,6 +678,17 @@ void ComposerClient::DispatchLayerCommand(int64_t display_handle,
+   properties.transform = AidlToLayerTransform(command.transform);
+   properties.z_order = AidlToZOrder(command.z);
+   properties.damage = AidlToDamage(command.damage);
++  if (command.dataspace) {
++    properties.dataspace = static_cast<int32_t>(command.dataspace->dataspace);
++  }
++  if (command.brightness) {
++    properties.brightness = command.brightness->brightness;
++  }
++  if (command.colorTransform) {
++    properties.color_transform = !::android::drm_hwcomposer::colour::
++                                     IsIdentityTransform(
++                                         *command.colorTransform);
++  }
+ 
+   layer->SetLayerProperties(properties);
+ 
+@@ -1724,6 +1736,7 @@ void ComposerClient::ExecuteSetDisplayClientTarget(
+       .sample_range = AidlToSampleRange(command.dataspace),
+       .colorspace = AidlToColorspace(command.dataspace),
+       .transfer_func = AidlToTransferFunc(command.dataspace),
++      .dataspace = static_cast<int32_t>(command.dataspace),
+   };
+   client_layer.SetLayerProperties(properties);
+ }
+diff --git a/utils/ColourPolicy.h b/utils/ColourPolicy.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..59ce63e55e4c43dc081bb751b8a7957a4e2dba9b
+--- /dev/null
++++ b/utils/ColourPolicy.h
+@@ -0,0 +1,333 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <memory>
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "compositor/DisplayInfo.h"
++
++// The colour policy of a wide-colour boot (ro.vendor.hwc.drm.kernarium_colour):
++// which colour modes and HDR types the composer lists, which layers it may
++// leave on a plane, and how it describes each committed frame. A plane shows a
++// buffer's bits as the connector's Colorspace describes them, so a layer in any
++// other encoding is composed by the client. Everything here works without a
++// device; the display and the connector hold the state.
++namespace android::drm_hwcomposer::colour {
++
++// The fields of aidl::android::hardware::graphics::common::Dataspace.
++constexpr int32_t kStandardMask = 63 << 16;
++constexpr int32_t kTransferMask = 31 << 22;
++constexpr int32_t kRangeMask = 7 << 27;
++constexpr int32_t kStandardBt709 = 1 << 16;
++constexpr int32_t kStandardBt2020 = 6 << 16;
++constexpr int32_t kStandardDciP3 = 10 << 16;
++constexpr int32_t kTransferSrgb = 2 << 22;
++constexpr int32_t kTransferSmpte170m = 3 << 22;
++constexpr int32_t kTransferGamma26 = 5 << 22;
++constexpr int32_t kTransferSt2084 = 7 << 22;
++constexpr int32_t kTransferHlg = 8 << 22;
++constexpr int32_t kRangeFull = 1 << 27;
++constexpr int32_t kRangeExtended = 3 << 27;
++
++constexpr int32_t kSrgbDataspace = kStandardBt709 | kTransferSrgb | kRangeFull;
++
++// A field left unspecified, as all of them are in UNKNOWN, has sRGB's value.
++constexpr int32_t Normalize(int32_t dataspace) {
++  int32_t standard = dataspace & kStandardMask;
++  int32_t transfer = dataspace & kTransferMask;
++  int32_t range = dataspace & kRangeMask;
++  return (standard != 0 ? standard : kStandardBt709) |
++         (transfer != 0 ? transfer : kTransferSrgb) |
++         (range != 0 ? range : kRangeFull);
++}
++
++// The encoding of the output in a colour mode; NATIVE and SRGB are sRGB.
++constexpr int32_t ModeDataspace(ColorMode mode) {
++  switch (mode) {
++    case ColorMode::kDciP3:
++      return kStandardDciP3 | kTransferGamma26 | kRangeFull;
++    case ColorMode::kDisplayP3:
++      return kStandardDciP3 | kTransferSrgb | kRangeFull;
++    case ColorMode::kBt2020:
++      return kStandardBt2020 | kTransferSmpte170m | kRangeFull;
++    case ColorMode::kDisplayBt2020:
++      return kStandardBt2020 | kTransferSrgb | kRangeFull;
++    case ColorMode::kBt2100Pq:
++      return kStandardBt2020 | kTransferSt2084 | kRangeFull;
++    case ColorMode::kBt2100Hlg:
++      return kStandardBt2020 | kTransferHlg | kRangeFull;
++    default:
++      return kSrgbDataspace;
++  }
++}
++
++// The EOTF of the HDR metadata a frame in this dataspace carries (CTA-861.3:
++// 2 for ST 2084, 3 for HLG), or 0 for SDR.
++constexpr uint8_t Eotf(int32_t dataspace) {
++  switch (dataspace & kTransferMask) {
++    case kTransferSt2084:
++      return 2;
++    case kTransferHlg:
++      return 3;
++    default:
++      return 0;
++  }
++}
++
++// The connector Colorspace that describes a frame in this dataspace.
++constexpr Colorspace ConnectorColorspace(int32_t dataspace) {
++  switch (Normalize(dataspace) & kStandardMask) {
++    case kStandardDciP3:
++      return Colorspace::kDciP3RgbD65;
++    case kStandardBt2020:
++      return Colorspace::kBt2020Rgb;
++    default:
++      return Colorspace::kDefault;
++  }
++}
++
++// Why a plane cannot show a layer while the output is in |mode|, or nullptr.
++// The composer gets no per-frame metadata, so it cannot tone-map: PQ, HLG and
++// extended-range layers are always the client's.
++constexpr const char* ClientReason(int32_t dataspace, float brightness,
++                                   bool color_transform, ColorMode mode) {
++  if (brightness < 1.0F) {
++    return "brightness";
++  }
++  if (color_transform) {
++    return "layer colour transform";
++  }
++  const int32_t layer = Normalize(dataspace);
++  if (Eotf(layer) != 0) {
++    return "HDR";
++  }
++  if ((layer & kRangeMask) == kRangeExtended) {
++    return "extended range";
++  }
++  const int32_t output = ModeDataspace(mode);
++  if ((layer & kStandardMask) != (output & kStandardMask)) {
++    return "standard";
++  }
++  if ((layer & kTransferMask) != (output & kTransferMask)) {
++    return "transfer";
++  }
++  if ((layer & kRangeMask) != (output & kRangeMask)) {
++    return "range";
++  }
++  return nullptr;
++}
++
++// The connector properties that describe a frame, and which of them a commit
++// writes.
++struct ColourWrites {
++  std::optional<Colorspace> colorspace;
++  std::optional<uint8_t> eotf;  // of the HDR metadata; 0 removes it
++};
++
++// What the connector holds, as the successful commits left it. A frame writes
++// only what differs: every metadata write is a new property blob, and every
++// write brings the connector into the commit.
++class ConnectorColour {
++ public:
++  // Unknown again, so that the next frame writes both.
++  void Forget() {
++    held_ = {};
++  }
++
++  ColourWrites Writes(Colorspace colorspace, uint8_t eotf) const {
++    ColourWrites writes;
++    if (held_.colorspace != colorspace) {
++      writes.colorspace = colorspace;
++    }
++    if (held_.eotf != eotf) {
++      writes.eotf = eotf;
++    }
++    return writes;
++  }
++
++  // Records what a successful commit wrote; true if it wrote anything. A
++  // failed commit is not recorded, so its writes are made again.
++  bool Committed(const ColourWrites& writes) {
++    if (writes.colorspace) {
++      held_.colorspace = writes.colorspace;
++    }
++    if (writes.eotf) {
++      held_.eotf = writes.eotf;
++    }
++    return writes.colorspace.has_value() || writes.eotf.has_value();
++  }
++
++  const ColourWrites& Held() const {
++    return held_;
++  }
++
++ private:
++  ColourWrites held_;
++};
++
++// The EDID a connector had when it was last looked at.
++class SeenEdid {
++ public:
++  // Records |edid|, empty for none; true if it differs from the one before.
++  bool Changed(std::vector<uint8_t> edid) {
++    if (edid == edid_) {
++      return false;
++    }
++    edid_ = std::move(edid);
++    return true;
++  }
++
++ private:
++  std::vector<uint8_t> edid_;
++};
++
++// Whether a connected display is bound again: the frontend takes the modes, and
++// under the policy the screen's colours, only when a display is bound.
++constexpr bool NeedsRebind(bool connected, bool attached, bool same_modes,
++                           bool edid_changed) {
++  return connected && attached && (!same_modes || edid_changed);
++}
++
++// Takes the parser of the EDID a display is being bound to. One that does not
++// parse leaves the previous screen's parser in place, except under the policy,
++// which must not describe this screen by the last one.
++template <class Held, class Parsed>
++void TakeEdidParser(std::unique_ptr<Held>& held, std::unique_ptr<Parsed> parsed,
++                    bool policy) {
++  if (parsed) {
++    held = std::move(parsed);
++  } else if (policy) {
++    held = std::make_unique<Held>();
++  }
++}
++
++inline const char* ColorspaceName(Colorspace colorspace) {
++  switch (colorspace) {
++    case Colorspace::kDefault:
++      return "Default";
++    case Colorspace::kDciP3RgbD65:
++      return "DCI-P3_RGB_D65";
++    case Colorspace::kBt2020Rgb:
++      return "BT2020_RGB";
++    default:
++      return "?";
++  }
++}
++
++// What the connected output can carry.
++struct Output {
++  bool colorspace = false;  // the connector has a Colorspace property
++  bool ten_bit = false;     // the primary plane lists a 10-bit format
++  bool pq = false;          // PQ is a listed HDR type
++  bool hlg = false;         // HLG is a listed HDR type
++};
++
++// The colour modes to list, given the modes the EDID parser reports.
++inline std::vector<ColorMode> ListedModes(const std::vector<ColorMode>& parsed,
++                                          const Output& output) {
++  std::vector<ColorMode> modes{ColorMode::kNative, ColorMode::kSrgb};
++  auto parsed_has = [&](ColorMode mode) {
++    return std::find(parsed.begin(), parsed.end(), mode) != parsed.end();
++  };
++  if (!output.colorspace) {
++    return modes;
++  }
++  // DCI_P3 (gamma 2.6) and BT2020 (SMPTE 170M) are never listed: the host's
++  // description names no SDR transfer function, so it could not tell them from
++  // DISPLAY_P3 and DISPLAY_BT2020, which have sRGB's.
++  if (parsed_has(ColorMode::kDisplayP3)) {
++    modes.push_back(ColorMode::kDisplayP3);
++  }
++  if (output.ten_bit && parsed_has(ColorMode::kDisplayBt2020)) {
++    modes.push_back(ColorMode::kDisplayBt2020);
++  }
++  // Each HDR type brings its BT.2100 mode, and neither comes without the other.
++  if (output.pq) {
++    modes.push_back(ColorMode::kBt2100Pq);
++  }
++  if (output.hlg) {
++    modes.push_back(ColorMode::kBt2100Hlg);
++  }
++  return modes;
++}
++
++// True for the column-major 4x4 identity a layer command carries.
++inline bool IsIdentityTransform(const std::vector<float>& matrix) {
++  if (matrix.size() != kIdentityMatrix.size()) {
++    return false;
++  }
++  for (size_t i = 0; i < matrix.size(); i++) {
++    // Written so that a NaN is not the identity.
++    if (!(std::fabs(matrix[i] - kIdentityMatrix[i]) <= 1e-5F)) {
++      return false;
++    }
++  }
++  return true;
++}
++
++inline const char* ModeName(ColorMode mode) {
++  switch (mode) {
++    case ColorMode::kNative:
++      return "NATIVE";
++    case ColorMode::kBt601_625:
++      return "STANDARD_BT601_625";
++    case ColorMode::kBt601_625Unadjusted:
++      return "STANDARD_BT601_625_UNADJUSTED";
++    case ColorMode::kBt601_525:
++      return "STANDARD_BT601_525";
++    case ColorMode::kBt601_525Unadjusted:
++      return "STANDARD_BT601_525_UNADJUSTED";
++    case ColorMode::kBt709:
++      return "STANDARD_BT709";
++    case ColorMode::kDciP3:
++      return "DCI_P3";
++    case ColorMode::kSrgb:
++      return "SRGB";
++    case ColorMode::kAdobeRgb:
++      return "ADOBE_RGB";
++    case ColorMode::kDisplayP3:
++      return "DISPLAY_P3";
++    case ColorMode::kBt2020:
++      return "BT2020";
++    case ColorMode::kBt2100Pq:
++      return "BT2100_PQ";
++    case ColorMode::kBt2100Hlg:
++      return "BT2100_HLG";
++    case ColorMode::kDisplayBt2020:
++      return "DISPLAY_BT2020";
++  }
++  return "?";
++}
++
++inline std::string ModeNames(const std::vector<ColorMode>& modes) {
++  std::string names;
++  for (const auto mode : modes) {
++    names += names.empty() ? "" : ",";
++    names += ModeName(mode);
++  }
++  return names.empty() ? "-" : names;
++}
++
++}  // namespace android::drm_hwcomposer::colour
+diff --git a/utils/ColourPolicyTest.cpp b/utils/ColourPolicyTest.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..3e8dc864ecec71ad4acb0e57f254e2259fd2df78
+--- /dev/null
++++ b/utils/ColourPolicyTest.cpp
+@@ -0,0 +1,254 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#include <gtest/gtest.h>
++
++#include <memory>
++#include <optional>
++#include <vector>
++
++#include "utils/ColourPolicy.h"
++
++namespace android::drm_hwcomposer::colour {
++
++// Values of aidl::android::hardware::graphics::common::Dataspace.
++constexpr int32_t kUnknown = 0;
++constexpr int32_t kV0Srgb = 0x08810000;
++constexpr int32_t kV0Bt709 = 0x10C10000;
++constexpr int32_t kDisplayP3 = 0x088A0000;
++constexpr int32_t kDciP3 = 0x094A0000;
++constexpr int32_t kBt2020 = 0x08C60000;
++constexpr int32_t kBt2020Pq = 0x09C60000;
++constexpr int32_t kBt2020Hlg = 0x0A060000;
++constexpr int32_t kV0Scrgb = 0x18810000;
++
++const char* Reason(int32_t dataspace, ColorMode mode, float brightness = 1.0F,
++                   bool color_transform = false) {
++  return ClientReason(dataspace, brightness, color_transform, mode);
++}
++
++TEST(ColourPolicyTest, UnspecifiedFieldsAreSrgb) {
++  EXPECT_EQ(Normalize(kUnknown), kV0Srgb);
++  EXPECT_EQ(Normalize(kV0Srgb), kV0Srgb);
++  EXPECT_EQ(Normalize(0x000A0000 /* DCI-P3 standard alone */), kDisplayP3);
++}
++
++TEST(ColourPolicyTest, ModesDescribeTheirEncoding) {
++  EXPECT_EQ(ModeDataspace(ColorMode::kNative), kV0Srgb);
++  EXPECT_EQ(ModeDataspace(ColorMode::kSrgb), kV0Srgb);
++  EXPECT_EQ(ModeDataspace(ColorMode::kDisplayP3), kDisplayP3);
++  EXPECT_EQ(ModeDataspace(ColorMode::kDciP3), kDciP3);
++  EXPECT_EQ(ModeDataspace(ColorMode::kBt2020), kBt2020);
++  EXPECT_EQ(ModeDataspace(ColorMode::kBt2100Pq), kBt2020Pq);
++  EXPECT_EQ(ModeDataspace(ColorMode::kBt2100Hlg), kBt2020Hlg);
++}
++
++TEST(ColourPolicyTest, OnlyMatchingLayersStayOnAPlane) {
++  EXPECT_EQ(Reason(kUnknown, ColorMode::kNative), nullptr);
++  EXPECT_EQ(Reason(kV0Srgb, ColorMode::kSrgb), nullptr);
++  EXPECT_STREQ(Reason(kDisplayP3, ColorMode::kNative), "standard");
++  EXPECT_EQ(Reason(kDisplayP3, ColorMode::kDisplayP3), nullptr);
++  EXPECT_STREQ(Reason(kV0Srgb, ColorMode::kDisplayP3), "standard");
++  EXPECT_STREQ(Reason(kUnknown, ColorMode::kDisplayP3), "standard");
++  EXPECT_STREQ(Reason(kDciP3, ColorMode::kDisplayP3), "transfer");
++  EXPECT_STREQ(Reason(kV0Bt709, ColorMode::kSrgb), "transfer");
++  EXPECT_STREQ(Reason(0x10810000 /* limited sRGB */, ColorMode::kSrgb),
++               "range");
++}
++
++TEST(ColourPolicyTest, HdrAndExtendedRangeAreNeverOnAPlane) {
++  EXPECT_STREQ(Reason(kBt2020Pq, ColorMode::kBt2100Pq), "HDR");
++  EXPECT_STREQ(Reason(kBt2020Hlg, ColorMode::kBt2100Hlg), "HDR");
++  EXPECT_STREQ(Reason(kBt2020Pq, ColorMode::kNative), "HDR");
++  EXPECT_STREQ(Reason(kV0Scrgb, ColorMode::kSrgb), "extended range");
++}
++
++TEST(ColourPolicyTest, DimmedOrTransformedLayersAreTheClients) {
++  EXPECT_STREQ(Reason(kV0Srgb, ColorMode::kSrgb, 0.999F), "brightness");
++  EXPECT_EQ(Reason(kV0Srgb, ColorMode::kSrgb, 1.0F), nullptr);
++  EXPECT_STREQ(Reason(kV0Srgb, ColorMode::kSrgb, 1.0F, true),
++               "layer colour transform");
++}
++
++TEST(ColourPolicyTest, FramesDescribeTheirBuffer) {
++  EXPECT_EQ(ConnectorColorspace(kUnknown), Colorspace::kDefault);
++  EXPECT_EQ(ConnectorColorspace(kV0Srgb), Colorspace::kDefault);
++  EXPECT_EQ(ConnectorColorspace(kDisplayP3), Colorspace::kDciP3RgbD65);
++  EXPECT_EQ(ConnectorColorspace(kBt2020), Colorspace::kBt2020Rgb);
++  EXPECT_EQ(ConnectorColorspace(kBt2020Pq), Colorspace::kBt2020Rgb);
++  EXPECT_EQ(Eotf(kBt2020Pq), 2);
++  EXPECT_EQ(Eotf(kBt2020Hlg), 3);
++  EXPECT_EQ(Eotf(kBt2020), 0);
++  EXPECT_EQ(Eotf(kUnknown), 0);
++}
++
++TEST(ColourPolicyTest, ListsOnlyWhatTheOutputCarries) {
++  const std::vector<ColorMode> parsed{ColorMode::kNative,
++                                      ColorMode::kBt2020,
++                                      ColorMode::kDisplayBt2020,
++                                      ColorMode::kDciP3,
++                                      ColorMode::kDisplayP3,
++                                      ColorMode::kBt2100Pq,
++                                      ColorMode::kBt2100Hlg};
++  const std::vector<ColorMode> base{ColorMode::kNative, ColorMode::kSrgb};
++
++  EXPECT_EQ(ListedModes({ColorMode::kNative}, {.colorspace = true}), base);
++  EXPECT_EQ(ListedModes(parsed, {}), base);
++  // Never DCI_P3 or BT2020, whose transfer the host cannot be told.
++  EXPECT_EQ(ListedModes(parsed, {.colorspace = true}),
++            (std::vector<ColorMode>{ColorMode::kNative, ColorMode::kSrgb,
++                                    ColorMode::kDisplayP3}));
++  EXPECT_EQ(ListedModes(parsed, {.colorspace = true, .ten_bit = true}),
++            (std::vector<ColorMode>{ColorMode::kNative, ColorMode::kSrgb,
++                                    ColorMode::kDisplayP3,
++                                    ColorMode::kDisplayBt2020}));
++  // A BT.2100 mode comes with its HDR type, whatever the parser said.
++  EXPECT_EQ(ListedModes({ColorMode::kNative}, {.colorspace = true, .pq = true}),
++            (std::vector<ColorMode>{ColorMode::kNative, ColorMode::kSrgb,
++                                    ColorMode::kBt2100Pq}));
++  EXPECT_EQ(ListedModes({ColorMode::kNative},
++                        {.colorspace = true, .hlg = true}),
++            (std::vector<ColorMode>{ColorMode::kNative, ColorMode::kSrgb,
++                                    ColorMode::kBt2100Hlg}));
++}
++
++TEST(ColourPolicyTest, RecognisesTheIdentityTransform) {
++  std::vector<float> matrix(kIdentityMatrix.begin(), kIdentityMatrix.end());
++  EXPECT_TRUE(IsIdentityTransform(matrix));
++  matrix[1] = 0.01F;
++  EXPECT_FALSE(IsIdentityTransform(matrix));
++  matrix[1] = NAN;
++  EXPECT_FALSE(IsIdentityTransform(matrix));
++  EXPECT_FALSE(IsIdentityTransform({}));
++}
++
++// The commits of a display, as HwcDisplay makes them: each writes what the
++// connector does not hold, and only a successful one is recorded.
++struct Screen {
++  ConnectorColour held;
++  int colorspace_writes = 0;
++  int metadata_blobs = 0;
++  int metadata_removals = 0;
++
++  ColourWrites Commit(int32_t dataspace, bool succeeds = true) {
++    const auto writes = held.Writes(ConnectorColorspace(dataspace),
++                                    Eotf(dataspace));
++    colorspace_writes += writes.colorspace.has_value() ? 1 : 0;
++    metadata_blobs += writes.eotf && *writes.eotf != 0 ? 1 : 0;
++    metadata_removals += writes.eotf == uint8_t{0} ? 1 : 0;
++    if (succeeds) {
++      held.Committed(writes);
++    }
++    return writes;
++  }
++};
++
++TEST(ColourPolicyTest, WritesTheConnectorOnlyAtChanges) {
++  Screen screen;
++  screen.Commit(kV0Srgb);  // the boot's modeset: both properties are unknown
++  for (int i = 0; i < 120; i++) {
++    screen.Commit(kV0Srgb);
++  }
++  for (int i = 0; i < 120; i++) {
++    screen.Commit(kBt2020Pq);
++  }
++  screen.Commit(kV0Srgb, false);
++  screen.Commit(kV0Srgb);  // the failed commit's writes are made again
++  for (int i = 0; i < 120; i++) {
++    screen.Commit(kV0Srgb);
++  }
++  EXPECT_EQ(screen.colorspace_writes, 4);
++  EXPECT_EQ(screen.metadata_blobs, 1);
++  EXPECT_EQ(screen.metadata_removals, 3);
++}
++
++TEST(ColourPolicyTest, EachChangeIsWrittenOnce) {
++  Screen screen;
++  screen.Commit(kBt2020Pq);
++  const auto hlg = screen.Commit(kBt2020Hlg);
++  EXPECT_FALSE(hlg.colorspace.has_value());
++  EXPECT_TRUE(hlg.eotf == uint8_t{3});
++  const auto pq = screen.Commit(kBt2020Pq);
++  EXPECT_TRUE(pq.eotf == uint8_t{2});
++  EXPECT_EQ(screen.metadata_blobs, 3);
++  EXPECT_EQ(screen.colorspace_writes, 1);
++  EXPECT_FALSE(screen.held.Committed(screen.Commit(kBt2020Pq)));
++
++  // A display bound again knows nothing of what the connector holds.
++  screen.held.Forget();
++  const auto again = screen.Commit(kBt2020Pq);
++  EXPECT_TRUE(again.colorspace.has_value());
++  EXPECT_TRUE(again.eotf == uint8_t{2});
++}
++
++TEST(ColourPolicyTest, AFailedCommitIsNotRecorded) {
++  Screen screen;
++  screen.Commit(kV0Srgb);
++  screen.Commit(kBt2020Pq, false);
++  const auto retried = screen.Commit(kBt2020Pq);
++  EXPECT_TRUE(retried.colorspace.has_value());
++  EXPECT_TRUE(retried.eotf == uint8_t{2});
++  EXPECT_TRUE(screen.held.Held().eotf == uint8_t{2});
++}
++
++TEST(ColourPolicyTest, AnEdidChangeAtTheSameModesRebinds) {
++  const std::vector<uint8_t> srgb{0x00, 0x11};
++  const std::vector<uint8_t> p3{0x00, 0x22};
++  SeenEdid seen;
++  EXPECT_FALSE(seen.Changed({}));  // a connector without an EDID
++  EXPECT_TRUE(seen.Changed(srgb));
++  EXPECT_FALSE(seen.Changed(srgb));
++  EXPECT_TRUE(seen.Changed(p3));
++  EXPECT_FALSE(seen.Changed(p3));
++  EXPECT_TRUE(seen.Changed({}));
++
++  EXPECT_TRUE(NeedsRebind(true, true, true, true));
++  EXPECT_TRUE(NeedsRebind(true, true, false, false));
++  EXPECT_FALSE(NeedsRebind(true, true, true, false));
++  // Connecting and disconnecting bind and unbind by themselves.
++  EXPECT_FALSE(NeedsRebind(false, true, false, true));
++  EXPECT_FALSE(NeedsRebind(true, false, false, true));
++}
++
++struct Parser {
++  virtual ~Parser() = default;
++  virtual int Screen() const {
++    return 0;
++  }
++};
++
++struct ScreenParser : Parser {
++  explicit ScreenParser(int screen) : screen_(screen) {
++  }
++  int Screen() const override {
++    return screen_;
++  }
++  int screen_;
++};
++
++TEST(ColourPolicyTest, AFailedParseDoesNotKeepThePreviousScreen) {
++  std::unique_ptr<Parser> held = std::make_unique<ScreenParser>(1);
++  TakeEdidParser(held, std::make_unique<ScreenParser>(2), true);
++  EXPECT_EQ(held->Screen(), 2);
++  // Without the policy, as before it.
++  TakeEdidParser(held, std::unique_ptr<ScreenParser>(), false);
++  EXPECT_EQ(held->Screen(), 2);
++  TakeEdidParser(held, std::unique_ptr<ScreenParser>(), true);
++  EXPECT_TRUE(held != nullptr);
++  EXPECT_EQ(held->Screen(), 0);
++}
++
++}  // namespace android::drm_hwcomposer::colour
+diff --git a/utils/properties.cpp b/utils/properties.cpp
+index f8063a9420e50751ad06ffc7ec59f0a2523ba926..e08bf6ad5654d17c73c2c62bc3bc23d56e1cc26c 100644
+--- a/utils/properties.cpp
++++ b/utils/properties.cpp
+@@ -92,6 +92,14 @@ auto Properties::ForceP3Support() -> bool {
+   return (property_get_bool("vendor.hwc.drm.force_p3_support", 0) != 0);
+ }
+ 
++/**
++ * The colour policy of a wide-colour boot of a Darwin host
++ * (utils/ColourPolicy.h).
++ */
++auto Properties::UseColourPolicy() -> bool {
++  return (property_get_bool("ro.vendor.hwc.drm.kernarium_colour", 0) != 0);
++}
++
+ /**
+  * Determine if color pipeline feature is enabled. This uses the color pipeline
+  * plane property to configure color settings instead of color_encoding etc.
+diff --git a/utils/properties.h b/utils/properties.h
+index 1c9b182dd78f1f2a9a7be18617a9b40ff4c18eab..419f85534122c9d3ed94e28c587fe2c21130f714 100644
+--- a/utils/properties.h
++++ b/utils/properties.h
+@@ -40,6 +40,7 @@ class Properties {
+   static auto DropDrmMasterAfterInit() -> bool;
+   static auto ForcedHolePunchingEnabled() -> bool;
+   static auto ForceP3Support() -> bool;
++  static auto UseColourPolicy() -> bool;
+ };
+ 
+ }  // namespace android::drm_hwcomposer
