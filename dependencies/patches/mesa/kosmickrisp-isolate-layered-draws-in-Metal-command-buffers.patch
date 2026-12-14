@@ -9,48 +9,51 @@ a layered or multiview pass in its own Metal command buffer so
 Metal preserves primitives when the destination layer changes.
 Track each Metal command buffer's completion independently so
 recorded work and replay remain live until all parts report.
+A vertex shader whose only layer write is the view index that the
+multiview lowering adds for a single-view mask selects no layer,
+so such a pass does not restart for each draw.
 The routing, completion and render sequence tests cover this
 path, including multiview attachment operations.
 ---
- docs/drivers/kosmickrisp/workarounds.rst      | 126 +++
- src/kosmickrisp/vulkan/kk_cmd_buffer.c        |  90 +-
- src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  35 +-
- src/kosmickrisp/vulkan/kk_cmd_draw.c          |  37 +
- src/kosmickrisp/vulkan/kk_cmd_meta.c          |  13 +-
- src/kosmickrisp/vulkan/kk_layered_draw.h      |  39 +
- src/kosmickrisp/vulkan/kk_queue.c             | 197 +++-
- src/kosmickrisp/vulkan/kk_queue.h             |   4 +
- src/kosmickrisp/vulkan/kk_shader.c            |   4 +
- src/kosmickrisp/vulkan/kk_shader.h            |   3 +
- src/kosmickrisp/vulkan/meson.build            |  79 ++
- .../tests/command_buffer_shaders/color.frag   |   7 +
- .../tests/command_buffer_shaders/color.frag.h |  20 +
- .../tests/command_buffer_shaders/color.vert   |   9 +
- .../tests/command_buffer_shaders/color.vert.h |  47 +
- .../tests/command_buffer_shaders/generate.sh  |   7 +
- .../tests/layered_draw_shaders/draw_id.vert   |  25 +
- .../tests/layered_draw_shaders/draw_id.vert.h |  74 ++
- .../tests/layered_draw_shaders/generate.sh    |   7 +
- .../tests/layered_draw_shaders/layer.geom     |  23 +
- .../tests/layered_draw_shaders/layer.geom.h   |  54 ++
- .../layered_draw_shaders/passthrough.vert     |  19 +
- .../layered_draw_shaders/passthrough.vert.h   |  57 ++
- .../tests/layered_draw_shaders/points.frag    |   9 +
- .../tests/layered_draw_shaders/points.frag.h  |  29 +
- .../tests/layered_draw_shaders/points.vert    |  24 +
- .../tests/layered_draw_shaders/points.vert.h  |  72 ++
- .../tests/multiview_clear_shaders/generate.sh |   7 +
- .../tests/multiview_clear_shaders/quad.frag   |   7 +
- .../tests/multiview_clear_shaders/quad.frag.h |  20 +
- .../tests/multiview_clear_shaders/quad.vert   |  16 +
- .../tests/multiview_clear_shaders/quad.vert.h |  57 ++
- .../tests/test_command_buffer_consolidation.c | 860 ++++++++++++++++++
- .../vulkan/tests/test_commit_accounting.m     | 372 ++++++++
- .../vulkan/tests/test_layered_draw_restart.c  |  64 ++
- .../vulkan/tests/test_layered_draw_routes.cpp | 512 +++++++++++
- .../tests/test_layered_draw_sequence.cpp      | 457 ++++++++++
- .../test_multiview_clear_attachments.cpp      | 450 +++++++++
- 38 files changed, 3870 insertions(+), 62 deletions(-)
+ docs/drivers/kosmickrisp/workarounds.rst      |  130 ++
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c        |   90 +-
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h        |   35 +-
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          |   37 +
+ src/kosmickrisp/vulkan/kk_cmd_meta.c          |   13 +-
+ src/kosmickrisp/vulkan/kk_layered_draw.h      |   44 +
+ src/kosmickrisp/vulkan/kk_queue.c             |  197 +++-
+ src/kosmickrisp/vulkan/kk_queue.h             |    4 +
+ src/kosmickrisp/vulkan/kk_shader.c            |   18 +
+ src/kosmickrisp/vulkan/kk_shader.h            |    7 +
+ src/kosmickrisp/vulkan/meson.build            |   79 ++
+ .../tests/command_buffer_shaders/color.frag   |    7 +
+ .../tests/command_buffer_shaders/color.frag.h |   20 +
+ .../tests/command_buffer_shaders/color.vert   |    9 +
+ .../tests/command_buffer_shaders/color.vert.h |   47 +
+ .../tests/command_buffer_shaders/generate.sh  |    7 +
+ .../tests/layered_draw_shaders/draw_id.vert   |   25 +
+ .../tests/layered_draw_shaders/draw_id.vert.h |   74 ++
+ .../tests/layered_draw_shaders/generate.sh    |    7 +
+ .../tests/layered_draw_shaders/layer.geom     |   23 +
+ .../tests/layered_draw_shaders/layer.geom.h   |   54 +
+ .../layered_draw_shaders/passthrough.vert     |   19 +
+ .../layered_draw_shaders/passthrough.vert.h   |   57 +
+ .../tests/layered_draw_shaders/points.frag    |    9 +
+ .../tests/layered_draw_shaders/points.frag.h  |   29 +
+ .../tests/layered_draw_shaders/points.vert    |   24 +
+ .../tests/layered_draw_shaders/points.vert.h  |   72 ++
+ .../tests/multiview_clear_shaders/generate.sh |    7 +
+ .../tests/multiview_clear_shaders/quad.frag   |    7 +
+ .../tests/multiview_clear_shaders/quad.frag.h |   20 +
+ .../tests/multiview_clear_shaders/quad.vert   |   16 +
+ .../tests/multiview_clear_shaders/quad.vert.h |   57 +
+ .../tests/test_command_buffer_consolidation.c | 1045 +++++++++++++++++
+ .../vulkan/tests/test_commit_accounting.m     |  372 ++++++
+ .../vulkan/tests/test_layered_draw_restart.c  |   76 ++
+ .../vulkan/tests/test_layered_draw_routes.cpp |  512 ++++++++
+ .../tests/test_layered_draw_sequence.cpp      |  457 +++++++
+ .../test_multiview_clear_attachments.cpp      |  450 +++++++
+ 38 files changed, 4094 insertions(+), 62 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_layered_draw.h
  create mode 100644 src/kosmickrisp/vulkan/tests/command_buffer_shaders/color.frag
  create mode 100644 src/kosmickrisp/vulkan/tests/command_buffer_shaders/color.frag.h
@@ -80,10 +83,10 @@ path, including multiview attachment operations.
  create mode 100644 src/kosmickrisp/vulkan/tests/test_multiview_clear_attachments.cpp
 
 diff --git a/docs/drivers/kosmickrisp/workarounds.rst b/docs/drivers/kosmickrisp/workarounds.rst
-index f5cc443cb381309b96764d42ad3065f018a96fc4..ced65601bcb749524c549fe0c017752e86c730d7 100644
+index f5cc443cb381309b96764d42ad3065f018a96fc4..6f57327e1c14f1417da0ff2e8528fe7f37359843 100644
 --- a/docs/drivers/kosmickrisp/workarounds.rst
 +++ b/docs/drivers/kosmickrisp/workarounds.rst
-@@ -49,6 +49,81 @@ info on what was updated.
+@@ -49,6 +49,85 @@ info on what was updated.
  Workarounds
  ===========
  
@@ -136,8 +139,12 @@ index f5cc443cb381309b96764d42ad3065f018a96fc4..ced65601bcb749524c549fe0c017752e
 +draw that is not the first in the current encoder, whenever the pass is layered
 +and the stage that feeds the rasterizer writes the layer: the emulated geometry
 +shader's raster draw, else the tessellation evaluation shader, else the vertex
-+shader. Each entry of a multi-draw is a Metal draw of its own, so every entry
-+after the first restarts the encoder as a separate draw call would. Every
++shader. A vertex shader whose only layer write is the view index that the
++multiview lowering adds for a single-view mask selects none, because every
++draw of that pass renders to that one layer; ``vkCmdClearAttachments``, whose
++shader writes a layer of its own, still restarts there. Each entry of a
++multi-draw is a Metal draw of its own, so every entry after the first
++restarts the encoder as a separate draw call would. Every
 +render encoder of a layered or multiview pass also begins a Metal command
 +buffer of its own (``KK_WORKAROUND_21``). Restarting reuses the existing
 +render-pass flush path, so the attachments are reloaded and nothing is lost.
@@ -165,7 +172,7 @@ index f5cc443cb381309b96764d42ad3065f018a96fc4..ced65601bcb749524c549fe0c017752e
  KK_WORKAROUND_25
  ----------------
  | macOS version: 26.x
-@@ -221,6 +296,57 @@ failure keeps the workaround.
+@@ -221,6 +300,57 @@ failure keeps the workaround.
  | 2026-11-27: Workaround moved into ``poly_u32_checked_mul``, which every
    setup kernel shares, after a later change brought the divisions back
  
@@ -465,7 +472,7 @@ index ffd373b91734692c7a8e7d4c3a0c8294fe1269e0..6a0ec042b1ca2c50e0aab23f6d614e92
  void cs_end(struct kk_cmd_buffer *cmd);
  uint32_t kk_cmd_timestamp_compute_slot(struct kk_cmd_buffer *cmd,
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 6c0804fb025d49a3e342d0a91f999d8c1f29851c..7f785eef46e07e4bfc59d1e39fb13bb227ac54cb 100644
+index 6c0804fb025d49a3e342d0a91f999d8c1f29851c..45ef18e731d2086de8b53d843daedd138f80d952 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 @@ -15,6 +15,7 @@
@@ -510,7 +517,7 @@ index 6c0804fb025d49a3e342d0a91f999d8c1f29851c..7f785eef46e07e4bfc59d1e39fb13bb2
 +   return kk_raster_stage_writes_layer(
 +      vs->info.vs.geometry_shader_emulation, vs->info.vs.geometry_writes_layer,
 +      tes != NULL, tes ? tes->info.tess.outputs_written : 0u,
-+      vs->info.vs.outputs_written);
++      vs->info.vs.outputs_written, vs->info.vs.layer_is_view_constant);
 +}
 +
 +/* KK_WORKAROUND_26: a layer-selecting Metal draw must be the first in its
@@ -581,10 +588,10 @@ index 2467c91e6fadae6498b7f6f1a59b569a89c1d3ba..fe32f8b6f8d5f67e9a9c587f0b7066c6
  void
 diff --git a/src/kosmickrisp/vulkan/kk_layered_draw.h b/src/kosmickrisp/vulkan/kk_layered_draw.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..392853e5d8ee63abb05717c161b6fc4c76749a00
+index 0000000000000000000000000000000000000000..3d2f0fb4f1828e113f64ca9b1769d0b89313ea40
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_layered_draw.h
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,44 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -600,20 +607,25 @@ index 0000000000000000000000000000000000000000..392853e5d8ee63abb05717c161b6fc4c
 +/* KK_WORKAROUND_26: a Metal draw that selects a layer must be the first in
 + * its render encoder. Whether the stage that feeds the rasterizer selects the
 + * layer: the emulated geometry shader's raster draw, else the tessellation
-+ * evaluation shader, else the vertex shader.
++ * evaluation shader, else the vertex shader. A vertex shader that only writes
++ * the constant view index of a single-view multiview pass selects no layer:
++ * every draw of the pass renders to that one.
 + */
 +static inline bool
 +kk_raster_stage_writes_layer(bool geometry_shader_emulation,
 +                             bool geometry_writes_layer, bool has_tess_eval,
 +                             uint64_t tess_eval_outputs_written,
-+                             uint64_t vertex_outputs_written)
++                             uint64_t vertex_outputs_written,
++                             bool vertex_layer_is_view_constant)
 +{
 +   if (geometry_shader_emulation)
 +      return geometry_writes_layer;
 +
-+   const uint64_t outputs =
-+      has_tess_eval ? tess_eval_outputs_written : vertex_outputs_written;
-+   return (outputs & VARYING_BIT_LAYER) != 0u;
++   if (has_tess_eval)
++      return (tess_eval_outputs_written & VARYING_BIT_LAYER) != 0u;
++
++   return !vertex_layer_is_view_constant &&
++          (vertex_outputs_written & VARYING_BIT_LAYER) != 0u;
 +}
 +
 +/* The render encoder restarts before a layer-selecting draw that follows
@@ -1013,10 +1025,34 @@ index 9763a218e106ea95ff0634c3346e04d65ae8eaad..c3d3bf3511122cb480766748bf6a5577
     /* Resources for command buffer re-recording. These are required for
      * SIMULTANEOUS_USE command buffers where the same command buffer can be
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index a3a3718de030896c8a21c6888db007974995d8db..7bbb3f69364dbe2feea5db58808887379853b41e 100644
+index a3a3718de030896c8a21c6888db007974995d8db..59d839270202dcda9a9d7aec7c2917b07265b973 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -4617,6 +4617,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4501,6 +4501,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+    /* Lower shaders, notably lowering IO. This is a prerequisite for intershader
+     * optimization. */
+    const struct vk_pipeline_robustness_state *vertex_robustness = &rs_none;
++   bool layer_is_view_constant = false;
+    for (uint32_t i = 0u; i < shader_count; ++i) {
+       const struct vk_shader_compile_info *info = &infos[i];
+       nir_shader *nir = info->nir;
+@@ -4545,6 +4546,15 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+       if (polygon_point_emulation && nir->info.stage == MESA_SHADER_FRAGMENT)
+          kk_lower_polygon_point_fs(nir, line_raster_multisample);
+ 
++      /* KK_WORKAROUND_26 tells the application's layer writes from the one
++       * the multiview lowering adds, so look before it runs. */
++      if (nir->info.stage == MESA_SHADER_VERTEX) {
++         layer_is_view_constant =
++            util_bitcount(state->mv->view_mask) == 1u &&
++            !nir_find_variable_with_location(nir, nir_var_shader_out,
++                                             VARYING_SLOT_LAYER);
++      }
++
+       msl_preprocess_nir_workarounds(nir, pdev->settings.disabled_workarounds);
+       kk_lower_nir(dev, nir, emulated_stage, pipeline_statistics,
+                    info->robustness, info->set_layout_count, info->set_layouts,
+@@ -4617,6 +4627,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
     uint32_t geometry_pre_gs_shader = UINT32_MAX;
     struct poly_gs_info transform_feedback_info = {0};
     struct poly_gs_info geometry_info = {0};
@@ -1024,7 +1060,7 @@ index a3a3718de030896c8a21c6888db007974995d8db..7bbb3f69364dbe2feea5db5880888737
     nir_shader *line_source = nir_shaders[0];
     nir_shader *line_source_clone = NULL;
     uint64_t line_raster_outputs = 0;
-@@ -4627,6 +4628,8 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4627,6 +4638,8 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
        const struct vk_shader_compile_info *gs_compile =
           &infos[geometry_shader];
        nir_shader *main = nir_shaders[geometry_shader];
@@ -1033,7 +1069,15 @@ index a3a3718de030896c8a21c6888db007974995d8db..7bbb3f69364dbe2feea5db5880888737
        nir_shader *count = NULL;
        nir_shader *raster = NULL;
        nir_shader *pre_gs = NULL;
-@@ -4937,6 +4940,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4933,10 +4946,15 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+              sizeof(materialize->msl_data[MESA_SHADER_COMPUTE]));
+    }
+ 
++   /* A graphics chain starts at its vertex shader. */
++   if (shaders[0]->info.stage == MESA_SHADER_VERTEX)
++      shaders[0]->info.vs.layer_is_view_constant = layer_is_view_constant;
++
+    if (geometry_shader_emulation) {
        struct kk_shader *vs = shaders[0];
        vs->info.vs.geometry_shader_emulation = true;
        vs->info.vs.geometry = geometry_info;
@@ -1042,16 +1086,20 @@ index a3a3718de030896c8a21c6888db007974995d8db..7bbb3f69364dbe2feea5db5880888737
        struct kk_shader *main = shaders[geometry_main_shader];
        vs->geometry_main_msl = main->msl_data[MESA_SHADER_COMPUTE];
 diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index 12cf5786430cf0f6b2d9ca059d98567601050fec..757ec8f8ada68f76942a6289928b15c1c1ee404c 100644
+index 12cf5786430cf0f6b2d9ca059d98567601050fec..c8a69326d965fdd455e593feef083f8a4f964827 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.h
 +++ b/src/kosmickrisp/vulkan/kk_shader.h
-@@ -100,6 +100,9 @@ struct kk_shader_info {
+@@ -100,6 +100,13 @@ struct kk_shader_info {
           uint64_t line_raster_outputs;
           bool transform_feedback_emulation;
           bool geometry_shader_emulation;
 +         /* The emulated geometry shader writes the layer, so its raster
 +          * draw selects one. KK_WORKAROUND_26 needs to know. */
 +         bool geometry_writes_layer;
++         /* The only layer the vertex shader writes is the view index that the
++          * multiview lowering adds for a single-view mask, so every draw of
++          * the pass selects the same layer. */
++         bool layer_is_view_constant;
           struct poly_gs_info transform_feedback;
           struct poly_gs_info geometry;
           uint64_t flat_outputs;
@@ -1884,10 +1932,10 @@ index 0000000000000000000000000000000000000000..e8270da2979ac5e8cd01f2cf4c88b317
 +0x00000028,0x0000002e,0x000100fd,0x00010038}
 diff --git a/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c b/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..0e85221386fd36e0ddd4e70c91792a450f2de91d
+index 0000000000000000000000000000000000000000..204050ede7da816008dddac51ce97207fc233662
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c
-@@ -0,0 +1,860 @@
+@@ -0,0 +1,1045 @@
 +/* SPDX-License-Identifier: MIT */
 +
 +/* A recording records into one Metal command buffer, however many encoders it
@@ -1913,7 +1961,12 @@ index 0000000000000000000000000000000000000000..0e85221386fd36e0ddd4e70c91792a45
 + * a command buffer needs none, and an encoder of a pass that is not layered
 + * never does. Each is committed as a part of its own, a serial each, and the
 + * recording lands in every layer, in the first submission and in the replay
-+ * of the second one. */
++ * of the second one.
++ *
++ * A single-view multiview pass is no layered draw to restart for: the
++ * multiview lowering writes the one view's layer, so all its draws are one
++ * Metal command buffer, but for the clear of attachments, whose shader writes a
++ * layer of its own. */
 +
 +#define VK_NO_PROTOTYPES
 +#include "kosmickrisp/vulkan/kk_cmd_buffer.h"
@@ -1952,6 +2005,12 @@ index 0000000000000000000000000000000000000000..0e85221386fd36e0ddd4e70c91792a45
 +   ;
 +static const uint32_t points_fragment_spirv[] =
 +#include "layered_draw_shaders/points.frag.h"
++   ;
++static const uint32_t quad_vertex_spirv[] =
++#include "multiview_clear_shaders/quad.vert.h"
++   ;
++static const uint32_t quad_fragment_spirv[] =
++#include "multiview_clear_shaders/quad.frag.h"
 +   ;
 +
 +#define EXTENT         64u
@@ -2055,8 +2114,12 @@ index 0000000000000000000000000000000000000000..0e85221386fd36e0ddd4e70c91792a45
 +      .queueFamilyIndex = family,
 +      .queueCount = 1,
 +      .pQueuePriorities = &priority};
++   VkPhysicalDeviceVulkan11Features features11 = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
++      .multiview = VK_TRUE};
 +   VkPhysicalDeviceVulkan12Features features12 = {
 +      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
++      .pNext = &features11,
 +      .shaderOutputLayer = VK_TRUE};
 +   VkPhysicalDeviceVulkan13Features features13 = {
 +      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
@@ -2102,6 +2165,8 @@ index 0000000000000000000000000000000000000000..0e85221386fd36e0ddd4e70c91792a45
 +   LOAD_D(vkCmdBindIndexBuffer);
 +   LOAD_D(vkCmdDraw);
 +   LOAD_D(vkCmdDrawIndexed);
++   LOAD_D(vkCmdSetScissor);
++   LOAD_D(vkCmdClearAttachments);
 +   LOAD_D(vkCmdFillBuffer);
 +   LOAD_D(vkCmdUpdateBuffer);
 +   LOAD_D(vkCmdPipelineBarrier);
@@ -2318,8 +2383,8 @@ index 0000000000000000000000000000000000000000..0e85221386fd36e0ddd4e70c91792a45
 +      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
 +      .commandPool = pool,
 +      .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-+      .commandBufferCount = 4};
-+   VkCommandBuffer commands[4];
++      .commandBufferCount = 6};
++   VkCommandBuffer commands[6];
 +   CHECK(vkAllocateCommandBuffers(device, &command_info, commands) ==
 +         VK_SUCCESS);
 +   VkCommandBufferBeginInfo begin = {
@@ -2718,6 +2783,174 @@ index 0000000000000000000000000000000000000000..0e85221386fd36e0ddd4e70c91792a45
 +      printf("%s: %u parts, every layer drawn\n", submissions[n].what,
 +             submissions[n].parts);
 +   }
++
++   /* (4) A single-view multiview pass: view mask 2, so every draw goes to
++    * layer 1 through the multiview lowering's constant. */
++   VkImageCreateInfo view_image_info = image_info;
++   view_image_info.arrayLayers = 2;
++   VkImage view_image;
++   CHECK(vkCreateImage(device, &view_image_info, NULL, &view_image) ==
++         VK_SUCCESS);
++   VkMemoryRequirements view_image_requirements;
++   vkGetImageMemoryRequirements(device, view_image, &view_image_requirements);
++   VkMemoryAllocateInfo view_image_allocate = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .allocationSize = view_image_requirements.size,
++      .memoryTypeIndex = FIND_MEMORY(view_image_requirements.memoryTypeBits,
++                                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
++   VkDeviceMemory view_image_memory;
++   CHECK(vkAllocateMemory(device, &view_image_allocate, NULL,
++                          &view_image_memory) == VK_SUCCESS);
++   CHECK(vkBindImageMemory(device, view_image, view_image_memory, 0) ==
++         VK_SUCCESS);
++   VkImageViewCreateInfo array_view_info = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
++      .image = view_image,
++      .viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY,
++      .format = format,
++      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 2}};
++   VkImageView array_view;
++   CHECK(vkCreateImageView(device, &array_view_info, NULL, &array_view) ==
++         VK_SUCCESS);
++
++   module_info.codeSize = sizeof(quad_vertex_spirv);
++   module_info.pCode = quad_vertex_spirv;
++   VkShaderModule quad_vertex, quad_fragment;
++   CHECK(vkCreateShaderModule(device, &module_info, NULL, &quad_vertex) ==
++         VK_SUCCESS);
++   module_info.codeSize = sizeof(quad_fragment_spirv);
++   module_info.pCode = quad_fragment_spirv;
++   CHECK(vkCreateShaderModule(device, &module_info, NULL, &quad_fragment) ==
++         VK_SUCCESS);
++   VkPushConstantRange color_range = {VK_SHADER_STAGE_VERTEX_BIT, 0,
++                                      4 * sizeof(float)};
++   VkPipelineLayoutCreateInfo quad_layout_info = {
++      .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
++      .pushConstantRangeCount = 1,
++      .pPushConstantRanges = &color_range};
++   VkPipelineLayout quad_layout;
++   CHECK(vkCreatePipelineLayout(device, &quad_layout_info, NULL,
++                                &quad_layout) == VK_SUCCESS);
++   VkDynamicState scissor_state = VK_DYNAMIC_STATE_SCISSOR;
++   VkPipelineDynamicStateCreateInfo dynamic_scissor = {
++      .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
++      .dynamicStateCount = 1,
++      .pDynamicStates = &scissor_state};
++   stages[0].module = quad_vertex;
++   stages[1].module = quad_fragment;
++   assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
++   viewport_state.pViewports = &viewport;
++   viewport_state.pScissors = &scissor;
++   rendering_info.viewMask = 2;
++   rendering_info.pColorAttachmentFormats = &format;
++   pipeline_info.pDynamicState = &dynamic_scissor;
++   pipeline_info.layout = quad_layout;
++   VkPipeline quads;
++   CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline_info,
++                                   NULL, &quads) == VK_SUCCESS);
++
++   /* Every draw covers its own part of the layer, which each recording covers
++    * whole, so what the layer held before does not matter. */
++   VkRenderingAttachmentInfo view_attachment = {
++      .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
++      .imageView = array_view,
++      .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++      .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
++      .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
++   VkRenderingInfo view_rendering = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
++                                     .renderArea = scissor,
++                                     .layerCount = 2,
++                                     .viewMask = 2,
++                                     .colorAttachmentCount = 1,
++                                     .pColorAttachments = &view_attachment};
++   VkImageMemoryBarrier view_to_transfer = to_transfer;
++   view_to_transfer.image = view_image;
++   view_to_transfer.subresourceRange.layerCount = 2;
++   view_to_transfer.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
++   view_to_transfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++   const VkRect2D quadrants[4] = {
++      {{0, 0}, {EXTENT / 2, EXTENT / 2}},
++      {{EXTENT / 2, 0}, {EXTENT / 2, EXTENT / 2}},
++      {{0, EXTENT / 2}, {EXTENT / 2, EXTENT / 2}},
++      {{EXTENT / 2, EXTENT / 2}, {EXTENT / 2, EXTENT / 2}},
++   };
++   for (unsigned clear = 0; clear < 2u; clear++) {
++      VkCommandBuffer command = commands[4 + clear];
++      CHECK(vkBeginCommandBuffer(command, &begin) == VK_SUCCESS);
++      vkCmdBeginRendering(command, &view_rendering);
++      vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, quads);
++      for (unsigned q = 0; q < 4u; q++) {
++         const float color[4] = {(float)(40u * (q + 1u)) / 255.0f, 0, 0, 1};
++         vkCmdPushConstants(command, quad_layout, VK_SHADER_STAGE_VERTEX_BIT, 0,
++                            sizeof(color), color);
++         vkCmdSetScissor(command, 0, 1, &quadrants[q]);
++         vkCmdDraw(command, 3, 1, 0, 0);
++      }
++      if (clear) {
++         /* The clear's shader writes the layer itself, then the pass draws
++          * again. */
++         const VkClearAttachment attachment = {
++            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++            .clearValue.color = {{0, 1.0f, 0, 1.0f}}};
++         const VkClearRect rect = {.rect = {{0, 0}, {EXTENT / 4, EXTENT / 4}},
++                                   .layerCount = 1};
++         vkCmdClearAttachments(command, 1, &attachment, 1, &rect);
++         const float color[4] = {0, 0, 1.0f, 1.0f};
++         const VkRect2D corner = {{EXTENT * 3 / 4, EXTENT * 3 / 4},
++                                  {EXTENT / 4, EXTENT / 4}};
++         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, quads);
++         vkCmdPushConstants(command, quad_layout, VK_SHADER_STAGE_VERTEX_BIT, 0,
++                            sizeof(color), color);
++         vkCmdSetScissor(command, 0, 1, &corner);
++         vkCmdDraw(command, 3, 1, 0, 0);
++      }
++      vkCmdEndRendering(command);
++      vkCmdPipelineBarrier(command,
++                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
++                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL,
++                           1, &view_to_transfer);
++      VkBufferImageCopy view_copy = copy;
++      view_copy.bufferOffset = readback_offset;
++      view_copy.imageSubresource.baseArrayLayer = 1;
++      vkCmdCopyImageToBuffer(command, view_image,
++                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1,
++                             &view_copy);
++      CHECK(vkEndCommandBuffer(command) == VK_SUCCESS);
++      const unsigned view_buffers = metal_command_buffers(command);
++      printf("a single-view multiview pass%s recorded into %u Metal command "
++             "buffers\n",
++             clear ? " with a clear of attachments" : "", view_buffers);
++      CHECK(view_buffers == 1u + clear);
++
++      memset(mapped + readback_offset, 0, (size_t)readback_bytes);
++      VkSubmitInfo view_submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++                                  .commandBufferCount = 1,
++                                  .pCommandBuffers = &command};
++      CHECK(vkQueueSubmit(queue, 1, &view_submit, VK_NULL_HANDLE) ==
++            VK_SUCCESS);
++      CHECK(vkQueueWaitIdle(queue) == VK_SUCCESS);
++      for (uint32_t y = 0; y < EXTENT; y++) {
++         for (uint32_t x = 0; x < EXTENT; x++) {
++            const uint8_t *rgba =
++               mapped + readback_offset + (y * EXTENT + x) * 4;
++            const unsigned q = (y >= EXTENT / 2) * 2u + (x >= EXTENT / 2);
++            uint8_t expected[4] = {(uint8_t)(40u * (q + 1u)), 0, 0, 255};
++            if (clear && x < EXTENT / 4 && y < EXTENT / 4)
++               memcpy(expected, (const uint8_t[4]){0, 255, 0, 255}, 4);
++            if (clear && x >= EXTENT * 3 / 4 && y >= EXTENT * 3 / 4)
++               memcpy(expected, (const uint8_t[4]){0, 0, 255, 255}, 4);
++            CHECK(!memcmp(rgba, expected, 4));
++         }
++      }
++   }
++
++   vkDestroyPipeline(device, quads, NULL);
++   vkDestroyPipelineLayout(device, quad_layout, NULL);
++   vkDestroyShaderModule(device, quad_fragment, NULL);
++   vkDestroyShaderModule(device, quad_vertex, NULL);
++   vkDestroyImageView(device, array_view, NULL);
++   vkDestroyImage(device, view_image, NULL);
++   vkFreeMemory(device, view_image_memory, NULL);
 +
 +   vkUnmapMemory(device, layered_buffer_memory);
 +   vkDestroyBuffer(device, layered_buffer, NULL);
@@ -3191,10 +3424,10 @@ index 5f169e3c56991e52a8589123f897b79a5601e43f..3119210e1290529c6cefd8d8bc705b94
     case_failed_open();
 diff --git a/src/kosmickrisp/vulkan/tests/test_layered_draw_restart.c b/src/kosmickrisp/vulkan/tests/test_layered_draw_restart.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..a7dfa704d91bfd52e891016646ec734bc5084731
+index 0000000000000000000000000000000000000000..b06e678488e9329538cf5de0bfa8d9a1a3e28470
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/test_layered_draw_restart.c
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,76 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -3228,22 +3461,34 @@ index 0000000000000000000000000000000000000000..a7dfa704d91bfd52e891016646ec734b
 +
 +   /* An emulated geometry shader decides alone, whatever the stages before
 +    * it write. */
-+   CHECK(kk_raster_stage_writes_layer(true, true, false, 0, others));
-+   CHECK(kk_raster_stage_writes_layer(true, true, true, others, others));
-+   CHECK(!kk_raster_stage_writes_layer(true, false, false, 0, layer));
-+   CHECK(!kk_raster_stage_writes_layer(true, false, true, layer, layer));
++   CHECK(kk_raster_stage_writes_layer(true, true, false, 0, others, false));
++   CHECK(kk_raster_stage_writes_layer(true, true, true, others, others, false));
++   CHECK(kk_raster_stage_writes_layer(true, true, false, 0, layer, true));
++   CHECK(!kk_raster_stage_writes_layer(true, false, false, 0, layer, false));
++   CHECK(!kk_raster_stage_writes_layer(true, false, true, layer, layer, false));
 +
 +   /* Without one, the tessellation evaluation shader decides when there is
 +    * one, and the vertex shader otherwise. */
-+   CHECK(kk_raster_stage_writes_layer(false, false, true, layer, others));
-+   CHECK(kk_raster_stage_writes_layer(false, true, true, layer | others, 0));
-+   CHECK(!kk_raster_stage_writes_layer(false, false, true, others, layer));
-+   CHECK(!kk_raster_stage_writes_layer(false, true, true, 0, layer));
-+   CHECK(kk_raster_stage_writes_layer(false, false, false, 0, layer));
++   CHECK(
++      kk_raster_stage_writes_layer(false, false, true, layer, others, false));
++   CHECK(kk_raster_stage_writes_layer(false, true, true, layer | others, 0,
++                                      false));
++   CHECK(kk_raster_stage_writes_layer(false, false, true, layer, layer, true));
++   CHECK(
++      !kk_raster_stage_writes_layer(false, false, true, others, layer, false));
++   CHECK(!kk_raster_stage_writes_layer(false, true, true, 0, layer, false));
++   CHECK(kk_raster_stage_writes_layer(false, false, false, 0, layer, false));
 +   CHECK(kk_raster_stage_writes_layer(false, false, false, layer,
-+                                      layer | others));
-+   CHECK(!kk_raster_stage_writes_layer(false, false, false, layer, others));
-+   CHECK(!kk_raster_stage_writes_layer(false, false, false, 0, 0));
++                                      layer | others, false));
++   CHECK(
++      !kk_raster_stage_writes_layer(false, false, false, layer, others, false));
++   CHECK(!kk_raster_stage_writes_layer(false, false, false, 0, 0, false));
++
++   /* A vertex shader that only writes the view index of a single-view
++    * multiview pass selects no layer: every draw renders to that one. */
++   CHECK(!kk_raster_stage_writes_layer(false, false, false, 0, layer, true));
++   CHECK(!kk_raster_stage_writes_layer(false, false, false, 0, layer | others,
++                                       true));
 +
 +   /* The restart is due for a layered pass, after its first draw, for a
 +    * stage that selects the layer: every condition is needed. */

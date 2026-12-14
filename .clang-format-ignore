@@ -49,6 +49,7 @@ tests/unit/arm64/aarch32_decoder/operands_digest.hpp
 tests/unit/arm64/corpus/source/**
 tests/unit/gpu/shaders/geometry_invocations_spirv.hpp
 tests/unit/gpu/shaders/geometry_side_effects_spirv.hpp
+tests/unit/gpu/shaders/layered_storage_spirv.hpp
 tests/unit/gpu/shaders/legacy_vertex_input_spirv.hpp
 tests/unit/gpu/shaders/line_multiview_spirv.hpp
 tests/unit/gpu/shaders/partial_position_spirv.hpp

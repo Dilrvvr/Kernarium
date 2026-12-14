@@ -1,0 +1,581 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 09:58:19 +0900
+Subject: [PATCH] kosmickrisp: release command storage as its parts complete
+
+A command buffer with a render encoder takes a few MiB of command
+storage, and its allocator keeps the storage of every command buffer
+begun on it until the last of them has completed. A layered pass
+with a command buffer for each of thousands of draws held gigabytes
+that way.
+
+Begin a recording's next command buffer on another allocator once
+the current one has grown past a chunk, and release the command
+buffers and the allocator of each chunk when its parts have
+completed.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/drivers/kosmickrisp/workarounds.rst      | 13 ++-
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 92 +++++++++++++++----
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h        | 17 +++-
+ src/kosmickrisp/vulkan/kk_device.h            |  9 ++
+ src/kosmickrisp/vulkan/kk_queue.c             | 67 +++++++++++---
+ .../tests/test_command_buffer_consolidation.c | 81 +++++++++++++++-
+ 6 files changed, 241 insertions(+), 38 deletions(-)
+
+diff --git a/docs/drivers/kosmickrisp/workarounds.rst b/docs/drivers/kosmickrisp/workarounds.rst
+index fe33fa37ebb2097d0b9fa507df97bcde278c3cc1..6781c38b5e51ad9b3817c1345dec8ff2995201f0 100644
+--- a/docs/drivers/kosmickrisp/workarounds.rst
++++ b/docs/drivers/kosmickrisp/workarounds.rst
+@@ -177,6 +177,14 @@ workaround, and ``kosmickrisp_layered_draw_multi_draw`` and
+ through a geometry shader's layer: without the per-draw restart and the
+ raster-stage check, each loses the same 908672 points.
+ 
++Each of those command buffers takes a few MiB of command storage, which its
++allocator keeps until every command buffer begun on it has completed. A
++recording therefore begins its next command buffer on another allocator once
++the current one has grown past ``KK_COMMAND_ALLOCATOR_CHUNK_B``, and the queue
++releases the command buffers and the allocator of each such chunk when its
++parts have completed, so that a pass with thousands of layered draws does not
++hold the storage of all of them until the last has run.
++
+ Restarting an encoder mid-pass has to preserve everything the open encoder
+ was carrying. Vertex amplification was the one piece that did not survive:
+ ``vkCmdClearAttachments`` turns amplification off because the meta clear
+@@ -377,8 +385,9 @@ encoder in its command buffer drops another layer's primitives just as a later
+ draw does, so every render encoder of a layered or multiview pass begins a
+ Metal command buffer of its own. A recording opens one Metal command buffer on
+ one allocator, and an encoder of such a pass takes that one when it has no
+-encoder yet and otherwise ends it and begins the next on the same allocator.
+-The command buffers run in recording order.
++encoder yet and otherwise ends it and begins the next, on another allocator
++once the current one is full (see ``KK_WORKAROUND_26``). The command buffers
++run in recording order.
+ 
+ The restart in a command buffer of its own does not remove the loss either. An
+ encoder whose command buffer starts while the one before it is still running
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index 8be788f87ea0995ffd3a97ec0f30820d088658aa..47a37cadc8784072f074c674ea0b2f1b2fed1832 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -113,7 +113,11 @@ static void
+ kk_cmd_buffer_insert_before_current(struct kk_cmd_buffer *cmd,
+                                     mtl_command_buffer *buffer)
+ {
+-   struct kk_metal_extra item = {.cmd_buf = buffer, .ordered = false};
++   struct kk_metal_extra item = {
++      .cmd_buf = buffer,
++      .allocator = cmd->metal.allocator,
++      .ordered = false,
++   };
+    const unsigned count =
+       util_dynarray_num_elements(&cmd->metal.extras, struct kk_metal_extra);
+ 
+@@ -121,6 +125,7 @@ kk_cmd_buffer_insert_before_current(struct kk_cmd_buffer *cmd,
+       /* current is the primary, which follows as the first of extras. */
+       const struct kk_metal_extra moved = {
+          .cmd_buf = cmd->metal.cmd_buf,
++         .allocator = cmd->metal.primary_allocator,
+          .ordered = cmd->metal.primary_ordered,
+       };
+       util_dynarray_append(&cmd->metal.extras, moved);
+@@ -223,7 +228,7 @@ end_recording(struct kk_cmd_buffer *cmd, bool discard)
+  * detaches all of it into its commit record, which releases it once the GPU is
+  * done, so after a commit there is nothing here.
+  *
+- * The Metal command buffer goes first, and is released rather than pooled: one
++ * The Metal command buffers go first, and are released rather than pooled: one
+  * that was begun keeps its storage on the allocator it was begun with, and
+  * resetting that allocator while the command buffer lives faults in the
+  * driver. */
+@@ -238,6 +243,18 @@ release_uncommitted_metal(struct kk_cmd_buffer *cmd)
+    }
+    util_dynarray_foreach(&cmd->metal.extras, struct kk_metal_extra, extra)
+       mtl_release(extra->cmd_buf);
++   if (cmd->metal.allocator) {
++      mtl_command_allocator *given = cmd->metal.primary_allocator;
++      kk_command_allocator_cache_give(dev->allocator_cache, given);
++      util_dynarray_foreach(&cmd->metal.extras, struct kk_metal_extra, extra) {
++         if (extra->allocator != given) {
++            given = extra->allocator;
++            kk_command_allocator_cache_give(dev->allocator_cache, given);
++         }
++      }
++      cmd->metal.allocator = NULL;
++      cmd->metal.primary_allocator = NULL;
++   }
+    util_dynarray_clear(&cmd->metal.extras);
+    util_dynarray_clear(&cmd->metal.pre_render.dispatches);
+    cmd->metal.pre_render.capture = false;
+@@ -245,11 +262,6 @@ release_uncommitted_metal(struct kk_cmd_buffer *cmd)
+    cmd->metal.pre_render.pass_unrolls = 0u;
+    cmd->metal.pre_render.heap = NULL;
+    cmd->metal.pre_render.heap_demand_B = 0u;
+-   if (cmd->metal.allocator) {
+-      kk_command_allocator_cache_give(dev->allocator_cache,
+-                                      cmd->metal.allocator);
+-      cmd->metal.allocator = NULL;
+-   }
+    cmd->metal.current = NULL;
+    cmd->metal.begun = false;
+    cmd->metal.current_has_encoder = false;
+@@ -261,6 +273,28 @@ release_uncommitted_metal(struct kk_cmd_buffer *cmd)
+    cmd->last_submission = NULL;
+ }
+ 
++static mtl_command_allocator *
++kk_cmd_buffer_new_allocator(struct kk_device *dev)
++{
++   mtl_command_allocator *allocator =
++      kk_command_allocator_cache_take(dev->allocator_cache);
++
++   return allocator ? allocator : mtl_new_command_allocator(dev->mtl_handle);
++}
++
++/* Whether the recording's next Metal command buffer is to begin on another
++ * allocator: the current one has grown past a chunk in this recording. One the
++ * cache kept is used as far as the storage it already has. */
++static bool
++kk_cmd_buffer_allocator_full(const struct kk_cmd_buffer *cmd)
++{
++   const uint64_t size =
++      mtl_command_allocator_allocated_size(cmd->metal.allocator);
++
++   return size >= KK_COMMAND_ALLOCATOR_CHUNK_B &&
++          size > cmd->metal.allocator_start_B;
++}
++
+ bool
+ kk_cmd_buffer_open(struct kk_cmd_buffer *cmd)
+ {
+@@ -279,14 +313,13 @@ kk_cmd_buffer_open(struct kk_cmd_buffer *cmd)
+    if (primary == NULL)
+       goto fail;
+ 
+-   mtl_command_allocator *allocator =
+-      kk_command_allocator_cache_take(dev->allocator_cache);
+-   if (allocator == NULL)
+-      allocator = mtl_new_command_allocator(dev->mtl_handle);
++   mtl_command_allocator *allocator = kk_cmd_buffer_new_allocator(dev);
+    if (allocator == NULL) {
+       kk_cmd_pool_return_cmd_buf(pool, primary);
+       goto fail;
+    }
++   cmd->metal.allocator_start_B =
++      mtl_command_allocator_allocated_size(allocator);
+ 
+    if (cmd->vk.base.object_name)
+       mtl_command_buffer_set_label(primary, cmd->vk.base.object_name);
+@@ -295,6 +328,7 @@ kk_cmd_buffer_open(struct kk_cmd_buffer *cmd)
+    cmd->metal.cmd_buf = primary;
+    cmd->metal.current = primary;
+    cmd->metal.allocator = allocator;
++   cmd->metal.primary_allocator = allocator;
+    cmd->metal.begun = true;
+    return true;
+ 
+@@ -476,9 +510,9 @@ kk_EndCommandBuffer(VkCommandBuffer commandBuffer)
+ }
+ 
+ /* Ends current, encodes the compute recorded for it ahead of it, and makes a
+- * new command buffer on the same allocator current, ordered behind the
+- * committed work when asked. Returns false, with the recording failed, when
+- * Metal or memory refuses. */
++ * new command buffer current, ordered behind the committed work when asked. It
++ * begins on the same allocator, or on another once that one is full. Returns
++ * false, with the recording failed, when Metal or memory refuses. */
+ static bool
+ kk_cmd_buffer_new_part(struct kk_cmd_buffer *cmd, bool ordered)
+ {
+@@ -495,13 +529,35 @@ kk_cmd_buffer_new_part(struct kk_cmd_buffer *cmd, bool ordered)
+       return false;
+    }
+ 
++   /* Taken while current is still open, so that a refusal leaves the
++    * recording as it was. */
++   mtl_command_allocator *allocator = NULL;
++   if (kk_cmd_buffer_allocator_full(cmd)) {
++      allocator = kk_cmd_buffer_new_allocator(kk_cmd_buffer_device(cmd));
++      if (allocator == NULL) {
++         kk_cmd_pool_return_cmd_buf(pool, next);
++         vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++         return false;
++      }
++   }
++
++   /* The compute that goes ahead of current belongs with it. */
+    mtl_end_command_buffer(cmd->metal.current);
+    kk_cmd_buffer_encode_pre_render(cmd);
+ 
++   if (allocator) {
++      cmd->metal.allocator = allocator;
++      cmd->metal.allocator_start_B =
++         mtl_command_allocator_allocated_size(allocator);
++   }
+    if (cmd->vk.base.object_name)
+       mtl_command_buffer_set_label(next, cmd->vk.base.object_name);
+    mtl_begin_command_buffer(next, cmd->metal.allocator);
+-   const struct kk_metal_extra extra = {.cmd_buf = next, .ordered = ordered};
++   const struct kk_metal_extra extra = {
++      .cmd_buf = next,
++      .allocator = cmd->metal.allocator,
++      .ordered = ordered,
++   };
+    util_dynarray_append(&cmd->metal.extras, extra);
+    cmd->metal.current = next;
+    cmd->metal.current_has_encoder = false;
+@@ -525,9 +581,9 @@ kk_cmd_buffer_pre_render_split(struct kk_cmd_buffer *cmd)
+  * only once everything committed before it has completed, for the layered or
+  * multiview render encoder about to open on it. A command buffer with no
+  * encoder yet becomes that command buffer, and one that has encoders ends and
+- * is followed by a new one on the same allocator, which is committed as a part
+- * of its own (see kk_queue_commit_recording). Returns false, with the
+- * recording failed, when Metal or memory refuses. */
++ * is followed by a new one, which is committed as a part of its own (see
++ * kk_queue_commit_recording). Returns false, with the recording failed, when
++ * Metal or memory refuses. */
+ static bool
+ kk_cmd_buffer_begin_ordered(struct kk_cmd_buffer *cmd)
+ {
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index 390ca948fcee3c8e84b622bc9f763e76980c449a..c6efa8983492a885635798901dcd96ccae0bb3c3 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -368,6 +368,8 @@ struct kk_ts_stage_entry {
+ /* A command buffer of a recording that follows its primary. */
+ struct kk_metal_extra {
+    mtl_command_buffer *cmd_buf;
++   /* The allocator it was begun on. */
++   mtl_command_allocator *allocator;
+    /* The queue orders it behind everything committed before
+     * (KK_WORKAROUND_21). */
+    bool ordered;
+@@ -403,9 +405,12 @@ struct kk_cmd_buffer {
+     * allocator, cmd_buf and extras are empty and begun is false, and the next
+     * recording opens a new Metal command buffer.
+     *
+-    * Everything records into command buffers on one allocator. Command buffers
+-    * run in the order of the primary and then extras, and only one is open at
+-    * a time. A recording has one, but for:
++    * Command buffers run in the order of the primary and then extras, and only
++    * one is open at a time. A recording begins them on one allocator, and on
++    * another once that has grown large (KK_COMMAND_ALLOCATOR_CHUNK_B); those
++    * begun on one allocator are next to each other, and the recording holds
++    * every one of its allocators. A recording has one command buffer, but
++    * for:
+     *
+     *  - a layered or multiview render encoder (KK_WORKAROUND_21), which begins
+     *    a command buffer of its own: the primary if it has no encoder yet,
+@@ -416,7 +421,13 @@ struct kk_cmd_buffer {
+     *    first when something in it could have written what the compute
+     *    reads. */
+    struct {
++      /* The allocator current was begun on, which the next command buffer is
++       * begun on too until it is full, and the storage it had when the
++       * recording took it: an allocator the cache kept has some already. */
+       mtl_command_allocator *allocator;
++      uint64_t allocator_start_B;
++      /* The one the primary was begun on. */
++      mtl_command_allocator *primary_allocator;
+       /* The primary Metal command buffer. Only open, commit, reset and
+        * destroy name it. */
+       mtl_command_buffer *cmd_buf;
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+index 7bb8ebe609d109cd034f38c4bd885e7c0c19c468..9d7778258ddf64fe165c1e397af7aea37c50f31f 100644
+--- a/src/kosmickrisp/vulkan/kk_device.h
++++ b/src/kosmickrisp/vulkan/kk_device.h
+@@ -114,6 +114,15 @@ struct kk_precompiled_cache {
+ #define KK_COMMAND_ALLOCATOR_CACHE_MAX 24
+ #define KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B (32ull << 20)
+ #define KK_COMMAND_ALLOCATOR_RETAIN_MAX_B (64ull << 20)
++/* A recording begins its next Metal command buffer on another allocator once
++ * the current one has grown past this. A command buffer with a render encoder
++ * takes a few MiB of command storage, and an allocator is only given back when
++ * every command buffer begun on it has completed, so a recording with one for
++ * each layered draw would otherwise hold all of it until the last. The bound
++ * is below RECYCLE_MAX_B by more than one command buffer takes, so that the
++ * cache keeps what a recording moved on from. */
++#define KK_COMMAND_ALLOCATOR_CHUNK_B                                           \
++   (KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B - (4ull << 20))
+ 
+ /* A take returns the newest allocator, so a workload that records fewer
+  * submissions at once than the cache holds never takes the oldest, and their
+diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
+index 75ab166176665c5ec09f41acfeee2239dc27ff12..0d03f4617a09449d5817b7b946cb6564334dad50 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -52,7 +52,7 @@ struct kk_commit;
+  * its feedback. The part lives in the record, which outlives every report. */
+ struct kk_commit_part {
+    struct kk_commit *commit;
+-   /* Retained until the commit completes. */
++   /* Retained until its chunk completes. */
+    mtl_command_buffer *cmd_buf;
+    uint64_t serial;
+    /* The empty commit kk_queue_probe makes. */
+@@ -62,6 +62,15 @@ struct kk_commit_part {
+    bool ordered;
+    /* Taken before anything is committed, and released with the commit. */
+    mtl_commit_options *options;
++   /* The first part of this part's chunk: the parts begun on one allocator,
++    * which are next to each other. */
++   struct kk_commit_part *chunk;
++   /* Of a chunk's first part: the allocator, how many parts the chunk has, and
++    * the holds on it, one for each part still to report and one that the
++    * submitter drops once it has committed them all. */
++   mtl_command_allocator *allocator;
++   uint32_t chunk_parts;
++   int chunk_holds;
+ };
+ 
+ struct kk_commit {
+@@ -82,7 +91,6 @@ struct kk_commit {
+    struct kk_queue_feedback *feedback;
+    struct kk_command_allocator_cache *allocator_cache;
+ 
+-   mtl_command_allocator *allocator;
+    /* The queue-owned command buffer this was replayed into, or NULL. */
+    struct kk_cmd_buffer *replay;
+ 
+@@ -541,6 +549,27 @@ kk_queue_release_cmd_buffer_locked(struct kk_queue *queue,
+    util_dynarray_append(&queue->free_cmd_buffers, &cmd->vk);
+ }
+ 
++/* Releases a chunk's command buffers, and then gives its allocator back: every
++ * part of it has reported and the submitter has committed them all, so the GPU
++ * is done with them and with the storage they were encoded into. A recording
++ * with many parts gives its storage up as it completes, not all at its end. */
++static void
++kk_commit_drop_chunk_hold(struct kk_commit *commit,
++                          struct kk_commit_part *chunk)
++{
++   if (!p_atomic_dec_zero(&chunk->chunk_holds))
++      return;
++
++   for (uint32_t i = 0u; i < chunk->chunk_parts; ++i) {
++      mtl_release(chunk[i].cmd_buf);
++      chunk[i].cmd_buf = NULL;
++   }
++   /* The storage is reset only by the cache, only here and for a recording that
++    * never reached a commit. */
++   kk_command_allocator_cache_give(commit->allocator_cache, chunk->allocator);
++   chunk->allocator = NULL;
++}
++
+ /* What runs once every part of a commit has reported, on whichever thread
+  * reported last (or on the submitter's, if Metal reported everything before
+  * commit returned). It never runs under the queue's mutex. */
+@@ -575,14 +604,8 @@ kk_commit_complete(struct kk_commit *commit)
+       simple_mtx_unlock(&feedback->gate);
+    }
+ 
+-   /* The GPU is done with the command buffer and with the storage it was
+-    * encoded into. The storage is reset only by the cache, only here. */
+-   for (uint32_t p = 0u; p < commit->part_count; ++p) {
+-      mtl_release(commit->parts[p].cmd_buf);
+-      commit->parts[p].cmd_buf = NULL;
+-   }
+-   kk_command_allocator_cache_give(commit->allocator_cache, commit->allocator);
+-   commit->allocator = NULL;
++   /* Each part dropped its hold on its chunk before the one on this record, so
++    * the command buffers and their storage are gone. */
+ 
+    mtx_lock(&commit->mutex);
+    commit->completed = true;
+@@ -689,6 +712,7 @@ kk_commit_part_done(struct mtl_feedback_data *data)
+               (void *)feedback->device_id, data->gpu_start, data->gpu_end,
+               (unsigned)data->error);
+ 
++   kk_commit_drop_chunk_hold(commit, part->chunk);
+    kk_commit_drop_hold(commit);
+ }
+ 
+@@ -786,19 +810,32 @@ kk_queue_commit_recording(struct kk_queue *queue, struct kk_cmd_buffer *origin,
+    commit->feedback = kk_queue_feedback_ref(queue->feedback);
+    commit->allocator_cache =
+       kk_command_allocator_cache_ref(dev->allocator_cache);
+-   commit->allocator = recording->metal.allocator;
+    commit->replay = replay ? recording : NULL;
+    commit->part_count = part_count;
++   struct kk_commit_part *chunk = &commit->parts[0];
+    for (uint32_t p = 0u; p < part_count; ++p) {
+       struct kk_commit_part *part = &commit->parts[p];
++      mtl_command_allocator *allocator = p == 0u
++                                            ? recording->metal.primary_allocator
++                                            : extras[p - 1u].allocator;
++
+       part->commit = commit;
+       part->cmd_buf =
+          p == 0u ? recording->metal.cmd_buf : extras[p - 1u].cmd_buf;
+       part->ordered = p == 0u ? recording->metal.primary_ordered
+                               : extras[p - 1u].ordered;
++      if (p == 0u || allocator != chunk->allocator) {
++         chunk = part;
++         chunk->allocator = allocator;
++         chunk->chunk_holds = 1;
++      }
++      part->chunk = chunk;
++      chunk->chunk_parts++;
++      chunk->chunk_holds++;
+    }
+ 
+    recording->metal.allocator = NULL;
++   recording->metal.primary_allocator = NULL;
+    recording->metal.cmd_buf = NULL;
+    util_dynarray_clear(&recording->metal.extras);
+    recording->metal.current = NULL;
+@@ -840,6 +877,9 @@ kk_queue_commit_recording(struct kk_queue *queue, struct kk_cmd_buffer *origin,
+                                 part->options);
+       mtl_release(part->options);
+       part->options = NULL;
++      /* The submitter's hold on a chunk ends with the last commit of it. */
++      if (p + 1u == part_count || commit->parts[p + 1u].chunk != part->chunk)
++         kk_commit_drop_chunk_hold(commit, part->chunk);
+    }
+ 
+    *commit_out = commit;
+@@ -911,12 +951,15 @@ kk_queue_probe(struct kk_queue *queue)
+    commit->feedback = kk_queue_feedback_ref(feedback);
+    commit->allocator_cache =
+       kk_command_allocator_cache_ref(dev->allocator_cache);
+-   commit->allocator = allocator;
+    commit->part_count = 1u;
+    struct kk_commit_part *part = &commit->parts[0];
+    part->commit = commit;
+    part->cmd_buf = primary;
+    part->probe = true;
++   part->chunk = part;
++   part->allocator = allocator;
++   part->chunk_parts = 1u;
++   part->chunk_holds = 1;
+ 
+    mtl_begin_command_buffer(primary, allocator);
+    mtl_end_command_buffer(primary);
+diff --git a/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c b/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c
+index 6682f6e3cf9b65ad368c17a33557a0afcc8e58d5..6c40ba3b4f67462c9cd799b20587820c815e7237 100644
+--- a/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c
++++ b/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c
+@@ -23,7 +23,9 @@
+  * a command buffer needs none, and an encoder of a pass that is not layered
+  * never does. Each is committed as a part of its own, a serial each, and the
+  * recording lands in every layer, in the first submission and in the replay
+- * of the second one.
++ * of the second one. A recording with many such parts spreads them over
++ * several allocators, none much past a chunk, so that a part's storage goes
++ * back once its chunk has completed.
+  *
+  * A single-view multiview pass is no layered draw to restart for: the
+  * multiview lowering writes the one view's layer, so all its draws are one
+@@ -34,6 +36,7 @@
+ #include "kosmickrisp/vulkan/kk_cmd_buffer.h"
+ #include "kosmickrisp/vulkan/kk_device.h"
+ #include "kosmickrisp/vulkan/kk_queue.h"
++#include "kosmickrisp/bridge/mtl_command_buffer.h"
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -81,6 +84,8 @@ static const uint32_t quad_fragment_spirv[] =
+ #define LAYERED_EXTENT 16u
+ #define LAYERS         3u
+ #define LAYERED_TEXEL  16u
++/* Enough restarts for several chunks of command buffers. */
++#define MANY_DRAWS 48u
+ 
+ struct points_push {
+    int32_t layer;
+@@ -104,6 +109,28 @@ primary_ordered(VkCommandBuffer commands)
+    return kk_cmd_buffer_from_handle(commands)->metal.primary_ordered;
+ }
+ 
++/* The allocators an ended recording holds, none of them much past a chunk:
++ * the parts begun on one are next to each other. */
++static unsigned
++recording_allocators(VkCommandBuffer commands)
++{
++   const uint64_t limit = KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B + (4ull << 20);
++   struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(commands);
++   mtl_command_allocator *last = cmd->metal.primary_allocator;
++   unsigned count = 1u;
++
++   CHECK(mtl_command_allocator_allocated_size(last) <= limit);
++   util_dynarray_foreach(&cmd->metal.extras, struct kk_metal_extra, extra) {
++      if (extra->allocator == last)
++         continue;
++      last = extra->allocator;
++      count++;
++      CHECK(mtl_command_allocator_allocated_size(last) <= limit);
++   }
++   CHECK(last == cmd->metal.allocator);
++   return count;
++}
++
+ static void
+ serials(struct kk_device *dev, uint64_t *last, uint64_t *reported)
+ {
+@@ -445,8 +472,8 @@ main(void)
+       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+       .commandPool = pool,
+       .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+-      .commandBufferCount = 6};
+-   VkCommandBuffer commands[6];
++      .commandBufferCount = 7};
++   VkCommandBuffer commands[7];
+    CHECK(vkAllocateCommandBuffers(device, &command_info, commands) ==
+          VK_SUCCESS);
+    VkCommandBufferBeginInfo begin = {
+@@ -1014,6 +1041,54 @@ main(void)
+    vkDestroyImage(device, view_image, NULL);
+    vkFreeMemory(device, view_image_memory, NULL);
+ 
++   /* (5) Many restarts in one layered pass: the recording moves to another
++    * allocator before one grows much past a chunk, and lands in every layer in
++    * the first submission and in the replay. */
++   CHECK(vkBeginCommandBuffer(commands[6], &reuse_begin) == VK_SUCCESS);
++   BEGIN_PASS(commands[6], layered_view, LAYERS, VK_ATTACHMENT_LOAD_OP_CLEAR);
++   for (uint32_t i = 0; i < MANY_DRAWS; i++)
++      DRAW_LAYER(commands[6], i % LAYERS);
++   vkCmdEndRendering(commands[6]);
++   vkCmdPipelineBarrier(commands[6],
++                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
++                        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1,
++                        &layered_to_transfer);
++   layered_copy.imageSubresource.layerCount = LAYERS;
++   vkCmdCopyImageToBuffer(commands[6], layered_image,
++                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, layered_buffer,
++                          1, &layered_copy);
++   CHECK(vkEndCommandBuffer(commands[6]) == VK_SUCCESS);
++   const unsigned many = metal_command_buffers(commands[6]);
++   const unsigned many_allocators = recording_allocators(commands[6]);
++   printf("a pass of %u layered draws recorded into %u Metal command buffers "
++          "on %u allocators\n",
++          MANY_DRAWS, many, many_allocators);
++   CHECK(many == MANY_DRAWS && many_allocators >= 3u);
++   for (unsigned replay = 0; replay < 2u; replay++) {
++      memset(layered_mapped, 0, layer_bytes * LAYERS);
++      uint64_t before, reported;
++      serials(kk_dev, &before, &reported);
++      VkSubmitInfo many_submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++                                  .commandBufferCount = 1,
++                                  .pCommandBuffers = &commands[6]};
++      CHECK(vkQueueSubmit(queue, 1, &many_submit, VK_NULL_HANDLE) ==
++            VK_SUCCESS);
++      CHECK(vkQueueWaitIdle(queue) == VK_SUCCESS);
++      uint64_t after;
++      serials(kk_dev, &after, &reported);
++      CHECK(after - before == many);
++      wait_reported(kk_dev);
++      for (uint32_t layer = 0; layer < LAYERS; layer++) {
++         for (uint32_t texel = 0; texel < LAYERED_EXTENT * LAYERED_EXTENT;
++              texel++) {
++            const float *rgba =
++               layered_mapped +
++               (layer * LAYERED_EXTENT * LAYERED_EXTENT + texel) * 4;
++            CHECK(rgba[0] == (float)(layer + 1) && rgba[3] == 1.0f);
++         }
++      }
++   }
++
+    vkUnmapMemory(device, layered_buffer_memory);
+    vkDestroyBuffer(device, layered_buffer, NULL);
+    vkFreeMemory(device, layered_buffer_memory, NULL);

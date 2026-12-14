@@ -558,7 +558,7 @@ index c3652ac94cd5d978f5b109a79b83bf0c392c2979..390ca948fcee3c8e84b622bc9f763e76
                                         mtl_counter_heap *heap,
                                         uint32_t heap_size);
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index a715cc8d9d262b35def72b1f5295aba6d169da6a..32fcf53f2c97350f4fd872d107a9f3aad90eca69 100644
+index 00faf5126135bfde3e0d234210716d4ae9c1dd89..cb5220c8dd6b3bb04b08b106203f6adba1c23085 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 @@ -418,6 +418,7 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
@@ -810,10 +810,10 @@ index 3fb873965e201f5677546135701b1044d04f522e..75ab166176665c5ec09f41acfeee2239
     /* The previous submission of this command buffer is done with, or a replay
      * would not have been recorded (see kk_wait_for_last_submission). */
 diff --git a/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c b/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c
-index 0e85221386fd36e0ddd4e70c91792a450f2de91d..35ee627d6233a8bf33f35d556582f43941ff33f0 100644
+index 204050ede7da816008dddac51ce97207fc233662..6682f6e3cf9b65ad368c17a33557a0afcc8e58d5 100644
 --- a/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c
 +++ b/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c
-@@ -83,7 +83,7 @@ metal_command_buffers(VkCommandBuffer commands)
+@@ -94,7 +94,7 @@ metal_command_buffers(VkCommandBuffer commands)
     struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(commands);
     return cmd->metal.begun
               ? 1u + util_dynarray_num_elements(&cmd->metal.extras,

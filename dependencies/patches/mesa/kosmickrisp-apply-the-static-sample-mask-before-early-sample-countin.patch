@@ -118,7 +118,7 @@ index 6a0ec042b1ca2c50e0aab23f6d614e929c815ae2..05de93987b95165948361a652913c678
        struct {
           uint32_t base_group[3];
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 7f785eef46e07e4bfc59d1e39fb13bb227ac54cb..7d0fe172cf742634ad0ad6a1c600e2358cf27d59 100644
+index 45ef18e731d2086de8b53d843daedd138f80d952..e8eafd1ab922d862f047c48afce77c3bcf412edd 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 @@ -2010,8 +2010,17 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
@@ -221,7 +221,7 @@ index 99c1c3de264f8c8b5b1bc3c7fc0105de0210ff57..87eeabba58954a792d666599fdb24cca
        .polygonModePointSize = true,
        .nonStrictSinglePixelWideLinesUseParallelogram = false,
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 7bbb3f69364dbe2feea5db58808887379853b41e..299b313ec6167eb32843b6875da85cba7913c6ec 100644
+index 59d839270202dcda9a9d7aec7c2917b07265b973..1a4c3796b59e32cc7e55535125cdbe542b565523 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
 @@ -685,6 +685,63 @@ kk_nir_lower_fs_pipeline_statistics(nir_shader *nir)
@@ -322,10 +322,10 @@ index 7bbb3f69364dbe2feea5db58808887379853b41e..299b313ec6167eb32843b6875da85cba
  
     uint8_t topology = state->ia->primitive_topology;
 diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index 757ec8f8ada68f76942a6289928b15c1c1ee404c..6a3e034a695ce0a68f0d33686d1cb13d3ed4e640 100644
+index c8a69326d965fdd455e593feef083f8a4f964827..8689a2753789164189adab493acb6760d88a2625 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.h
 +++ b/src/kosmickrisp/vulkan/kk_shader.h
-@@ -141,6 +141,9 @@ struct kk_shader_info {
+@@ -145,6 +145,9 @@ struct kk_shader_info {
           bool has_ds;
           bool has_depth_write;
           bool has_stencil_test;
@@ -335,7 +335,7 @@ index 757ec8f8ada68f76942a6289928b15c1c1ee404c..6a3e034a695ce0a68f0d33686d1cb13d
        } vs;
  
        struct {
-@@ -156,6 +159,9 @@ struct kk_shader_info {
+@@ -160,6 +163,9 @@ struct kk_shader_info {
        struct {
           uint64_t flat_inputs;
           bool uses_flat_varyings;

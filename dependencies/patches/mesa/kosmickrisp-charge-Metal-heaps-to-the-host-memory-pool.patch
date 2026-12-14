@@ -132,7 +132,7 @@ index d1590b991405288b334997f31b1fcdd0deb32bce..e359a9df02be81f950fac61de581963a
  
  VkResult kk_bo_map_placed(struct kk_device *dev, struct kk_bo *bo, void **addr);
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index b2aab48059a5fcd52e7b30cec9da5683190d5fe6..2ea42439905410260c34b2162ddb013797a862d9 100644
+index fa2de56e15faabf99224c32081dc743f5d5c2b70..1a5a831d1c25abc9723549ef02b3832ee857fac6 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 @@ -21,7 +21,6 @@

@@ -421,7 +421,7 @@ index 87eeabba58954a792d666599fdb24ccaf8d67478..68cccdb0a7d8e9a21e3814487f84965c
  
        /* VK_KHR_line_rasterization */
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b7723bc2a 100644
+index 3bb25bcaa8862a5c38ada1e4b60470e2dc8bbb2f..4819d8b8fd0e3c25c80e0dbf0847806df4e39e46 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
 @@ -1240,6 +1240,11 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
@@ -835,7 +835,7 @@ index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b
     const bool polygon_point_emulation =
        rasterize && state->rs->polygon_mode == VK_POLYGON_MODE_POINT &&
        u_reduced_prim(line_raster_prim) == MESA_PRIM_TRIANGLES;
-@@ -4758,7 +5016,8 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4768,7 +5026,8 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
      * pipelines, including final GPL links, may therefore need a pass-through
      * fragment. */
     uint32_t total_shaders = shader_count;
@@ -845,7 +845,7 @@ index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b
        nir_shaders[shader_count] =
           get_empty_nir(dev, MESA_SHADER_FRAGMENT, state, features);
        if (line_raster_emulation) {
-@@ -4789,13 +5048,25 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4799,13 +5058,25 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
      * unmatched internal line input to the old final stage would discard it. */
     uint32_t initial_link_count =
        generated_raster ? total_shaders - 1u : total_shaders;
@@ -878,7 +878,7 @@ index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b
  
     uint32_t line_raster_shader = UINT32_MAX;
     uint32_t line_raster_materialize_shader = UINT32_MAX;
-@@ -5150,6 +5421,13 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -5164,6 +5435,13 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
               sizeof(pre_gs->msl_data[MESA_SHADER_COMPUTE]));
     }
  
@@ -892,7 +892,7 @@ index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b
     /* Compile compute directly.  Graphics stages are complete here: GPL
      * libraries defer this call until the common runtime has linked all state
      * and shader subsets.
-@@ -5207,7 +5485,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -5221,7 +5499,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
                      BITFIELD_BIT(MESA_SHADER_COMPUTE)) == 0);
           }
        }
@@ -901,7 +901,7 @@ index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b
  
        /* Free generated fragment and raster-emulation shaders. Their MSL was
         * copied into the vertex shader that owns the complete pipeline. */
-@@ -5239,7 +5517,8 @@ kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
+@@ -5253,7 +5531,8 @@ kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
                          const struct vk_graphics_pipeline_state *state,
                          const struct vk_features *enabled_features,
                          const VkAllocationCallbacks *pAllocator,
@@ -911,7 +911,7 @@ index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b
  {
     /* kk_compile_shaders keeps the NIR of incomplete GPL subsets and dynamic
      * vertex inputs. Reachable classes are compiled once at complete creation
-@@ -5249,7 +5528,8 @@ kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
+@@ -5263,7 +5542,8 @@ kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
         infos[0].stage != MESA_SHADER_VERTEX)
        return kk_compile_shaders_single(device, shader_count, infos, state,
                                         enabled_features, pAllocator,
@@ -921,7 +921,7 @@ index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b
  
     /* Query masks and result addresses are draw data. Compile their guards
      * into the executable once, so beginning or ending a query does not need
-@@ -5328,7 +5608,8 @@ kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
+@@ -5342,7 +5622,8 @@ kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
        struct vk_shader *compiled[shader_count];
        result = kk_compile_shaders_single(
           device, shader_count, variant_infos, &executable, enabled_features,
@@ -931,7 +931,7 @@ index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b
        if (result != VK_SUCCESS)
           goto fail;
  
-@@ -5379,16 +5660,23 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+@@ -5393,16 +5674,23 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
  
     /* A pipeline library's stages keep their NIR until the final link, and a
      * dynamic vertex-input pipeline's until a draw binds its vertex layout. */
@@ -960,7 +960,7 @@ index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b
  }
  
  /* The compile infos of a deferred graphics chain, one stage per entry in
-@@ -5472,18 +5760,6 @@ kk_free_linked_graphics_pipeline(
+@@ -5486,18 +5774,6 @@ kk_free_linked_graphics_pipeline(
     vk_free2(&dev->vk.alloc, pAllocator, linked);
  }
  
@@ -979,7 +979,7 @@ index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b
  static void
  kk_dynamic_vertex_input_key(const struct kk_linked_graphics_pipeline *linked,
                              const struct vk_vertex_input_state *vi,
-@@ -5548,8 +5824,7 @@ kk_create_dynamic_vertex_input_pipeline(
+@@ -5562,8 +5838,7 @@ kk_create_dynamic_vertex_input_pipeline(
     linked->dynamic_vertex_input = true;
     simple_mtx_init(&linked->dynamic.lock, mtx_plain);
     linked->dynamic.variants = _mesa_hash_table_create(
@@ -989,7 +989,7 @@ index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b
     if (linked->dynamic.variants == NULL) {
        simple_mtx_destroy(&linked->dynamic.lock);
        vk_free(&dev->vk.alloc, linked);
-@@ -5605,12 +5880,20 @@ VkResult
+@@ -5619,12 +5894,20 @@ VkResult
  kk_linked_graphics_pipeline_cache_init(struct kk_device *dev)
  {
     dev->linked_graphics_pipelines = _mesa_hash_table_create(
@@ -1012,7 +1012,7 @@ index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b
     return VK_SUCCESS;
  }
  
-@@ -5624,6 +5907,8 @@ kk_linked_graphics_pipeline_cache_finish(struct kk_device *dev)
+@@ -5638,6 +5921,8 @@ kk_linked_graphics_pipeline_cache_finish(struct kk_device *dev)
     _mesa_hash_table_destroy(dev->linked_graphics_pipelines, NULL);
     dev->linked_graphics_pipelines = NULL;
     simple_mtx_destroy(&dev->linked_graphics_pipelines_lock);
@@ -1021,7 +1021,7 @@ index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b
  }
  
  static VkResult
-@@ -5658,7 +5943,8 @@ kk_compile_dynamic_vertex_input_variant(
+@@ -5672,7 +5957,8 @@ kk_compile_dynamic_vertex_input_variant(
     state.vi = vi;
     result = kk_compile_shaders_impl(
        &dev->vk, linked->dynamic.shader_count, infos, &state,
@@ -1031,7 +1031,7 @@ index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b
     if (result != VK_SUCCESS)
        return result;
  
-@@ -5777,7 +6063,7 @@ kk_new_render_pipeline_state_from_origin(struct kk_device *dev,
+@@ -5791,7 +6077,7 @@ kk_new_render_pipeline_state_from_origin(struct kk_device *dev,
  
     struct kk_shader *twin = kk_variant_twin(rebuilt, vs);
     result = twin != NULL
@@ -1040,7 +1040,7 @@ index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b
        : VK_ERROR_INVALID_SHADER_NV;
  
     kk_free_linked_graphics_pipeline(&dev->vk, rebuilt, &dev->vk.alloc);
-@@ -5991,6 +6277,18 @@ kk_link_graphics_pipeline(
+@@ -6005,6 +6291,18 @@ kk_link_graphics_pipeline(
        {0};
     struct vk_shader *compiled[MESA_VK_MAX_GRAPHICS_PIPELINE_STAGES] = {0};
  
@@ -1059,7 +1059,7 @@ index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b
     mesa_shader_stage stages[MESA_VK_MAX_GRAPHICS_PIPELINE_STAGES];
     const struct vk_pipeline_robustness_state
        *robustness[MESA_VK_MAX_GRAPHICS_PIPELINE_STAGES];
-@@ -6004,17 +6302,28 @@ kk_link_graphics_pipeline(
+@@ -6018,17 +6316,28 @@ kk_link_graphics_pipeline(
        stages[i] = shader->info.stage;
        robustness[i] = &shader->deferred_robustness;
        nir[i] = &shader->deferred_nir;
@@ -1096,7 +1096,7 @@ index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b
     if (result != VK_SUCCESS)
        return result;
  
-@@ -6318,7 +6627,7 @@ kk_deserialize_shader_impl(struct vk_device *vk_dev, struct blob_reader *blob,
+@@ -6332,7 +6641,7 @@ kk_deserialize_shader_impl(struct vk_device *vk_dev, struct blob_reader *blob,
           dev, &shader->msl_data[MESA_SHADER_COMPUTE], local_size_threads,
           false, &shader->pipeline.cs);
     } else if (info.stage == MESA_SHADER_VERTEX) {
@@ -1106,10 +1106,10 @@ index 6bb36540b9052e7aa7097b194397e7c71ba8b7f1..d7203e7556a46d26a49e5e1bb6e0951b
  
     if (result != VK_SUCCESS)
 diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index 0ccdcf3cf218de51b3dfc83c873a0322eb821351..4107a693250292ffda268e8f74a8de08bb8c7dd8 100644
+index 909f11bb892c45135e3ad6a13ce09e9ca54ac94a..2a7f7bb6135f7859a4626e4752c550983f2164b3 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.h
 +++ b/src/kosmickrisp/vulkan/kk_shader.h
-@@ -236,6 +236,12 @@ struct kk_shader {
+@@ -240,6 +240,12 @@ struct kk_shader {
                                              [MESA_SHADER_STAGES];
     struct vk_pipeline_robustness_state deferred_robustness;
     struct blob deferred_nir;

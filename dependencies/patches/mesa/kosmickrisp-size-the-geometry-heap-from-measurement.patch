@@ -257,7 +257,7 @@ index 05de93987b95165948361a652913c67846d7fc1c..c3652ac94cd5d978f5b109a79b83bf0c
  
  void kk_cmd_release_dynamic_ds_state(struct kk_cmd_buffer *cmd);
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index f4be22e8b92c837117f9458d009cf38b35c2d223..b2aab48059a5fcd52e7b30cec9da5683190d5fe6 100644
+index 9b9fe23420290e0e6ae6490a7dd12f8d3cc03a54..fa2de56e15faabf99224c32081dc743f5d5c2b70 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 @@ -18,6 +18,7 @@
@@ -980,7 +980,7 @@ index 273f4b05c91f0a02f6cc236fe327828377e9d6d8..dbb394b6171415c020027e064d3bc4dd
                                                mtl_heap *heap);
  void kk_device_add_buffer_to_residency_set(struct kk_device *dev,
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index d7203e7556a46d26a49e5e1bb6e0951b7723bc2a..b110554473867bc2246c3130571918a1b6c15b54 100644
+index 4819d8b8fd0e3c25c80e0dbf0847806df4e39e46..5f701b35adeabd8c8faa777b8f922f76a5d8c85b 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
 @@ -1330,6 +1330,65 @@ fs_uses_flat_varying(nir_shader *nir)
@@ -1058,10 +1058,10 @@ index d7203e7556a46d26a49e5e1bb6e0951b7723bc2a..b110554473867bc2246c3130571918a1
  
        shader->info.tess.info.ccw = nir->info.tess.ccw;
 diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index 4107a693250292ffda268e8f74a8de08bb8c7dd8..f07c2ae9162364c9ad3da6ad4fc27160a608a1b1 100644
+index 2a7f7bb6135f7859a4626e4752c550983f2164b3..6ab812d279b66ffbe728d25e9ee0432ee184688f 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.h
 +++ b/src/kosmickrisp/vulkan/kk_shader.h
-@@ -172,6 +172,12 @@ struct kk_shader_info {
+@@ -176,6 +176,12 @@ struct kk_shader_info {
           uint32_t tcs_output_stride;
           uint8_t tcs_output_patch_size;
           uint8_t tcs_nr_patch_outputs;

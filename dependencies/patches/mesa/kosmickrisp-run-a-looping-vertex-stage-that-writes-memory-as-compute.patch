@@ -119,7 +119,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/xfb_fan_shaders/fan.vert.h
 
 diff --git a/docs/drivers/kosmickrisp/workarounds.rst b/docs/drivers/kosmickrisp/workarounds.rst
-index ced65601bcb749524c549fe0c017752e86c730d7..bf90aedb002165c6e359fa2599d2014da72fec1d 100644
+index 6f57327e1c14f1417da0ff2e8528fe7f37359843..fe33fa37ebb2097d0b9fa507df97bcde278c3cc1 100644
 --- a/docs/drivers/kosmickrisp/workarounds.rst
 +++ b/docs/drivers/kosmickrisp/workarounds.rst
 @@ -49,6 +49,68 @@ info on what was updated.
@@ -192,7 +192,7 @@ index ced65601bcb749524c549fe0c017752e86c730d7..bf90aedb002165c6e359fa2599d2014d
  ----------------
  | macOS version: 27.0
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 2ea42439905410260c34b2162ddb013797a862d9..0c5609c2fbfe3df6a2b8d95105b754cfa6549a73 100644
+index 1a5a831d1c25abc9723549ef02b3832ee857fac6..256dea85b7583ed1a53c956101af5c2e681e1104 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 @@ -3965,8 +3965,16 @@ kk_launch_transform_feedback(struct kk_cmd_buffer *cmd,
@@ -256,7 +256,7 @@ index 2390955add1175e4432e02e3f331546636c31efb..844697a23e3a4740effb711b4e74cea0
      * rewrote the draw's vertex order for the provoking vertex, so a workload's
      * unrolls can be counted. */
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index b110554473867bc2246c3130571918a1b6c15b54..da3000b902c05d801b383519b7b981fff940acb0 100644
+index 5f701b35adeabd8c8faa777b8f922f76a5d8c85b..f2db1e75bff4c4c3626b3a976035b10b6370c8a0 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
 @@ -3717,6 +3717,7 @@ kk_create_tes_transform_feedback_raster(
@@ -404,7 +404,7 @@ index b110554473867bc2246c3130571918a1b6c15b54..da3000b902c05d801b383519b7b981ff
     }
  
     const enum mesa_prim line_raster_prim =
-@@ -5428,6 +5497,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -5438,6 +5507,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
  
        if (i == 0 && transform_feedback_emulation) {
           shaders[i]->info.vs.transform_feedback_emulation = true;
@@ -413,7 +413,7 @@ index b110554473867bc2246c3130571918a1b6c15b54..da3000b902c05d801b383519b7b981ff
        }
     }
 diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index f07c2ae9162364c9ad3da6ad4fc27160a608a1b1..a1e20b073272cf48eaf07c052aa5889dc791bcac 100644
+index 6ab812d279b66ffbe728d25e9ee0432ee184688f..5b7974f6c31c595b692659b8fa428e80c4bc68c7 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.h
 +++ b/src/kosmickrisp/vulkan/kk_shader.h
 @@ -100,6 +100,8 @@ struct kk_shader_info {
@@ -425,7 +425,7 @@ index f07c2ae9162364c9ad3da6ad4fc27160a608a1b1..a1e20b073272cf48eaf07c052aa5889d
           bool geometry_shader_emulation;
           /* The emulated geometry shader writes the layer, so its raster
            * draw selects one. KK_WORKAROUND_26 needs to know. */
-@@ -293,6 +295,12 @@ nir_def *kk_nir_load_root(struct nir_builder *b, unsigned num_components,
+@@ -297,6 +299,12 @@ nir_def *kk_nir_load_root(struct nir_builder *b, unsigned num_components,
  bool kk_nir_add_device_barrier_workaround(nir_shader *nir);
  
  bool kk_nir_lower_poly(struct nir_shader *nir, bool pipeline_statistics);

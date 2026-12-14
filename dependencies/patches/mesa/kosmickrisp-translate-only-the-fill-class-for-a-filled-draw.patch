@@ -47,10 +47,10 @@ index fcf1e4dbe62832c9e471d8ba8300a50cf25f6d79..5db9527c080ae2dea1b91df727bbc909
     bool dynamic_vertex_input;
     struct {
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index d7c63c2f3870c39426617b253feb98c8f52b8907..21317977cff23a178084bda79f2ebf31644233b3 100644
+index 515902519443619ee229dea7efe38d39f8eefeff..a6de9f8750a22f9509933d43c9e2987e9d1cf004 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -5966,11 +5966,13 @@ kk_free_linked_graphics_pipeline(
+@@ -5980,11 +5980,13 @@ kk_free_linked_graphics_pipeline(
     vk_free2(&dev->vk.alloc, pAllocator, linked);
  }
  
@@ -68,7 +68,7 @@ index d7c63c2f3870c39426617b253feb98c8f52b8907..21317977cff23a178084bda79f2ebf31
  {
     struct mesa_blake3 hash;
     _mesa_blake3_init(&hash);
-@@ -6007,7 +6009,7 @@ kk_dynamic_vertex_input_key(const struct kk_linked_graphics_pipeline *linked,
+@@ -6021,7 +6023,7 @@ kk_dynamic_vertex_input_key(const struct kk_linked_graphics_pipeline *linked,
                            sizeof(binding->divisor));
     }
  
@@ -77,7 +77,7 @@ index d7c63c2f3870c39426617b253feb98c8f52b8907..21317977cff23a178084bda79f2ebf31
  }
  
  /* Live VkPipeline owners share each dynamic vertex-input parent until the
-@@ -6125,9 +6127,69 @@ kk_linked_graphics_pipeline_cache_finish(struct kk_device *dev)
+@@ -6139,9 +6141,69 @@ kk_linked_graphics_pipeline_cache_finish(struct kk_device *dev)
     kk_msl_library_cache_finish(&dev->msl_libraries);
  }
  
@@ -147,7 +147,7 @@ index d7c63c2f3870c39426617b253feb98c8f52b8907..21317977cff23a178084bda79f2ebf31
     const struct vk_vertex_input_state *vi, bool byte_strides,
     struct kk_linked_graphics_pipeline **variant_out)
  {
-@@ -6153,7 +6215,7 @@ kk_compile_dynamic_vertex_input_variant(
+@@ -6167,7 +6229,7 @@ kk_compile_dynamic_vertex_input_variant(
     if (result != VK_SUCCESS)
        return result;
  
@@ -156,7 +156,7 @@ index d7c63c2f3870c39426617b253feb98c8f52b8907..21317977cff23a178084bda79f2ebf31
     state.vi = vi;
     result = kk_compile_shaders_impl(
        &dev->vk, linked->dynamic.shader_count, infos, &state,
-@@ -6211,19 +6273,20 @@ kk_shader_drop_msl(struct kk_shader *shader,
+@@ -6225,19 +6287,20 @@ kk_shader_drop_msl(struct kk_shader *shader,
   * from is of no use again unless a render pass binds fewer colour attachments
   * than the pipeline declares (VK_EXT_dynamic_rendering_unused_attachments),
   * which needs a render pipeline of its own.  A variant is serialized once, when
@@ -182,7 +182,7 @@ index d7c63c2f3870c39426617b253feb98c8f52b8907..21317977cff23a178084bda79f2ebf31
  
     for (uint32_t stage = 0; stage < MESA_SHADER_STAGES; stage++) {
        struct kk_shader *shader = variant->shaders[stage];
-@@ -6261,6 +6324,10 @@ kk_variant_twin(struct kk_linked_graphics_pipeline *rebuilt,
+@@ -6275,6 +6338,10 @@ kk_variant_twin(struct kk_linked_graphics_pipeline *rebuilt,
     return twin;
  }
  
@@ -193,7 +193,7 @@ index d7c63c2f3870c39426617b253feb98c8f52b8907..21317977cff23a178084bda79f2ebf31
  static VkResult
  kk_new_render_pipeline_state_from_origin(struct kk_device *dev,
                                           struct kk_shader *vs,
-@@ -6269,12 +6336,20 @@ kk_new_render_pipeline_state_from_origin(struct kk_device *dev,
+@@ -6283,12 +6350,20 @@ kk_new_render_pipeline_state_from_origin(struct kk_device *dev,
  {
     struct kk_linked_graphics_pipeline *origin = vs->msl_origin;
     struct kk_linked_graphics_pipeline *rebuilt = NULL;
@@ -215,7 +215,7 @@ index d7c63c2f3870c39426617b253feb98c8f52b8907..21317977cff23a178084bda79f2ebf31
     struct kk_shader *twin = kk_variant_twin(rebuilt, vs);
     result = twin != NULL
        ? kk_new_render_pipeline_state(dev, twin, color_mask, false, state_out)
-@@ -6359,10 +6434,6 @@ kk_dynamic_vertex_input_parent_key(
+@@ -6373,10 +6448,6 @@ kk_dynamic_vertex_input_parent_key(
     _mesa_blake3_final(&hash, key);
  }
  
@@ -226,7 +226,7 @@ index d7c63c2f3870c39426617b253feb98c8f52b8907..21317977cff23a178084bda79f2ebf31
  /* What a deferred stage computes, and the primitive it outputs, taken from the
   * NIR it holds, for a stage that has neither: one read back from a pipeline
   * cache.  The bytes of a pipeline cache may be a guest's, and a hash or a
-@@ -7514,16 +7585,16 @@ kk_pack_variant_msl(struct kk_linked_graphics_pipeline *variant)
+@@ -7528,16 +7599,16 @@ kk_pack_variant_msl(struct kk_linked_graphics_pipeline *variant)
  
  /* What a variant loaded for `parent` must agree with the parent on: the stages
   * of the pipeline, and the raster classes its vertex shader owns, which the
@@ -249,7 +249,7 @@ index d7c63c2f3870c39426617b253feb98c8f52b8907..21317977cff23a178084bda79f2ebf31
     struct vk_input_assembly_state ia = *parent_state->ia;
     if (BITSET_TEST(parent_state->dynamic, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY))
        ia.primitive_topology = kk_vk_topology_class(ia.primitive_topology);
-@@ -7573,6 +7644,7 @@ kk_loaded_variant_matches_parent(
+@@ -7587,6 +7658,7 @@ kk_loaded_variant_matches_parent(
  static bool
  kk_variant_is_loadable(struct kk_device *dev,
                         const struct kk_linked_graphics_pipeline *parent,
@@ -257,7 +257,7 @@ index d7c63c2f3870c39426617b253feb98c8f52b8907..21317977cff23a178084bda79f2ebf31
                         const struct kk_linked_graphics_pipeline *variant)
  {
     uint32_t parent_stages = 0;
-@@ -7604,7 +7676,8 @@ kk_variant_is_loadable(struct kk_device *dev,
+@@ -7618,7 +7690,8 @@ kk_variant_is_loadable(struct kk_device *dev,
     const struct kk_shader *vertex = variant->shaders[MESA_SHADER_VERTEX];
     return stages == parent_stages && vertex != NULL &&
            !vertex->info.vs.metal_vertex_fetch &&
@@ -267,7 +267,7 @@ index d7c63c2f3870c39426617b253feb98c8f52b8907..21317977cff23a178084bda79f2ebf31
  }
  
  /* Stores a variant that was just translated.  The texts go first, so that the
-@@ -7612,6 +7685,7 @@ kk_variant_is_loadable(struct kk_device *dev,
+@@ -7626,6 +7699,7 @@ kk_variant_is_loadable(struct kk_device *dev,
  static void
  kk_variant_cache_store(struct kk_device *dev,
                         const struct kk_linked_graphics_pipeline *parent,
@@ -275,7 +275,7 @@ index d7c63c2f3870c39426617b253feb98c8f52b8907..21317977cff23a178084bda79f2ebf31
                         struct kk_linked_graphics_pipeline *variant,
                         const blake3_hash key)
  {
-@@ -7620,7 +7694,7 @@ kk_variant_cache_store(struct kk_device *dev,
+@@ -7634,7 +7708,7 @@ kk_variant_cache_store(struct kk_device *dev,
     struct kk_instance *instance = kk_physical_device_instance(pdev);
     const uint64_t start = os_time_get_nano();
  
@@ -284,7 +284,7 @@ index d7c63c2f3870c39426617b253feb98c8f52b8907..21317977cff23a178084bda79f2ebf31
        kk_variant_log("skip", key, 0, 0, 0, "not loadable");
        return;
     }
-@@ -7694,6 +7768,7 @@ kk_variant_free_partial(struct kk_device *dev,
+@@ -7708,6 +7782,7 @@ kk_variant_free_partial(struct kk_device *dev,
  static bool
  kk_variant_cache_load(struct kk_device *dev,
                        const struct kk_linked_graphics_pipeline *parent,
@@ -292,7 +292,7 @@ index d7c63c2f3870c39426617b253feb98c8f52b8907..21317977cff23a178084bda79f2ebf31
                        const blake3_hash key,
                        struct kk_linked_graphics_pipeline **variant_out)
  {
-@@ -7793,7 +7868,8 @@ kk_variant_cache_load(struct kk_device *dev,
+@@ -7807,7 +7882,8 @@ kk_variant_cache_load(struct kk_device *dev,
      * (kk_vertex_input_is_metal_expressible refuses the dynamic state). */
     const struct kk_shader *vertex = variant->shaders[MESA_SHADER_VERTEX];
     if (vertex->info.vs.metal_vertex_fetch ||
@@ -302,7 +302,7 @@ index d7c63c2f3870c39426617b253feb98c8f52b8907..21317977cff23a178084bda79f2ebf31
        status = KK_VARIANT_BAD_INFO;
        goto invalid;
     }
-@@ -7900,8 +7976,13 @@ kk_resolve_dynamic_vertex_input_pipeline(struct kk_cmd_buffer *cmd)
+@@ -7914,8 +7990,13 @@ kk_resolve_dynamic_vertex_input_pipeline(struct kk_cmd_buffer *cmd)
        }
     }
  
@@ -318,7 +318,7 @@ index d7c63c2f3870c39426617b253feb98c8f52b8907..21317977cff23a178084bda79f2ebf31
  
     /* A live VkPipeline owns this parent during command recording.  The parent
      * keeps every variant until its last pipeline owner is destroyed, so a
-@@ -7916,29 +7997,38 @@ kk_resolve_dynamic_vertex_input_pipeline(struct kk_cmd_buffer *cmd)
+@@ -7930,29 +8011,38 @@ kk_resolve_dynamic_vertex_input_pipeline(struct kk_cmd_buffer *cmd)
        _mesa_hash_table_search(linked->dynamic.variants, key);
     struct kk_linked_graphics_pipeline *variant =
        cached != NULL ? cached->data : NULL;

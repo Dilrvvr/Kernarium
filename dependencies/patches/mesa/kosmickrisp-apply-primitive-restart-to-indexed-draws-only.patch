@@ -14,7 +14,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 2 insertions(+), 1 deletion(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 32fcf53f2c97350f4fd872d107a9f3aad90eca69..11f914a95b6ada196bcf22ec78b80b09270d7b64 100644
+index cb5220c8dd6b3bb04b08b106203f6adba1c23085..5dbdd0e55d44d852beed588a07c3cd4e9694ca0b 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 @@ -4550,7 +4550,8 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)

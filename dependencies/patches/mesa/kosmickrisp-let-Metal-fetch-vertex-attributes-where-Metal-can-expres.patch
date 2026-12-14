@@ -449,7 +449,7 @@ index 6ee0c66e84906d578a459137995554b8ab5b8340..b04be78d3290b40ea83708f175f97c54
        mtl_set_address(cmd->argument_table, dev->samplers.table.bo->gpu, 1u);
        mtl_release(desc);
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 7d0fe172cf742634ad0ad6a1c600e2358cf27d59..f4be22e8b92c837117f9458d009cf38b35c2d223 100644
+index e8eafd1ab922d862f047c48afce77c3bcf412edd..9b9fe23420290e0e6ae6490a7dd12f8d3cc03a54 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 @@ -1983,8 +1983,20 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
@@ -542,7 +542,7 @@ index a31eadde4320459375e9f1e68bb5d39ea24d55d3..4e246852333186c87ebaa80e892f09cc
  #define KK_MAX_PUSH_SIZE                 256
  #define KK_MAX_DYNAMIC_BUFFERS           64
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 299b313ec6167eb32843b6875da85cba7913c6ec..6bb36540b9052e7aa7097b194397e7c71ba8b7f1 100644
+index 1a4c3796b59e32cc7e55535125cdbe542b565523..3bb25bcaa8862a5c38ada1e4b60470e2dc8bbb2f 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
 @@ -23,6 +23,7 @@
@@ -722,7 +722,7 @@ index 299b313ec6167eb32843b6875da85cba7913c6ec..6bb36540b9052e7aa7097b194397e7c7
      * in the array so need to check them all, not just first
      * color_attachment_count entries.
 diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index 6a3e034a695ce0a68f0d33686d1cb13d3ed4e640..0ccdcf3cf218de51b3dfc83c873a0322eb821351 100644
+index 8689a2753789164189adab493acb6760d88a2625..909f11bb892c45135e3ad6a13ce09e9ca54ac94a 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.h
 +++ b/src/kosmickrisp/vulkan/kk_shader.h
 @@ -10,6 +10,7 @@
@@ -733,7 +733,7 @@ index 6a3e034a695ce0a68f0d33686d1cb13d3ed4e640..0ccdcf3cf218de51b3dfc83c873a0322
  #include "kk_private.h"
  #include "kk_raster_variant.h"
  
-@@ -123,6 +124,25 @@ struct kk_shader_info {
+@@ -127,6 +128,25 @@ struct kk_shader_info {
              uint8_t write_mask;
           } stencil_front, stencil_back;
           uint8_t color_attachment_count;

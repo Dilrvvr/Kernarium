@@ -335,6 +335,15 @@ if(TARGET uml_gpu_vulkan_draw_test_support)
         LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
         VULKAN
     )
+    # The layered storage guard counts Metal command buffers and the storage
+    # their allocators hold, which is Objective-C++ too.
+    uml_add_gpu_unit_test(
+        gpu-kosmickrisp-layered-storage
+        uml_gpu_kosmickrisp_layered_storage_tests
+        kosmickrisp_layered_storage_tests.mm
+        LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
+        VULKAN
+    )
     # The transform feedback pass guard counts the Metal command buffers and
     # encoders a chain of render passes costs, which is Objective-C++ as well.
     uml_add_gpu_unit_test(
