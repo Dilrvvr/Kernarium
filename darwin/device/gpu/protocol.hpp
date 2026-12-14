@@ -115,6 +115,8 @@ constexpr std::uint32_t virgl2CapsetIndex = 1;
 constexpr std::uint32_t venusCapsetIndex = 2;
 constexpr std::uint32_t contextInitCapsetMask = 0xffU;
 constexpr std::uint32_t venusContextRingCount = 64;
+// vkCreateRingMESA's command type in the Venus protocol.
+constexpr std::uint32_t venusCreateRingCommand = 188;
 constexpr std::size_t maximumContextDebugNameLength = 64;
 constexpr std::size_t gpuCommandWordSize = sizeof(std::uint32_t);
 constexpr std::size_t maximumGpuSubmitSize = 16U * 1024U * 1024U;

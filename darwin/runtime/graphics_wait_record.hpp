@@ -31,6 +31,14 @@ namespace uml::runtime::graphics_wait {
  * a job follow, or a line saying that none was found. A stack the slot has no
  * room for, or that was never taken, is said to be so.
  *
+ * A guest's Vulkan commands do not pass through the service thread: the
+ * renderer runs them on a ring thread of the Vulkan context. A ring thread
+ * that has used no CPU time for ring_hold_ns while it waited, and whose stack
+ * then is inside a command, is kept like a slow call, with its stack and
+ * whether that shows a Metal compile. Not seen are a command that keeps
+ * running, one that runs between compiler waits of less than a second each,
+ * and many short commands, however long together.
+ *
  * Everything here is arithmetic on its arguments and on the figures
  * (platform/graphics_wait_figures.hpp): what it cannot read from them it asks
  * of the Probe, and it allocates nothing.
@@ -59,6 +67,20 @@ inline constexpr std::size_t first_stall_records = 3;
 inline constexpr std::size_t later_records = 3;
 /* The session record's graphics slot. */
 inline constexpr std::size_t slot_bytes = 16384;
+/* How long a ring thread is inside one command without running before it is
+ * kept. */
+inline constexpr std::uint64_t ring_hold_ns =
+	::uml::platform::graphicsLongCallNs;
+/* The ring threads a look follows, and the held ones kept, the newest. */
+inline constexpr std::size_t ring_limit = 64;
+inline constexpr std::size_t ring_hold_records = 4;
+/* The looks that find the ring threads anew after they may have changed: the
+ * renderer starts one after the guest's request for it, on a thread of its
+ * own. */
+inline constexpr unsigned ring_find_looks = 8;
+/* A look this long after the one before it times the ring threads anew: the
+ * process or the watch did not run in between. */
+inline constexpr std::uint64_t ring_gap_ns = 5'000'000'000ULL;
 
 /* One return address: the image it is in, by base name, and its offset from
  * the image's start; and, where the image still names its functions, the
@@ -121,6 +143,42 @@ enum class Queue : std::uint8_t {
  * in one, and so for another thread. */
 [[nodiscard]] bool waits_for_queue(const Stack &stack) noexcept;
 
+/* The Vulkan context whose ring a thread of this name serves, as the renderer
+ * names it, `vkr-ring-<context>`; nothing for any other name. */
+[[nodiscard]] std::optional<std::uint32_t> ring_of(
+	std::string_view name) noexcept;
+
+/* Whether a ring thread's walk, innermost first, is inside a command rather
+ * than in one of the ring thread's own waits for more. A walk that does not
+ * name the ring thread's function tells nothing, unless it is as long as a
+ * walk can be and so did not reach it. */
+[[nodiscard]] bool ring_in_command(std::span<const Frame> walked) noexcept;
+
+/* Whether a walk shows the driver's or Metal's compile calls. */
+[[nodiscard]] bool in_metal_compile(std::span<const Frame> walked) noexcept;
+
+/* A ring thread's walk as the record keeps it: without the ring thread's
+ * function and what is below it. */
+[[nodiscard]] Stack ring_stack(
+	std::span<const Frame> walked, bool waiting) noexcept;
+
+/* One of the renderer's ring threads at a moment. */
+struct RingThread final {
+	/* The thread's Mach port, which no other thread has while it is
+	 * held. */
+	std::uint32_t port{};
+	std::uint32_t context{};
+	/* The CPU time it has used. */
+	std::uint64_t cpu_ns{};
+	bool waiting{};
+};
+
+struct RingSample final {
+	Stack stack{};
+	bool in_command{};
+	bool compile{};
+};
+
 struct Peer final {
 	Queue queue{};
 	Stack stack{};
@@ -154,6 +212,20 @@ public:
 	 * stacks of the first `found` has room for. */
 	[[nodiscard]] virtual std::size_t sample_busy_queue_threads(
 		std::uint32_t waiter, std::span<Peer> found) noexcept = 0;
+	/* Looks through the process's threads for the renderer's ring threads:
+	 * how many there are, with the first `found` has room for. The caller
+	 * holds the port of each of those until it releases it. */
+	[[nodiscard]] virtual std::size_t find_ring_threads(
+		std::span<RingThread> found) noexcept = 0;
+	/* The ring thread at `thread.port` as it is now; false when it is
+	 * gone. */
+	[[nodiscard]] virtual bool read_ring_thread(
+		RingThread &thread) noexcept = 0;
+	virtual void release_ring_thread(std::uint32_t port) noexcept = 0;
+	/* The stack of the ring thread as it was read, and what that says; no
+	 * stack when it has run since, or is gone. */
+	[[nodiscard]] virtual RingSample sample_ring(
+		const RingThread &thread) noexcept = 0;
 
 protected:
 	~Probe() = default;
@@ -198,6 +270,31 @@ struct LongCall final {
 	std::int64_t ended_utc_ms{};
 	Stack stack{};
 	Peers peers{};
+};
+
+/* What became of a ring thread that was held in one command. */
+enum class Hold : std::uint8_t {
+	/* It was still in it at the last look. */
+	held,
+	/* It ran again. */
+	went_on,
+	/* It went, or the app paused graphics, or the watch did not run. */
+	unseen,
+};
+
+struct RingHold final {
+	/* The hold's and the thread's place in the session, from 1. */
+	std::uint64_t number{};
+	std::uint32_t thread{};
+	std::uint32_t context{};
+	/* Since when the thread had not run, and for how long at least. */
+	std::uint64_t since_ns{};
+	std::uint64_t held_ns{};
+	/* The wall clock when it was sampled. */
+	std::int64_t noticed_utc_ms{};
+	Hold state{};
+	bool compile{};
+	Stack stack{};
 };
 
 class Log final {
@@ -261,8 +358,50 @@ public:
 	}
 	[[nodiscard]] std::size_t long_count() const noexcept;
 	[[nodiscard]] const LongCall &long_call(std::size_t index) const noexcept;
+	/* How many holds of ring threads there were, and the kept ones, oldest
+	 * first. */
+	[[nodiscard]] std::uint64_t ring_holds() const noexcept
+	{
+		return hold_total_;
+	}
+	[[nodiscard]] std::size_t ring_hold_count() const noexcept;
+	[[nodiscard]] const RingHold &ring_hold(std::size_t index) const noexcept;
 
 private:
+	/* A ring thread the looks follow. */
+	struct Ring final {
+		/* The thread's port, held while it is followed. */
+		std::uint32_t port{};
+		std::uint32_t context{};
+		std::uint32_t thread{};
+		std::uint64_t cpu_ns{};
+		/* The first look that found it with this CPU time. */
+		std::uint64_t since_ns{};
+		/* The number of its open hold; 0 when it has none. */
+		std::uint64_t hold{};
+		/* It was sampled with this CPU time: it is not again. */
+		bool sampled{};
+		bool seen{};
+	};
+
+	/* Follows the renderer's ring threads. Returns whether the record
+	 * changed. */
+	[[nodiscard]] bool follow_rings(std::uint64_t now_ns,
+		const ::uml::platform::GraphicsWaitSnapshot &seen,
+		Probe &probe) noexcept;
+	/* Follows the threads a sweep found: the new ones join, the others it
+	 * did not find leave. */
+	[[nodiscard]] bool keep_rings(std::span<const RingThread> found,
+		std::uint64_t now_ns, Probe &probe) noexcept;
+	[[nodiscard]] bool follow_ring(Ring &ring, const RingThread &thread,
+		std::uint64_t now_ns, bool paused, bool resumed,
+		Probe &probe) noexcept;
+	/* The ring's open hold, if it is still kept. */
+	[[nodiscard]] RingHold *hold_of(const Ring &ring) noexcept;
+	[[nodiscard]] bool end_hold(Ring &ring, Hold how) noexcept;
+	/* The next look of its own is wanted at `at_ns`, if none sooner. */
+	void look_at(std::uint64_t at_ns) noexcept;
+
 	[[nodiscard]] bool collect_long_calls(std::uint64_t now_ns,
 		const ::uml::platform::GraphicsWaitSnapshot &seen,
 		const ::uml::platform::GraphicsWaitFigures &figures,
@@ -304,6 +443,19 @@ private:
 	std::uint64_t long_seen_{};
 	std::array<LongCall, ::uml::platform::graphicsLongCalls> long_{};
 	std::uint64_t long_total_{};
+
+	std::array<Ring, ring_limit> rings_{};
+	std::size_t ring_count_{};
+	std::uint32_t ring_threads_total_{};
+	std::array<RingHold, ring_hold_records> holds_{};
+	std::uint64_t hold_total_{};
+	std::uint64_t rings_looked_ns_{};
+	/* The figures' count of ring changes, as last seen, and the looks left
+	 * that find the ring threads anew. */
+	std::uint64_t ring_changes_{};
+	unsigned ring_finds_{};
+	/* Whether no ring thread had run or could turn out to be held. */
+	bool rings_quiet_{true};
 };
 
 } // namespace uml::runtime::graphics_wait

@@ -88,6 +88,10 @@ struct GraphicsWaitRecordTests {
         // A wait on the driver's queue comes with the thread that was at a job.
         #expect(words.contains("\n a driver thread at a job then, the threaded context's worker (running, stack 3)"))
         #expect(words.contains("stacks of the driver's threads then at a job follow its own."))
+        // A Vulkan context's ring thread held in one command.
+        #expect(words.contains("\nring thread in one command: thread 1, of Vulkan context 4, noticed "))
+        #expect(words.contains("\n in a Metal compile: yes\n where the ring thread was (waiting, stack "))
+        #expect(words.contains("The guest's apps draw through") && words.contains("a ring thread. One that has used"))
         // The runtime's own text, whole.
         #expect(words.contains(try Self.golden().trimmingCharacters(in: .newlines)))
         #expect(entries[1].data.count <= 2 * GraphicsWaitRecord.maximumBytes + 4096)

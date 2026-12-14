@@ -328,6 +328,10 @@ public enum BugReportAttachments {
             "innermost first, as they were at one moment of the call: a shader or pipeline compile can show there",
             "as calls into Apple's Metal compiler, and can also be missed. Where the service thread waits on a",
             "queue of the graphics driver's, the stacks of the driver's threads then at a job follow its own.",
+            "A Vulkan app's commands do not pass through that service: the renderer runs each context's on a",
+            "thread of its own, a ring thread. One that has used no CPU time for 1 s while it waits inside a",
+            "command, as for a pipeline compile, is written down with its stack. Not written down: a command",
+            "that keeps running, one that works between waits under 1 s, and many short ones, however long.",
             "Numbers, fixed words and library and function names only: nothing names a file, an app or a person.",
             "andarium/session-previous.txt, andarium/session-earlier-run.txt and andarium/session-current.txt hold the raw records.",
         ]

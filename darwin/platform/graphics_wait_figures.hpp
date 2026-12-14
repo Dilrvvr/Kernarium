@@ -166,6 +166,10 @@ struct GraphicsWaitSnapshot final {
     std::uint32_t lastErrorReply {};
     std::uint32_t rendererErrors {};
     std::uint32_t lastRendererError {};
+    /* The Vulkan (Venus) contexts there are, and a count that moves when the
+     * renderer's ring threads may have come or gone. */
+    std::uint32_t venusContexts {};
+    std::uint64_t venusRingChanges {};
     std::uint64_t longCalls {};
     /* The call, or the fences, were being written for as long as the reader
      * looked: what it holds of that part is not to be used. */
@@ -420,6 +424,23 @@ public:
         lastRendererError_.store(code, std::memory_order_relaxed);
     }
 
+    /* The device, after a Venus context was made or went, and when the guest
+     * asked the renderer for a ring: its ring threads come and go with these
+     * and with nothing else. */
+    void noteVenusContexts(std::size_t contexts) noexcept
+    {
+        venusContexts_.store(static_cast<std::uint32_t>(contexts),
+            std::memory_order_relaxed);
+        noteVenusRingRequest();
+    }
+
+    /* The count moves after what it tells of was written, and is read
+     * before it: a reader that sees a change sees the contexts of it. */
+    void noteVenusRingRequest() noexcept
+    {
+        bump(venusRingChanges_, 1, std::memory_order_release);
+    }
+
     /* A reclaim of cached GPU memory, from whichever thread runs it; the
      * caller lets one run at a time. */
     void beginReclaim() noexcept
@@ -490,6 +511,9 @@ public:
         result.rendererErrors = rendererErrors_.load(std::memory_order_relaxed);
         result.lastRendererError =
             lastRendererError_.load(std::memory_order_relaxed);
+        result.venusRingChanges =
+            venusRingChanges_.load(std::memory_order_acquire);
+        result.venusContexts = venusContexts_.load(std::memory_order_relaxed);
         result.longCalls = longTotal_.load(std::memory_order_acquire);
         return result;
     }
@@ -608,11 +632,11 @@ private:
     static constexpr std::uint32_t dispatchedKnownBit = 1U << 16U;
 
     static void bump(std::atomic<std::uint64_t>& counter,
-        std::uint64_t by = 1) noexcept
+        std::uint64_t by = 1,
+        std::memory_order order = std::memory_order_relaxed) noexcept
     {
         /* One writer at a time, so no read-modify-write is needed. */
-        counter.store(counter.load(std::memory_order_relaxed) + by,
-            std::memory_order_relaxed);
+        counter.store(counter.load(std::memory_order_relaxed) + by, order);
     }
 
     static void bump(std::atomic<std::uint32_t>& counter) noexcept
@@ -725,6 +749,8 @@ private:
     std::atomic<std::uint32_t> lastErrorReply_ {0};
     std::atomic<std::uint32_t> rendererErrors_ {0};
     std::atomic<std::uint32_t> lastRendererError_ {0};
+    std::atomic<std::uint32_t> venusContexts_ {0};
+    std::atomic<std::uint64_t> venusRingChanges_ {0};
 
     std::atomic<std::uint64_t> reclaimCount_ {0};
     std::atomic<std::uint64_t> reclaimTotalNs_ {0};
