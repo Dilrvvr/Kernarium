@@ -488,7 +488,8 @@ void the_watch_hears_a_poke_and_a_stop()
  * removed), four carriers do a short burst of leaving and entering idle waits,
  * with timed waits among them, and end each in a state the test chose. If one
  * is outside an idle wait the watch must be woken, whatever the order the
- * calls of the burst interleaved in; if all are inside it must not be.
+ * calls of the burst interleaved in; if all are inside it may be woken once
+ * and, having settled, not again.
  */
 class Burst final {
 public:
@@ -612,6 +613,8 @@ void carriers_racing_never_lose_an_arming_nor_leave_one_behind()
 	std::mt19937 random{0x5eed};
 	unsigned armed = 0;
 	unsigned quiet = 0;
+	/* The quiet rounds that woke the watch all the same. */
+	unsigned woken = 0;
 	for (int round = 0; round < 60; ++round) {
 		/* Every carrier back inside its idle wait: no timer. */
 		Burst::Plan settled[Burst::carriers]{};
@@ -640,14 +643,23 @@ void carriers_racing_never_lose_an_arming_nor_leave_one_behind()
 			++armed;
 		} else {
 			require(carriers_outside_idle() == 0);
-			const Waited waited = wait_for(150);
-			require((waited.bits & timer) == 0,
-				"every carrier idle and the watch armed (round " +
-				std::to_string(round) + ")");
+			/* A carrier settling the timer that saw another one out
+			 * may arm it after that one is back in, which costs the
+			 * watch a wake (settle_timer). The watch then settles
+			 * before it sleeps, and nothing more may come. */
+			if ((wait_for(150).bits & timer) != 0) {
+				++woken;
+				watch_settle();
+				require((wait_for(150).bits & timer) == 0,
+					"every carrier idle and the watch armed after it "
+					"settled (round " + std::to_string(round) + ")");
+			}
 			++quiet;
 		}
 	}
 	require(armed > 10 && quiet > 3, "the bursts did not cover both ends");
+	/* The race is rare; a wake after every burst is a timer left behind. */
+	require(woken < quiet, "every burst that ended idle woke the watch");
 }
 
 /* The handoff the timer needs to get right: the last carrier to enter its idle
