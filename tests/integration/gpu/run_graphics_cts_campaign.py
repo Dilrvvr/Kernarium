@@ -297,6 +297,8 @@ def build_spec(options: argparse.Namespace) -> dict[str, Any]:
         for suite in GL_SUITES:
             if suite not in suites:
                 continue
+            # --opengl-renderer selects the desktop GL stack; ES 3.2 runs on Virgl alone.
+            renderer = options.opengl_renderer if suite == "gl46" else "virgl"
             inventory = (
                 options.opengl_config_inventory_run
                 if suite == "gl46"
@@ -309,6 +311,7 @@ def build_spec(options: argparse.Namespace) -> dict[str, Any]:
                 "vnc",
                 contract,
                 {key: spec[key] for key in ("emulator_sha256", "kosmickrisp_sha256")},
+                renderer=renderer,
             )
             config_rows = [
                 {"id": config.identifier, "surface_types": list(config.surface_types)}
@@ -339,7 +342,7 @@ def build_spec(options: argparse.Namespace) -> dict[str, Any]:
             for path in inventory_files:
                 regular_file(path)
             item = {
-                "renderer": options.opengl_renderer,
+                "renderer": renderer,
                 "rootfs": str(rootfs),
                 "receipt": receipt,
                 "receipt_path": str(receipt_path),

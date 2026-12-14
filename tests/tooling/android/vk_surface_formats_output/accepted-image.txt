@@ -1,0 +1,30 @@
+FAIL api10: the process died on signal 11
+FAIL api10-no-app-info: the process died on signal 11
+  calling vkGetPhysicalDeviceFeatures2
+  calling vkGetPhysicalDeviceProperties2
+  calling vkGetPhysicalDeviceFormatProperties2
+  calling vkGetPhysicalDeviceImageFormatProperties2
+  calling vkGetPhysicalDeviceQueueFamilyProperties2
+  calling vkGetPhysicalDeviceMemoryProperties2
+  calling vkGetPhysicalDeviceSparseImageFormatProperties2
+  7 of the seven queries offered
+FAIL api10-properties2: the process died on signal 11
+FAIL api10-formats2: the process died on signal 11
+FAIL api10-colorspace: the process died on signal 11
+FAIL api10-surfaceless: the process died on signal 11
+  calling vkGetPhysicalDeviceFeatures2
+FAIL api10-queries: the process died on signal 11
+  calling vkGetPhysicalDeviceFeatures2
+  calling vkGetPhysicalDeviceProperties2
+  calling vkGetPhysicalDeviceFormatProperties2
+  calling vkGetPhysicalDeviceImageFormatProperties2
+  calling vkGetPhysicalDeviceQueueFamilyProperties2
+  calling vkGetPhysicalDeviceMemoryProperties2
+  calling vkGetPhysicalDeviceSparseImageFormatProperties2
+  7 of the seven queries offered
+  5 formats: 37/0 43/0 4/0 97/0 64/0
+PASS api11
+PASS buffer-offered
+FAIL same-formats: a 1.0 case gave no list
+FAIL: 10 checks, 8 failed
+kernarium-exit=1

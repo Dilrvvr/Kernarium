@@ -269,9 +269,11 @@ xcodebuild test -project Andarium/Andarium.xcodeproj -scheme Andarium \
 - `AndariumTests` runs suites serially over one key window (`HostWindow.take()`);
   `AndariumUITests` requires `-parallel-testing-enabled NO`. The Test action
   pins English.
-- Gates run `AndariumTests` on iOS 26 and iOS 27 Simulators and an iPhone Duo
-  Simulator (plus `AndariumPreviewUITests` on iPhone Duo for fold layout; an
-  external harness puts the Simulator in a pose and states it in
+- A change's gate runs the suites that own the changed files; the whole app
+  test matrix runs on `main`, before every archive and daily.
+- The matrix runs `AndariumTests` on iOS 26 and iOS 27 Simulators and an iPhone
+  Duo Simulator (plus `AndariumPreviewUITests` on iPhone Duo for fold layout;
+  an external harness puts the Simulator in a pose and states it in
   `TEST_RUNNER_ANDARIUM_FOLD_POSE`, and the suite fails a statement the
   window contradicts; a Duo starts on its cover). `AndariumUITests`
   runs on iPad and iPhone Simulators; `NoGoogleNoticeUITests` boots a real
@@ -501,10 +503,9 @@ Qualify a release candidate on its image across every engine that runs Android
   unmodified F-Droid builds (Simon Tatham's Puzzles 9561.1, Gears ES2 7, Gloomy
   Dungeons 2013.03.07.0416) on a physical iPad (`--bypass-low-target-sdk-block`,
   no `--abi`).
-- **CTS.** 32-bit and 64-bit bionic, binder, OS, JNI, seccomp, ABI-override,
-  and ASLR modules (triage `armeabi-v7a`-only failures). Qualify
-  `CtsUiRenderingTestCases` on the iPad gadget engine rather than a loaded Mac
-  ([G289](optimization-history.md#ios-graphics-and-later-gadget-work)).
+- **CTS.** An Andarium release is cut only after the
+  [Android CTS campaign](#android-cts-campaign) passed on the Android release it
+  embeds.
 - **Alignment.** Engine probe from `/data/local/tmp` on both engines raises
   `SIGBUS` on misaligned `LDM`, `STM`, `LDRD`, `STRD`, and `VLDM`.
 - **Cost and storage.** ABBA cold/warm boot time, `MemAvailable`, zygote
@@ -521,14 +522,32 @@ Qualify a release candidate on its image across every engine that runs Android
   client ([Keyboard and mouse](../android/lineage-24/README.md#keyboard-and-mouse)).
 - **Cameras (`--camera=synthetic`, `androidboot.product.vendor.sku`).**
   `android-camera`, `android-camera-restart`, `android-camera-video-lost`,
-  `VtsAidlHalCameraProvider_TargetTest`, and sharded `CtsCameraTestCases` (plus
-  RAW rerun over saved calibration), `CtsCameraApi25TestCases`,
-  `CtsMediaRecorderTestCases`, camera parts of `CtsAppOpsTestCases` and
-  `CtsPermissionTestCases`, and `CtsSensorPrivacyTestCases` (blocked session
-  run without side keys, or hardware toggle fails reminder tests by design).
-  Verify no `hal_camera_default` denials, non-vacuous `p0030` symbol check on
-  built `libgooglecamerahwl_impl.so`, and lens buttons without zoom controls
+  `VtsAidlHalCameraProvider_TargetTest`, and the CTS campaign's camera modules
+  on a test device (`CtsCameraTestCases` with a RAW rerun over saved
+  calibration; the blocked `CtsSensorPrivacyTestCases` session runs without
+  side keys, or the hardware toggle fails reminder tests by design). Verify no
+  `hal_camera_default` denials, non-vacuous `p0030` symbol check on built
+  `libgooglecamerahwl_impl.so`, and lens buttons without zoom controls
   ([Camera](../android/lineage-24/README.md#camera)).
+
+### Android CTS campaign
+
+`tests/integration/android/run_android_cts_campaign.py` (`--help`) runs it; the
+opt-in `android-cts-campaign` test runs its Mac modules.
+`tests/integration/android/cts/modules.tsv` lists the modules in run order, with
+the suite package they are for and where each runs: general modules on Macs,
+modules that need hardware a Mac guest does not have (the camera modules) on a
+test device. A release is qualified with every row of the list except the
+`unverified` ones, which have never run to a verdict.
+
+- The release boots with its ahead-of-time component, as a product runs it.
+- A module runs only in its place; one that cannot run there is reported NOT RUN.
+- A failure that `cts/known-failures.tsv` does not excuse runs alone twice; if it
+  fails both times, the campaign fails. A guest `SIGILL` fails it at once.
+- Only the tracked list excuses a failure, and no tool writes it: adding an entry
+  is an explicit decision, committed with its reason. An entry whose test passes
+  is reported for removal.
+- A campaign passes only when every module of the release set has results.
 
 ### Opt-in Android guest suites
 

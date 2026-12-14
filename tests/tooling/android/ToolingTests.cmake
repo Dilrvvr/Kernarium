@@ -263,6 +263,17 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
+# The Vulkan surface-format runner's reading of what the image's check prints,
+# against the check's output on a release whose loader calls a missing entry
+# point, on one that does not and on one that offers no 24-bit buffer.
+uml_add_tooling_test(
+    NAME android17-vk-surface-formats-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_vk_surface_formats_runner.py
+    LABELS android
+    TIMEOUT 60
+)
+
 # The colour extension runner's reading of a guest (the host's log, the virtio
 # listing, the EDID, SurfaceFlinger's colour lines) and its judgment of each row,
 # against what guests printed and the ways an observation can be wrong.
@@ -825,4 +836,16 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_speech_runner.py
     LABELS android
     TIMEOUT 30
+)
+
+# The Android CTS campaign without a guest: its tracked module and known-failure lists, the
+# planner and shards, tradefed's arguments, the resume of a campaign folder, the followup jobs,
+# the verdict and the aapt stand-in.
+uml_add_tooling_test(
+    NAME android17-cts-campaign
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_android_cts_campaign.py
+        --source-root ${PROJECT_SOURCE_DIR}
+    LABELS android;cts
+    TIMEOUT 60
 )

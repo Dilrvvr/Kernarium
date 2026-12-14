@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 01:59:38 +0900
+Subject: [PATCH] vulkan: give out no 1.1 query that the instance has no entry
+ for
+
+vkGetInstanceProcAddr handed a Vulkan 1.0 instance the seven physical
+device queries that Vulkan 1.1 took from
+VK_KHR_get_physical_device_properties2. Such an instance without the
+extension has neither the core nor the KHR driver entry for them, so an
+application that called one died calling a null pointer.
+
+Answer null for a query that neither entry can serve, as the device
+lookup does for a function the driver lacks. An instance that has either
+entry is given the query as before.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ vulkan/libvulkan/driver.cpp | 21 ++++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/vulkan/libvulkan/driver.cpp b/vulkan/libvulkan/driver.cpp
+index 4d3b92c1dd743847ba68299bd1f8ef61955cfd02..a921c46f5f14511cb2f2e51fb9e23c6045db7d44 100644
+--- a/vulkan/libvulkan/driver.cpp
++++ b/vulkan/libvulkan/driver.cpp
+@@ -864,6 +864,24 @@ void FreeDeviceData(DeviceData* data, const VkAllocationCallbacks& allocator) {
+     allocator.pfnFree(allocator.pUserData, data);
+ }
+ 
++// Whether the driver table can answer the function handed out for |name|. A 1.0
++// instance without VK_KHR_get_physical_device_properties2 has neither the core
++// nor the KHR entry of the queries Vulkan 1.1 took from that extension, and the
++// loader's function for such a query would call a null pointer.
++bool HasDriverEntry(const InstanceDriverTable& driver, const char* name) {
++#define CHECK_CORE_OR_KHR(query) \
++    if (strcmp(name, "vk" #query) == 0) return driver.query || driver.query##KHR
++    CHECK_CORE_OR_KHR(GetPhysicalDeviceFeatures2);
++    CHECK_CORE_OR_KHR(GetPhysicalDeviceFormatProperties2);
++    CHECK_CORE_OR_KHR(GetPhysicalDeviceImageFormatProperties2);
++    CHECK_CORE_OR_KHR(GetPhysicalDeviceMemoryProperties2);
++    CHECK_CORE_OR_KHR(GetPhysicalDeviceProperties2);
++    CHECK_CORE_OR_KHR(GetPhysicalDeviceQueueFamilyProperties2);
++    CHECK_CORE_OR_KHR(GetPhysicalDeviceSparseImageFormatProperties2);
++#undef CHECK_CORE_OR_KHR
++    return true;
++}
++
+ }  // anonymous namespace
+ 
+ bool OpenHAL() {
+@@ -898,7 +916,8 @@ PFN_vkVoidFunction GetInstanceProcAddr(VkInstance instance, const char* pName) {
+ 
+     switch (hook->type) {
+         case ProcHook::INSTANCE:
+-            proc = (GetData(instance).hook_extensions[hook->extension])
++            proc = (GetData(instance).hook_extensions[hook->extension] &&
++                    HasDriverEntry(GetData(instance).driver, pName))
+                        ? hook->proc
+                        : nullptr;
+             break;

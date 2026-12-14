@@ -90,12 +90,16 @@ if not link.exists():
     link.symlink_to("/bin/sleep")
 child = subprocess.Popen([str(link), "120"])
 def stop(*_):
+    (state / "booted").unlink(missing_ok=True)
     child.kill()
     if on_stop:
         sys.stdout.write(on_stop)
         sys.stdout.flush()
     sys.exit(0)
 signal.signal(signal.SIGTERM, stop)
+# Only now does the guest count as booted: a real one has written its start line
+# and has its emulator process long before Android reports the boot.
+(state / "booted").write_text("1")
 deadline = time.monotonic() + 120
 while time.monotonic() < deadline:
     time.sleep(0.05)
@@ -163,7 +167,7 @@ verb = arguments[0] if arguments else ""
 if verb == "get-state":
     print("device")
 elif verb == "shell" and arguments[1].startswith("getprop"):
-    print("1")
+    print("1" if (state / "booted").exists() else "0")
 elif verb == "shell" and "LD_PRELOAD" in arguments[1]:
     counter = state / ("probe-" + arm)
     number = int(counter.read_text()) if counter.exists() else 0

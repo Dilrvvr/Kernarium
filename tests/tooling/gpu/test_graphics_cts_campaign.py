@@ -900,6 +900,47 @@ class GraphicsCampaignTests(unittest.TestCase):
             with self.assertRaisesRegex(gl.CampaignError, "transport differs"):
                 campaign.validate_attempt(root, definition, key)
 
+    def test_gl_plan_and_shards_load_each_inventory_on_its_own_stack(self) -> None:
+        """Plan both GL suites on Zink through the real inventory loader.
+
+        ES 3.2 runs on Virgl alone, so one plan holds two inventories from two
+        stacks, and the leaf of every shard checks its inventory again.
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            definition = with_gles32(root, spec(root), renderer="virgl")
+            args = [
+                "--suite",
+                "gl",
+                "--opengl-renderer",
+                "zink",
+                "--campaign-dir",
+                str(root / "campaign"),
+                "--emulator",
+                definition["emulator"],
+                "--opengl-rootfs",
+                definition["opengl"]["rootfs"],
+                "--opengl-receipt",
+                definition["opengl"]["receipt_path"],
+                "--opengl-config-inventory-run",
+                definition["opengl"]["config_inventory_run"],
+                "--gles32-config-inventory-run",
+                definition["gles32"]["config_inventory_run"],
+            ]
+            with (
+                mock.patch.object(campaign, "source_identity", return_value={}),
+                mock.patch.object(gl, "validate_rootfs_file"),
+                mock.patch.object(gl, "verify_staged_kosmickrisp", return_value="2" * 64),
+            ):
+                planned = campaign.build_spec(campaign.parse_arguments(args))
+                for suite, renderer in (("gl46", "zink"), ("gles32", "virgl")):
+                    with self.subTest(suite=suite):
+                        command = campaign.child_command(
+                            planned, campaign.Shard(suite, 0, 0), root / suite
+                        )
+                        options = gl.parse_arguments(command[3:])
+                        self.assertEqual(options.renderer, renderer)
+
     def test_gl_attempt_verification_follows_the_plan_renderer(self) -> None:
         """Judge the probe against the renderer the plan launched.
 
