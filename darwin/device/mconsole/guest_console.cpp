@@ -304,14 +304,24 @@ public:
 	{
 		if (descriptor_ >= 0)
 			::close(descriptor_);
-		guard_.reset();
-		(void)::unlink(path_.c_str());
+		unname();
 	}
 
 	Client(const Client &) = delete;
 	Client &operator=(const Client &) = delete;
 
 	[[nodiscard]] bool usable() const noexcept { return descriptor_ >= 0; }
+
+	/* Removes the socket's name and leaves it open: nothing further is
+	 * received, and a process that ends while it is kept leaves nothing
+	 * behind. */
+	void unname() noexcept
+	{
+		guard_.reset();
+		if (!path_.empty())
+			(void)::unlink(path_.c_str());
+		path_.clear();
+	}
 
 	/* One attempt, which does not wait for room in the console's queue. The
 	 * queue holds a few requests, and Darwin refuses a datagram that does not
@@ -460,6 +470,16 @@ private:
  * ours; tightening the mode keeps the guest's console away from other local
  * users, because a console accepts requests that stop the guest.
  */
+/*
+ * The socket of a suspend the guest acknowledged, or may still. Darwin leaves
+ * ECONNRESET on the guest's console socket when a reply's socket closes before
+ * that send has finished, and a suspended guest whose kernel takes that for a
+ * wake then wakes while the host believes it asleep. The guest answers a later
+ * request only after it has left the send, so the socket stays open until a
+ * wake is answered, or the run ends. Guarded by consoleMutex.
+ */
+std::unique_ptr<Client> suspendedClient;
+
 void adoptConsolePath(const std::string &path)
 {
 	if (consoleAdopted)
@@ -864,6 +884,11 @@ GuestSuspension suspend_guest(GuestSuspendSync *sync) noexcept
 			suspension = abortSuspend(*location, *request, stated);
 			break;
 		}
+		/* The guest may still be inside the send of its reply. */
+		if (suspension != GuestSuspension::none) {
+			request->unname();
+			suspendedClient = std::move(request);
+		}
 		if (sync != nullptr)
 			*sync = stated;
 		return suspension;
@@ -884,7 +909,11 @@ namespace {
 			return GuestRequest::unreachable;
 		adoptConsolePath(location->console);
 		std::string response;
-		switch (exchange(*location, command, response, wait)) {
+		const auto result = exchange(*location, command, response, wait);
+		if (command == "wake" && (result == ExchangeResult::accepted ||
+					  result == ExchangeResult::rejected))
+			suspendedClient.reset();
+		switch (result) {
 		case ExchangeResult::notSent:
 			return GuestRequest::unreachable;
 		case ExchangeResult::pending:
@@ -956,6 +985,7 @@ GuestConsoleRun::GuestConsoleRun(bool active) noexcept
 		if (!location)
 			return;
 		releaseConsoleGuard();
+		suspendedClient.reset();
 		if constexpr (!ownRunDirectory) {
 			removeConsoleSocket(*location);
 			return;
@@ -991,6 +1021,7 @@ GuestConsoleRun::~GuestConsoleRun()
 	try {
 		std::lock_guard lock(consoleMutex);
 		releaseConsoleGuard();
+		suspendedClient.reset();
 		if (const auto &location = guest_console_location())
 			removeConsoleSocket(*location);
 		runDirectoryGuard.reset();
