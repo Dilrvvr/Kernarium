@@ -1704,6 +1704,16 @@ void refusedBlobsAreLoggedWithTheirReason()
         "the refused blobs were not limited to a few lines");
     require(dependencies.logLines.back().ends_with(", refusal 64"),
         dependencies.logLines.back());
+
+    /* A reset ends the guest session that spent the lines: the next session's
+     * refusals are said again from the first. */
+    device.reset();
+    const auto beforeRefusal = dependencies.logLines.size();
+    requireResponse(device, requestBytes(create),
+        protocol::GpuResponse::errorInvalidContext);
+    require(dependencies.logLines.size() == beforeRefusal + 1 &&
+            dependencies.logLines.back().ends_with(", refusal 1"),
+        "a refused blob after a reset was not logged");
 }
 
 /* The guest is given the file the renderer exports, and the host maps the

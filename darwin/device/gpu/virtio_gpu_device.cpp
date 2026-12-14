@@ -1312,6 +1312,7 @@ void VirtioGpuDevice::reset() noexcept
     descriptionReceived_ = false;
     descriptionChangesSeen_ = 0;
     colourNotOfferedReported_ = false;
+    blobRefusals_ = 0;
     setDescription({}, "reset");
     UML_GPU_DISPLAY.resetGuestSession();
     UML_GPU_DISPLAY.clear();
