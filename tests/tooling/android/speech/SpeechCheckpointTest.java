@@ -49,6 +49,18 @@ final class SpeechCheckpointTest {
         check(chain, 7205, 0);
         // Words that only touch stay separate.
         check(List.of(new SpeechWire.Range(0, 4, 1000), new SpeechWire.Range(4, 8, 5000)), 7205, 4);
+
+        // A voice can place a word before one that precedes it in the text.
+        var inverted = List.of(new SpeechWire.Range(0, 3, 0), new SpeechWire.Range(4, 7, 8820),
+                new SpeechWire.Range(8, 13, 4410));
+        check(inverted, 6615, 4);
+        check(inverted, 11025, 4);
+
+        // The start of the audio is a position like any other.
+        var atStart = List.of(new SpeechWire.Range(0, 3, 0), new SpeechWire.Range(4, 7, 0));
+        check(atStart, 2205, 0);
+        // Every word of a shared position counts as one to resume outside of.
+        check(List.of(atStart.get(0), atStart.get(1), new SpeechWire.Range(5, 13, 4410)), 6615, 4);
     }
 
     private static void check(List<SpeechWire.Range> markers, long samples, int expected) {
