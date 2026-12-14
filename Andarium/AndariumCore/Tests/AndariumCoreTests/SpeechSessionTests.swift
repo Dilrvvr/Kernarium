@@ -295,6 +295,37 @@ struct SpeechSessionTests {
         #expect(!rig.closed)
     }
 
+    /// A guest restart closes the session at any point of an utterance: before its
+    /// first sample, inside a word, or after the last word's start.
+    @Test(arguments: [0, 2, 4], [false, true])
+    func closingMidUtteranceSendsNothingMore(events: Int, words: Bool) throws {
+        let rig = Environment()
+        let work = SpeechHostResources()
+        let session = try paired(rig, work: work)
+        try speak(1, session, text: "one two")
+        let token = try #require(rig.fake.tokens.last)
+        let late = try #require(rig.fake.capture(token))
+        let audio = SpeechRenderEvent.pcm(Data(count: 4410), nonSilent: true)
+        let utterance: [SpeechRenderEvent] = words
+            ? [.word(start: 0, end: 3, sample: 0), audio, .word(start: 4, end: 7, sample: 2205), audio]
+            : [audio, audio, audio, audio]
+        for event in utterance.prefix(events) { rig.fake.emit(event) }
+
+        session.close()
+        #expect(rig.fake.stopped.contains(token))
+        rig.sent.removeAll()
+        for event in utterance { late(event) }
+        late(.finished)
+        #expect(rig.sent.isEmpty)
+
+        // The restarted guest gets a new session, and nothing is replayed to it.
+        let next = rig.makeSession(generation: 2, work: work)
+        try input(.helloGuest(major: 1, minor: 0, window: 32768), next, generation: 0)
+        #expect(next.isPaired)
+        #expect(rig.fake.tokens == [token])
+        #expect(rig.sent.map(\.body) == [.helloHost(major: 1, minor: 0), .voices(["en-US"]), .availability(nil)])
+    }
+
     @Test func queuedPrewarmLeavesTheAfterStopClassIntact() throws {
         let rig = Environment()
         let session = try paired(rig)
