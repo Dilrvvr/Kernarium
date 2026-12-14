@@ -182,6 +182,37 @@ MUTANTS = {
         "MARKER_MARGIN_MILLIS = 100",
         "MARKER_MARGIN_MILLIS = 0",
     ),
+    "skip the first words of a shared position": (
+        "SpeechCheckpoint.java",
+        "offset = Math.min(offset, marker.start());",
+        "offset = offset == Long.MAX_VALUE ? marker.start() : Math.max(offset, marker.start());",
+    ),
+    "skip a word placed after the one that follows it": (
+        "SpeechCheckpoint.java",
+        "marker.sample() >= reached",
+        "marker.sample() == reached",
+    ),
+    "start of audio taken as no position": (
+        "SpeechCheckpoint.java",
+        "offset = Math.min(offset, marker.start());",
+        "offset = offset == 0 || offset == Long.MAX_VALUE\n"
+        "                        ? marker.start() : Math.min(offset, marker.start());",
+    ),
+    "one word per position holds the resume point": (
+        "SpeechCheckpoint.java",
+        "            moved = false;\n"
+        "            for (var marker : markers) {\n"
+        "                if (marker.start() < offset",
+        "            moved = false;\n"
+        "            var seen = new java.util.HashSet<Long>();\n"
+        "            for (var marker : markers) {\n"
+        "                if (seen.add(marker.sample()) && marker.start() < offset",
+    ),
+    "resume inside a word": (
+        "SpeechCheckpoint.java",
+        "marker.start() < offset && offset < marker.end()",
+        "false",
+    ),
     "inner readiness gates the host": (
         ENGINE_SOURCE,
         "if (route.host().serves(hostLocale))",
