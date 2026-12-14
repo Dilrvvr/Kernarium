@@ -269,9 +269,11 @@ xcodebuild test -project Andarium/Andarium.xcodeproj -scheme Andarium \
 - `AndariumTests` runs suites serially over one key window (`HostWindow.take()`);
   `AndariumUITests` requires `-parallel-testing-enabled NO`. The Test action
   pins English.
-- Gates run `AndariumTests` on iOS 26 and iOS 27 Simulators and an iPhone Duo
-  Simulator (plus `AndariumPreviewUITests` on iPhone Duo for fold layout; an
-  external harness puts the Simulator in a pose and states it in
+- A change's gate runs the suites that own the changed files; the whole app
+  test matrix runs on `main`, before every archive and daily.
+- The matrix runs `AndariumTests` on iOS 26 and iOS 27 Simulators and an iPhone
+  Duo Simulator (plus `AndariumPreviewUITests` on iPhone Duo for fold layout;
+  an external harness puts the Simulator in a pose and states it in
   `TEST_RUNNER_ANDARIUM_FOLD_POSE`, and the suite fails a statement the
   window contradicts; a Duo starts on its cover). `AndariumUITests`
   runs on iPad and iPhone Simulators; `NoGoogleNoticeUITests` boots a real
