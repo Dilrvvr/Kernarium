@@ -426,7 +426,9 @@ struct AppEntry {
             // Only a release that names the clipboard gives a run its bridge (`AppModel.clipboardOffered`).
             runtime.clipboardOffered = carried?.bootOptions.clipboard == true
             runtime.speechOffered = system.supportsHostSpeech
-            if Self.isPersonsLaunch(overrides: launch, environment: environment) {
+            if Self.isPersonsLaunch(overrides: launch, environment: environment)
+                || SpeechCheckLaunch.requested(in: environment)
+            {
                 runtime.observeSpeechCheck(appVersion: version)
             }
             model.clipboardOffered = runtime.clipboardOffered

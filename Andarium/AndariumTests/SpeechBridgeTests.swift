@@ -6,6 +6,7 @@ import AndariumCoreTestSupport
 import AVFoundation
 import Darwin
 import Foundation
+import os
 import OSLog
 import Synchronization
 import Testing
@@ -357,10 +358,9 @@ final class SpeechBridgeTests {
         let clipboard = SyncRig()
         runtime.makeClipboard = { clipboard.adopt(receivesAndroidCopies: $0, forward: $1) }
         var shellCommands: [String] = []
-        runtime.runtimeShellOverride = { command, _ in
-            if command == SpeechDefaultWrite.read || command == SpeechDefaultWrite.write {
-                shellCommands.append(command)
-            }
+        runtime.runtimeShellOverride = { command, _, beforeSend in
+            try beforeSend?()
+            if command == SpeechDefaultWrite.command { shellCommands.append(command) }
             return ShellResult(stdout: Data("null\n".utf8), exitCode: 0)
         }
         let run = StandInRun()
@@ -373,13 +373,20 @@ final class SpeechBridgeTests {
         do {
             try await until { run.started }
             #expect(factories == (offered ? 1 : 0))
-            await runtime.applySpeechDefault(passed: true, enabled: true)
+            let instance = InstanceFiles(directory: directory)
+            try Data().write(to: instance.speechDefault)
+            await runtime.applySpeechDefault(passed: true)
             #expect(shellCommands.isEmpty)
             runtime.reached([], bootCompleted: true, recoveryStarted: false)
-            await runtime.applySpeechDefault(passed: true, enabled: false)
+            await runtime.applySpeechDefault(passed: false)
             #expect(shellCommands.isEmpty)
-            await runtime.applySpeechDefault(passed: true, enabled: true)
-            #expect(shellCommands == (offered ? [SpeechDefaultWrite.read, SpeechDefaultWrite.write] : []))
+            // A guest an earlier version made has no marker and is not asked.
+            try FileManager.default.removeItem(at: instance.speechDefault)
+            await runtime.applySpeechDefault(passed: true)
+            #expect(shellCommands.isEmpty)
+            try Data().write(to: instance.speechDefault)
+            await runtime.applySpeechDefault(passed: true)
+            #expect(shellCommands == (offered ? [SpeechDefaultWrite.command] : []))
             if offered {
                 let first = try await pair(connect(guest))
                 runtime.guestRestarted(.began(restart: 1))
@@ -404,6 +411,256 @@ final class SpeechBridgeTests {
         run.finish()
         try await until { !runtime.runActive }
         #expect(runtime.speech == nil)
+    }
+
+    /// What keeps a boot's end from sending a new guest its default speech engine.
+    enum Hold: CaseIterable { case guestNotAskable, spaceAlert }
+
+    @Test(arguments: Hold.allCases)
+    func theDefaultEngineKeptAtTheBootsEndIsSentOnceAndroidCanBeAsked(hold: Hold) async throws {
+        let system = try #require(Bundle.main.resourceURL).appendingPathComponent(SystemFolder.name)
+        let release = try SystemFolder.release(in: system)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let storage = TwoDiskStorage(
+            locations: GuestLocations(directory: directory), release: release.identity, releaseDirectory: system)
+        let host = HostDevice(
+            name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
+            freeStorageBytes: 41_000_000_000)
+        let model = AppModel(
+            guest: Guest.fresh(on: host), host: host,
+            system: SystemInfo(
+                version: "17", release: "fixture", kernel: "Linux", architecture: "arm64",
+                speech: 1, appVersion: "1"),
+            capabilities: .device, createRequirementBytes: 1)
+        model.launchApplied = true
+        let free = OSAllocatedUnfairLock(initialState: UInt64(41_000_000_000))
+        let runtime = LiveRuntime(
+            model: model, storage: storage, marker: PauseMarker(url: directory.appendingPathComponent("pause.json")),
+            freeSpace: { free.withLock { $0 } })
+        model.driver = runtime
+        model.snapshotDriver = runtime
+        runtime.speechOffered = true
+        runtime.speechCheckPassedOverride = false
+        runtime.prepareFilesOverride = { _ in }
+        var sent = 0
+        runtime.runtimeShellOverride = { command, _, beforeSend in
+            try beforeSend?()
+            if command == SpeechDefaultWrite.command { sent += 1 }
+            return ShellResult(stdout: Data(), exitCode: 0)
+        }
+        let run = StandInRun()
+        runtime.guestRunOverride = { run.enter() }
+        runtime.makeSpeech = {
+            SpeechBridge(
+                opener: FakeSpeechGuest(), renderer: FakeSpeechRenderer(), recording: { false },
+                voiceList: { [FakeSpeechVoices.english] })
+        }
+        let view = GuestMetalView(frame: .zero, device: nil)
+        model.start(.normal)
+        runtime.viewDidLayout(view, GuestDisplayGeometry(pixelSize: CGSize(width: 100, height: 100), dotsPerInch: 160))
+        do {
+            try await until { run.started }
+            let instance = InstanceFiles(directory: directory)
+            try Data().write(to: instance.speechDefault)
+            switch hold {
+            case .guestNotAskable:
+                runtime.speechCheckPassedOverride = true
+                runtime.pause.guestDidEnd()
+                runtime.reached([], bootCompleted: true, recoveryStarted: false)
+                try await Task.sleep(for: .milliseconds(200))
+                #expect(sent == 0 && instance.speechDefaultPending)
+                runtime.pause.guestDidStart()
+            case .spaceAlert:
+                free.withLock { $0 = 0 }
+                runtime.reached([], bootCompleted: true, recoveryStarted: false)
+                try await until { model.spacePause.map { $0.stage != .pausing } == true }
+                // Speech passes while the alert holds the guest: nothing is sent to it.
+                runtime.speechCheckPassedOverride = true
+                await runtime.applySpeechDefault(passed: true)
+                #expect(sent == 0 && instance.speechDefaultPending)
+                free.withLock { $0 = 41_000_000_000 }
+                if model.spacePause?.stage == .paused {
+                    #expect(await runtime.resumeAfterSpacePause())
+                } else {
+                    #expect(await runtime.checkSpaceAfterPauseFailed())
+                }
+            }
+            try await until { sent > 0 }
+            #expect(sent == 1 && !instance.speechDefaultPending)
+        } catch {
+            run.finish()
+            try? await until { !runtime.runActive }
+            throw error
+        }
+        run.finish()
+        try await until { !runtime.runActive }
+    }
+
+    /// A run whose virtual machine is owed its default engine, on a run clock the test moves. Its speech default
+    /// command goes over adb to `guest`.
+    private struct Owed {
+        let runtime: LiveRuntime
+        let model: AppModel
+        let instance: InstanceFiles
+        let free: OSAllocatedUnfairLock<UInt64>
+        let elapsed: OSAllocatedUnfairLock<Duration>
+        let guest: GatedAdbd
+
+        var sent: [String] { guest.adbd.shellCommands }
+
+        /// Android completes its boot, and what it starts of the write ends.
+        @MainActor func boot() async {
+            runtime.reached([], bootCompleted: true, recoveryStarted: false)
+            await runtime.speechDefaultWriteUnderWay?.value
+        }
+
+        /// The guest is woken, which tries the write again.
+        @MainActor func wake() {
+            runtime.pause.guestDidEnd()
+            runtime.pause.guestDidStart()
+        }
+    }
+
+    private func withOwedRun(_ body: @MainActor (Owed) async throws -> Void) async throws {
+        let system = try #require(Bundle.main.resourceURL).appendingPathComponent(SystemFolder.name)
+        let release = try SystemFolder.release(in: system)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let storage = TwoDiskStorage(
+            locations: GuestLocations(directory: directory), release: release.identity, releaseDirectory: system)
+        let host = HostDevice(
+            name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
+            freeStorageBytes: 41_000_000_000)
+        let model = AppModel(
+            guest: Guest.fresh(on: host), host: host,
+            system: SystemInfo(
+                version: "17", release: "fixture", kernel: "Linux", architecture: "arm64",
+                speech: 1, appVersion: "1"),
+            capabilities: .device, createRequirementBytes: 1)
+        model.launchApplied = true
+        let free = OSAllocatedUnfairLock(initialState: UInt64(41_000_000_000))
+        let elapsed = OSAllocatedUnfairLock(initialState: Duration.zero)
+        let runtime = LiveRuntime(
+            model: model, storage: storage, marker: PauseMarker(url: directory.appendingPathComponent("pause.json")),
+            freeSpace: { free.withLock { $0 } }, runClock: GuestRunClock(source: { elapsed.withLock { $0 } }))
+        model.driver = runtime
+        model.snapshotDriver = runtime
+        runtime.speechOffered = true
+        runtime.speechCheckPassedOverride = true
+        runtime.prepareFilesOverride = { _ in }
+        let guest = GatedAdbd()
+        defer { guest.shutdown() }
+        let operations = AdbGuestOperations(
+            identity: try throwawayIdentity(), clock: runtime.clock, device: "iPhone", connector: guest,
+            hostFree: { .max }, run: GuestRunMark.random())
+        runtime.runtimeShellOverride = { command, limit, beforeSend in
+            guard command == SpeechDefaultWrite.command else { return ShellResult(stdout: Data(), exitCode: 0) }
+            return try await operations.shell(command, limit: limit, beforeSend: beforeSend)
+        }
+        let run = StandInRun()
+        runtime.guestRunOverride = { run.enter() }
+        runtime.makeSpeech = {
+            SpeechBridge(
+                opener: FakeSpeechGuest(), renderer: FakeSpeechRenderer(), recording: { false },
+                voiceList: { [FakeSpeechVoices.english] })
+        }
+        let view = GuestMetalView(frame: .zero, device: nil)
+        model.start(.normal)
+        runtime.viewDidLayout(view, GuestDisplayGeometry(pixelSize: CGSize(width: 100, height: 100), dotsPerInch: 160))
+        do {
+            try await until { run.started }
+            let instance = InstanceFiles(directory: directory)
+            try Data().write(to: instance.speechDefault)
+            try await body(
+                Owed(runtime: runtime, model: model, instance: instance, free: free, elapsed: elapsed, guest: guest))
+        } catch {
+            run.finish()
+            try? await until { !runtime.runActive }
+            throw error
+        }
+        run.finish()
+        try await until { !runtime.runActive }
+    }
+
+    @Test(arguments: [(100, true), (121, false), (3600, false)])
+    func theDefaultEngineNotReachedAtTheBootsEndIsSentOnlySoonAfter(seconds: Int, sends: Bool) async throws {
+        try await withOwedRun { rig in
+            rig.guest.failsToConnect = true
+            await rig.boot()
+            #expect(rig.sent.isEmpty && rig.instance.speechDefaultPending)
+            rig.guest.failsToConnect = false
+            rig.elapsed.withLock { $0 = .seconds(seconds) }
+            rig.wake()
+            await rig.runtime.speechDefaultWriteUnderWay?.value
+            // Android's framework restarting completes once more, in the same boot.
+            await rig.boot()
+            #expect(rig.sent == (sends ? [SpeechDefaultWrite.command] : []))
+            #expect(rig.instance.speechDefaultPending == !sends)
+            guard !sends else { return }
+            #expect(rig.guest.adbd.connectionCount == 0)
+            // The next boot takes it up.
+            rig.runtime.guestRestarted(.began(restart: 1))
+            rig.runtime.guestRestarted(.booted(restart: 1))
+            await rig.boot()
+            #expect(rig.sent == [SpeechDefaultWrite.command] && !rig.instance.speechDefaultPending)
+        }
+    }
+
+    @Test func theDefaultEngineIsNotSentWhereItsTimeRunsOutWhileConnecting() async throws {
+        try await withOwedRun { rig in
+            rig.guest.failsToConnect = true
+            await rig.boot()
+            rig.guest.failsToConnect = false
+            rig.guest.holdNext()
+            rig.elapsed.withLock { $0 = .seconds(115) }
+            rig.wake()
+            let attempt = try #require(rig.runtime.speechDefaultWriteUnderWay)
+            try await until { rig.guest.isHeld }
+            rig.elapsed.withLock { $0 = .seconds(121) }
+            rig.guest.release()
+            await attempt.value
+            #expect(rig.sent.isEmpty && rig.instance.speechDefaultPending)
+        }
+    }
+
+    @Test func aSpaceHoldWhileTheDefaultEngineConnectsLeavesItOwed() async throws {
+        try await withOwedRun { rig in
+            rig.guest.holdNext()
+            rig.free.withLock { $0 = 0 }
+            rig.runtime.reached([], bootCompleted: true, recoveryStarted: false)
+            let attempt = try #require(rig.runtime.speechDefaultWriteUnderWay)
+            try await until { rig.guest.isHeld && rig.model.spacePause.map { $0.stage != .pausing } == true }
+            rig.guest.release()
+            await attempt.value
+            #expect(rig.sent.isEmpty && rig.instance.speechDefaultPending)
+            rig.free.withLock { $0 = 41_000_000_000 }
+            if rig.model.spacePause?.stage == .paused {
+                #expect(await rig.runtime.resumeAfterSpacePause())
+            } else {
+                #expect(await rig.runtime.checkSpaceAfterPauseFailed())
+            }
+            try await until { !rig.sent.isEmpty }
+            #expect(rig.sent == [SpeechDefaultWrite.command] && !rig.instance.speechDefaultPending)
+        }
+    }
+
+    @Test func aRestartWhileTheDefaultEngineConnectsLeavesItOwed() async throws {
+        try await withOwedRun { rig in
+            rig.guest.holdNext()
+            rig.runtime.reached([], bootCompleted: true, recoveryStarted: false)
+            let attempt = try #require(rig.runtime.speechDefaultWriteUnderWay)
+            try await until { rig.guest.isHeld }
+            rig.runtime.guestRestarted(.began(restart: 1))
+            rig.guest.release()
+            await attempt.value
+            #expect(rig.sent.isEmpty && rig.instance.speechDefaultPending)
+            rig.runtime.guestRestarted(.booted(restart: 1))
+            await rig.boot()
+            #expect(rig.sent == [SpeechDefaultWrite.command] && !rig.instance.speechDefaultPending)
+        }
     }
 
     private func connect(_ guest: FakeSpeechGuest) async throws -> Peer {
