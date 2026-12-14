@@ -54,6 +54,9 @@ RUNTIME = "KRuntime_Android_6_18_4K"
 # version of every fixture framework (scripts/check-runtime-api-version.py reads all three).
 API_VERSION = 1
 AOT = "UmlArm64Aot"
+# The record of its kernel's release that a runtime's Info.plist carries.
+KERNEL_RELEASE_KEY = "KernariumKernelRelease"
+KERNEL_RELEASE = "6.18.99-gfeedface0000"
 # The setting a Simulator runtime's host code names and a device runtime's must not.
 AUDIO_SETTING = "KERNARIUM_AUDIO_OUTPUT"
 SLICE_DEVICE = "ios-arm64"
@@ -219,8 +222,17 @@ class Fixture:
         run_checked([*base, "-g", "-c", "-o", obj, path])
         run_checked([*base, "-o", output, obj, *flags])
 
-    def framework(self, sdk: Sdk, directory: Path, name: str, source: str, *flags: str) -> Path:
-        """A framework bundle holding a dynamic library whose install name is its own."""
+    def framework(
+        self,
+        sdk: Sdk,
+        directory: Path,
+        name: str,
+        source: str,
+        *flags: str,
+        info: dict | None = None,
+    ) -> Path:
+        """A framework bundle holding a dynamic library whose install name is its own, with the
+        keys of `info` added to its Info.plist."""
         bundle = directory / f"{name}.framework"
         self.compile(
             sdk,
@@ -241,6 +253,7 @@ class Fixture:
                     "CFBundleShortVersionString": "1.0",
                     "CFBundleVersion": str(API_VERSION),
                     "MinimumOSVersion": "17.0",
+                    **(info or {}),
                 }
             )
         )
@@ -323,6 +336,7 @@ class Fixture:
             "none",
             aot / AOT,
             *loaded,
+            info={KERNEL_RELEASE_KEY: KERNEL_RELEASE},
         )
         self.make_symbols(runtime, runtime_directory / f"{RUNTIME}.framework.dSYM")
         run_checked(["xcrun", "strip", "-x", runtime / RUNTIME])
@@ -398,6 +412,39 @@ class PackageFrameworkSignatureTests(unittest.TestCase):
         output = Path(self.scratch.name) / name
         self.addCleanup(shutil.rmtree, output, True)
         return output, self.fixture.package(output, **options)
+
+    def test_each_packaged_runtime_slice_keeps_the_record_of_its_kernels_release(self):
+        found = sorted(self.output.glob(f"{RUNTIME}.xcframework/*/{RUNTIME}.framework/Info.plist"))
+        self.assertEqual(len(found), 2, [str(path) for path in found])
+        for info in found:
+            with self.subTest(str(info.relative_to(self.output))):
+                self.assertEqual(
+                    plistlib.loads(info.read_bytes()).get(KERNEL_RELEASE_KEY), KERNEL_RELEASE
+                )
+
+    def test_a_runtime_that_records_no_kernel_release_fails_packaging(self):
+        for sdk in (DEVICE, SIMULATOR):
+            info = (
+                self.fixture.checkout
+                / ".build"
+                / sdk.tree
+                / "Kernarium/Runtime"
+                / f"{RUNTIME}.framework/Info.plist"
+            )
+            recorded = info.read_bytes()
+            for value in (None, ""):
+                with self.subTest(sdk.name, value=value):
+                    self.addCleanup(info.write_bytes, recorded)
+                    values = plistlib.loads(recorded)
+                    del values[KERNEL_RELEASE_KEY]
+                    if value is not None:
+                        values[KERNEL_RELEASE_KEY] = value
+                    info.write_bytes(plistlib.dumps(values))
+                    output, result = self.package_again("no-release", sdks=(sdk,))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("records no kernel release", result.stderr)
+                    self.assertFalse(output.exists())
+                    info.write_bytes(recorded)
 
     def test_each_vulkan_driver_has_the_slice_of_its_own_sdk_alone(self):
         self.assertEqual(

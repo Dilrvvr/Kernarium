@@ -153,6 +153,7 @@ find_tool OTOOL otool
 find_tool NM nm
 find_tool STRIP strip
 find_tool PYTHON python3
+find_tool PLUTIL plutil
 find_tool DSYMUTIL dsymutil
 find_tool CODESIGN codesign
 
@@ -302,6 +303,14 @@ if has_sdk simulator; then
 fi
 "$PYTHON" -B "$ROOT_DIR/scripts/check-runtime-api-version.py" "$@" ||
 	fail "a runtime is not compiled for the runtime API version of KernariumRuntime.h"
+# Each runtime records the release of its kernel in its Info.plist, which the
+# applications name (Kernarium/README.md); a tree built before it did is
+# refused.
+for runtime in "$@"; do
+	release=$("$PLUTIL" -extract KernariumKernelRelease raw -o - "$runtime/Info.plist" 2>/dev/null) &&
+		[ -n "$release" ] ||
+		fail "$runtime records no kernel release; rebuild the framework"
+done
 
 # links_aot BINARY: whether a runtime binary loads the ahead-of-time framework.
 links_aot() {

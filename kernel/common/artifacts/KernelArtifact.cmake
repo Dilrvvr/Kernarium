@@ -140,6 +140,10 @@ function(uml_import_kernel_artifact)
     )
     set_property(
         TARGET "${ARTIFACT_TARGET}"
+        PROPERTY UML_KERNEL_MANIFEST "${ARTIFACT_ARTIFACT_ROOT}/kernel-artifact.json"
+    )
+    set_property(
+        TARGET "${ARTIFACT_TARGET}"
         PROPERTY UML_KERNEL_MODULES_BUILTIN "${ARTIFACT_ARTIFACT_ROOT}/kernel/modules.builtin"
     )
 
@@ -162,6 +166,19 @@ function(uml_import_kernel_artifact)
         "${ARTIFACT_ARTIFACT_ROOT}/kernel/modules.builtin"
         "${ARTIFACT_ARTIFACT_ROOT}/kernel/modules.builtin.modinfo"
     )
+endfunction()
+
+# The full release of the kernel in an imported bundle
+# ("6.18.67-ge21013c0f262"), from the bundle's own manifest, which the import
+# verified against the kernel beside it.
+function(uml_kernel_artifact_release TARGET OUT_VALUE)
+    get_target_property(_uml_manifest "${TARGET}" UML_KERNEL_MANIFEST)
+    file(READ "${_uml_manifest}" _uml_manifest_text)
+    string(JSON _uml_release ERROR_VARIABLE _uml_error GET "${_uml_manifest_text}" release)
+    if(_uml_error OR NOT _uml_release MATCHES "^[0-9][0-9A-Za-z._+~-]*$")
+        message(FATAL_ERROR "Kernel artifact manifest names no kernel release: ${_uml_manifest}")
+    endif()
+    set(${OUT_VALUE} "${_uml_release}" PARENT_SCOPE)
 endfunction()
 
 # Import the bundle that an accepted-*.env descriptor names. CACHE_VARIABLE

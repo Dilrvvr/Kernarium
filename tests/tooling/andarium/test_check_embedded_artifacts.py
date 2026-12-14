@@ -207,6 +207,14 @@ def kernel_image(
     )
 
 
+def runtime_info(executable: str, recorded: str | None = KERNEL_RELEASE) -> bytes:
+    """A runtime framework's Info.plist, recording the release of its kernel (none for None)."""
+    info = {"CFBundleExecutable": executable}
+    if recorded is not None:
+        info["KernariumKernelRelease"] = recorded
+    return plistlib.dumps(info)
+
+
 class Fixture:
     """A repository at a commit whose artifacts are current, with a staged system and an app."""
 
@@ -425,7 +433,13 @@ class Fixture:
                 path.write_bytes(payload)
         return staged
 
-    def package(self, release: str = KERNEL_RELEASE, config: str = CONFIG, **builders: str) -> Path:
+    def package(
+        self,
+        release: str = KERNEL_RELEASE,
+        config: str = CONFIG,
+        recorded: str | None = KERNEL_RELEASE,
+        **builders: str,
+    ) -> Path:
         app = self.root / "Andarium.app"
         shutil.rmtree(app, ignore_errors=True)
         shutil.copytree(self.repo / ".build/andarium-system", app / "andarium-system")
@@ -434,7 +448,7 @@ class Fixture:
         (framework / FRAMEWORK).write_bytes(
             macho({"__uml_elf": kernel_image(release, config, **builders)})
         )
-        (framework / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": FRAMEWORK}))
+        (framework / "Info.plist").write_bytes(runtime_info(FRAMEWORK, recorded))
         self.write_info(app)
         return app
 
@@ -1380,6 +1394,25 @@ class CheckTests(unittest.TestCase):
                 result = self.fixture.run(decision=f"{RELEASE_ID} {KERNEL_ID}")
                 self.fails(result, NEUTRAL_BUILDER, "build-kernel.sh")
                 self.assertNotIn("qzx", result.stdout + result.stderr)
+
+    def test_a_runtime_that_records_no_or_another_kernel_release_fails_whatever_the_decision(
+        self,
+    ) -> None:
+        # The applications name the kernel from the record, so a right banner
+        # does not stand in for it.
+        for recorded, named in (
+            ("6.18.98-gdeadbeef0000", "6.18.98-gdeadbeef0000"),
+            ("6.18.99", "6.18.99"),
+            ("", "none"),
+            (None, "none"),
+        ):
+            with self.subTest(recorded=recorded):
+                self.fixture.app = self.fixture.package(recorded=recorded)
+                self.fails(
+                    self.fixture.run(decision=f"{RELEASE_ID} {KERNEL_ID}"),
+                    "does not record the kernel release",
+                    f"recorded in its Info.plist: {named}; accepted: {KERNEL_RELEASE}",
+                )
 
     def test_a_missing_runtime_framework_fails(self) -> None:
         shutil.rmtree(self.fixture.app / "Frameworks")
@@ -2610,9 +2643,7 @@ class X86KernelFixture:
             directory = self.app / "Frameworks" / f"{framework}.framework"
             directory.mkdir(parents=True)
             (directory / framework).write_bytes(macho({"__uml_elf": self.image(release)}))
-            (directory / "Info.plist").write_bytes(
-                plistlib.dumps({"CFBundleExecutable": framework})
-            )
+            (directory / "Info.plist").write_bytes(runtime_info(framework))
         return self.app
 
     def run(self, *arguments: str):
@@ -2681,6 +2712,14 @@ class X86KernelTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("is not the one", result.stderr)
 
+    def test_a_runtime_that_records_another_kernel_release_fails(self) -> None:
+        app = self.fixture.package()
+        directory = app / "Frameworks" / f"{X86_FRAMEWORK}.framework"
+        (directory / "Info.plist").write_bytes(runtime_info(X86_FRAMEWORK, "6.18.98-g0badc0de0000"))
+        result = self.fixture.run("--app", str(app))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("does not record the kernel release", result.stderr)
+
     def test_the_kernel_is_read_from_the_file_the_runtime_declares_as_its_executable(self) -> None:
         for declared_release, namesake_release, passes in (
             (KERNEL_RELEASE, "6.18.98-g0badc0de0000", True),
@@ -2691,9 +2730,7 @@ class X86KernelTests(unittest.TestCase):
             (directory / "Declared").write_bytes(
                 macho({"__uml_elf": self.fixture.image(declared_release)})
             )
-            (directory / "Info.plist").write_bytes(
-                plistlib.dumps({"CFBundleExecutable": "Declared"})
-            )
+            (directory / "Info.plist").write_bytes(runtime_info("Declared"))
             result = self.fixture.run("--app", str(app))
             with self.subTest(declared=declared_release):
                 if passes:

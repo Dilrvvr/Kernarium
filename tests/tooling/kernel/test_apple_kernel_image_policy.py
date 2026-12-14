@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Exercise the signed kernel carrier verifier and accepted-artifact caching."""
+"""Exercise the signed kernel carrier verifier, accepted-artifact caching and the kernel release
+a runtime framework's Info.plist records."""
 
 from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import json  # noqa: E402
+import plistlib  # noqa: E402
 import shutil
 import struct
 import subprocess
@@ -410,15 +413,82 @@ endforeach()
         )
 
 
+def verify_recorded_release(artifact_cmake: Path, info_plist: Path) -> None:
+    """A framework built with the runtime's Info.plist template records its bundle's release."""
+    with tempfile.TemporaryDirectory(prefix="recorded-release-") as directory:
+        root = Path(directory).resolve()
+        common = root / "common"
+        (common / "abi").mkdir(parents=True)
+        (common / "artifacts").mkdir()
+        (common / "abi/identity.env").write_text("", encoding="utf-8")
+        # The fixture verifier admits any bundle.
+        (common / "artifacts/verify-kernel-artifact.py").write_text(
+            "raise SystemExit(0)\n", encoding="utf-8"
+        )
+        artifact = root / "artifact"
+        artifact.mkdir()
+        source = root / "source"
+        source.mkdir()
+        (source / "probe.c").write_text("int probe(void) { return 0; }\n", encoding="utf-8")
+        # The variable is set as Kernarium/Runtime/CMakeLists.txt sets it.
+        (source / "CMakeLists.txt").write_text(
+            f"""cmake_minimum_required(VERSION 3.27)
+project(recorded_release LANGUAGES C)
+include([=[{artifact_cmake.resolve()}]=])
+uml_import_kernel_artifact(
+    TARGET fixture_kernel_artifact
+    ARTIFACT_ROOT [=[{artifact}]=]
+    COMMON_ROOT [=[{common}]=]
+    EXPECTED_FAMILY mainline-6.18
+    EXPECTED_SLICE arm64
+    EXPECTED_RELEASE_SERIES 6.18)
+uml_kernel_artifact_release(fixture_kernel_artifact KERNARIUM_KERNEL_RELEASE)
+add_library(probe SHARED probe.c)
+set_target_properties(probe PROPERTIES
+    FRAMEWORK TRUE
+    MACOSX_FRAMEWORK_INFO_PLIST [=[{info_plist.resolve()}]=])
+""",
+            encoding="utf-8",
+        )
+        build = root / "build"
+        recorded = build / "probe.framework/Versions/A/Resources/Info.plist"
+        for manifest, release in (
+            ({"release": "6.18.99-gfeedface0000"}, "6.18.99-gfeedface0000"),
+            # A bundle accepted later is recorded by the next configure.
+            ({"release": "6.18.100-g0123456789ab"}, "6.18.100-g0123456789ab"),
+            ({}, None),
+            ({"release": "unknown"}, None),
+        ):
+            (artifact / "kernel-artifact.json").write_text(json.dumps(manifest), encoding="utf-8")
+            configured = subprocess.run(
+                ["cmake", "-G", "Ninja", "-S", str(source), "-B", str(build)],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            output = f"{configured.stdout}{configured.stderr}"
+            if release is None:
+                require(
+                    configured.returncode != 0 and "names no kernel release" in output,
+                    f"a manifest of {manifest} did not fail the configure:\n{output}",
+                )
+                continue
+            require(configured.returncode == 0, f"the framework was not configured:\n{output}")
+            found = plistlib.loads(recorded.read_bytes()).get("KernariumKernelRelease")
+            require(found == release, f"the Info.plist records {found!r}, not {release!r}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifact-cmake", type=Path, required=True)
     parser.add_argument("--carrier-verifier", type=Path, required=True)
+    parser.add_argument("--info-plist", type=Path, required=True)
     arguments = parser.parse_args()
 
     verify_accepted_artifact_cache(arguments.artifact_cmake)
     verify_accepted_import(arguments.artifact_cmake)
     verify_artifact_configure_inputs(arguments.artifact_cmake)
+    verify_recorded_release(arguments.artifact_cmake, arguments.info_plist)
     verify_carrier_tool(arguments.carrier_verifier)
 
     print("Apple kernel carrier and artifact cache policy verified")

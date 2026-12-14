@@ -26,6 +26,7 @@ LOADER_PREFIX = "KRuntime_X86_64_"
 LOADER_SUFFIX = "_4K.framework"
 # The glob that says the loader's rule, for messages.
 APPLICATION_RUNTIME = f"{LOADER_PREFIX}*{LOADER_SUFFIX}"
+KERNEL_RELEASE_KEY = "KernariumKernelRelease"
 
 PLATFORM_IOS = 2
 PLATFORM_IOS_SIMULATOR = 7
@@ -50,6 +51,16 @@ def loader_frameworks(frameworks: Path) -> list[Path]:
         for entry in frameworks.iterdir()
         if entry.name.startswith(LOADER_PREFIX) and entry.name.endswith(LOADER_SUFFIX)
     )
+
+
+def recorded_kernel_release(framework: Path) -> str | None:
+    """The release of the kernel FRAMEWORK carries, as its Info.plist records it
+    for the applications (Kernarium/Runtime/Info.plist.in), or None."""
+    try:
+        recorded = plistlib.loads((framework / "Info.plist").read_bytes()).get(KERNEL_RELEASE_KEY)
+    except (OSError, ValueError, ExpatError, AttributeError):
+        return None
+    return recorded if isinstance(recorded, str) and recorded else None
 
 
 def declared_executable(framework: Path) -> tuple[Path | None, str]:

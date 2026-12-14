@@ -98,6 +98,7 @@ uml_add_tooling_test(
             ${PROJECT_SOURCE_DIR}/kernel/common/artifacts/KernelArtifact.cmake
         --carrier-verifier
             ${PROJECT_SOURCE_DIR}/Kernarium/scripts/verify-signed-kernel-carrier.py
+        --info-plist ${PROJECT_SOURCE_DIR}/Kernarium/Runtime/Info.plist.in
     LABELS kernel;audit
     TIMEOUT 30
 )

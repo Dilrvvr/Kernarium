@@ -55,8 +55,9 @@ Kernel bundle (--kernel android|arm64|x86_64):
   - the tracked final tree of the line (UML_KERNEL_FINAL_TREE) equals the one
     the accepted descriptor records, which is every patch of the series;
   - with --app, the kernel in the packaged runtime framework is the kernel the
-    descriptor names (the release in its Linux banner), its banner names the
-    neutral build user and host kernarium@kernarium, and its embedded
+    descriptor names (the release in its Linux banner), the framework's
+    Info.plist records that release, which the applications show, its banner
+    names the neutral build user and host kernarium@kernarium, and its embedded
     configuration (CONFIG_IKCONFIG) holds every symbol the tracked fragments
     request, as the build's own check does. The bundle manifest records no
     configuration identity, so a symbol removed from a fragment, which falls
@@ -1532,6 +1533,15 @@ def check_kernel(repo, report, name, app):
         report.error(
             f"the kernel in {kernel['framework']} is not the one {label} accepts",
             f"packaged: {', '.join(releases) or 'no Linux banner'}; accepted: {accepted_release}; "
+            "package the frameworks from the accepted bundle in the same run",
+        )
+        return
+    # The applications name the kernel from this record, not from the banner.
+    recorded = runtime.recorded_kernel_release(framework.parent)
+    if recorded != accepted_release:
+        report.error(
+            f"{kernel['framework']} does not record the kernel release {label} accepts",
+            f"recorded in its Info.plist: {recorded or 'none'}; accepted: {accepted_release}; "
             "package the frameworks from the accepted bundle in the same run",
         )
         return

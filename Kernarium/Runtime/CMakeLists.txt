@@ -244,6 +244,9 @@ set_property(TARGET KernariumRuntime APPEND PROPERTY LINK_DEPENDS "${_kernarium_
 # CMake fills the template from the MACOSX_FRAMEWORK_ properties below. The
 # header is read at configure time, so a change of its number configures again:
 # a build that only compiled would leave the bundle version behind.
+# The template also records the full release of the kernel the framework
+# carries, which only the bundle knows; the variable's name is the template's.
+uml_kernel_artifact_release("${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}" KERNARIUM_KERNEL_RELEASE)
 set_property(
     DIRECTORY
     APPEND
