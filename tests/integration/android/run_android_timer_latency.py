@@ -43,7 +43,6 @@ sys.path.insert(0, str(HERE.parent / "support"))
 
 import run_android_boot_home as home  # noqa: E402
 import slot_ports  # noqa: E402
-
 import timer_latency  # noqa: E402
 
 boot_android = home.boot_android
