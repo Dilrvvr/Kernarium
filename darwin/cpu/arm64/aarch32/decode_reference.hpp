@@ -13,4 +13,8 @@ namespace uml::cpu::arm64::aarch32 {
 [[nodiscard]] Instruction decode_t16_by_tree(
 	std::uint16_t halfword, ItState it, const Profile &profile) noexcept;
 
+/* How many words the decoder built for its test has found in kT16Rows, so
+ * the test can tell that the table is read at all. */
+[[nodiscard]] std::uint64_t t16_table_answers() noexcept;
+
 } // namespace uml::cpu::arm64::aarch32

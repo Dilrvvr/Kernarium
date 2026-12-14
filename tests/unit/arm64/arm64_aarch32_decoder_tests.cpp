@@ -493,9 +493,13 @@ bool same(const Instruction &left, const Instruction &right)
 		&& operands_equal(left.operands, right.operands);
 }
 
-void expect_as_tree(std::uint16_t halfword, ItState it, const Profile &profile)
+/* The lower halfword is not part of a 16-bit instruction: decode_thumb() is
+ * given `after` there, which its answer must not show. */
+void expect_as_tree(std::uint16_t halfword, ItState it, const Profile &profile,
+	std::uint16_t after = 0)
 {
-	const Instruction table = decode_thumb(std::uint32_t{halfword} << 16, it, profile);
+	const Instruction table = decode_thumb(
+		std::uint32_t{halfword} << 16 | after, it, profile);
 	const Instruction tree = decode_t16_by_tree(halfword, it, profile);
 	if (!same(table, tree)) {
 		std::fprintf(stderr, "IT %02x: the tree decodes %s\n", it.bits(), tree.info().name);
@@ -515,18 +519,23 @@ void test_t16_table_against_tree()
 			one_absent.push_back({FeatureSet::all().without(static_cast<Feature>(feature))});
 	require(one_absent.size() == 14, "a feature was added: the profiles here are stale");
 	std::size_t from_table = 0;
+	const std::uint64_t before = t16_table_answers();
 	for (std::uint32_t halfword = 0; halfword < 0xE800; ++halfword) {
 		const auto value = static_cast<std::uint16_t>(halfword);
 		from_table += kT16Rows[halfword << 16 >> kT16PrefixShift] != kNoT16Row;
 		for (unsigned it = 0; it < 256; ++it) {
 			expect_as_tree(value, ItState{static_cast<std::uint8_t>(it)}, complete);
-			expect_as_tree(value, ItState{static_cast<std::uint8_t>(it)}, none);
+			expect_as_tree(
+				value, ItState{static_cast<std::uint8_t>(it)}, none, 0xFFFF);
 		}
 		for (const Profile &profile : one_absent)
 			expect_as_tree(value, ItState{}, profile);
 	}
 	/* The test means something only while the table answers most words. */
 	require(from_table > 0xE800 / 4 * 3, "the table answers too few 16-bit words");
+	/* Equal answers would also come from a decoder that never read it. */
+	require(t16_table_answers() - before == from_table * (2 * 256 + one_absent.size()),
+		"decode_thumb() does not take its rows from the table");
 }
 
 /* The stored samples ------------------------------------------------------------ */

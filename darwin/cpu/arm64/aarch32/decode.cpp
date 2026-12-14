@@ -48,14 +48,22 @@ const Row *find_row(Isa isa, std::uint32_t word) noexcept
 	return nullptr;
 }
 
+#if defined(UML_A32_DECODER_TREE_REFERENCE)
+std::uint64_t answered_by_table;
+#endif
+
 /* find_row(), with kT16Rows answering for most 16-bit words without a walk of
  * the tree. A t16 word here is a halfword below 0xE800 in the upper half. */
 const Row *lookup_row(Isa isa, std::uint32_t word) noexcept
 {
 	if (isa == Isa::t16) {
 		const std::uint16_t row = kT16Rows[word >> kT16PrefixShift];
-		if (row != kNoT16Row)
+		if (row != kNoT16Row) {
+#if defined(UML_A32_DECODER_TREE_REFERENCE)
+			++answered_by_table;
+#endif
 			return &kRows[row];
+		}
 	}
 	return find_row(isa, word);
 }
@@ -313,6 +321,11 @@ Instruction decode_t16_by_tree(
 {
 	const std::uint32_t word = std::uint32_t{halfword} << 16;
 	return decode_row(Isa::t16, word, find_row(Isa::t16, word), it, profile);
+}
+
+std::uint64_t t16_table_answers() noexcept
+{
+	return answered_by_table;
 }
 #endif
 
