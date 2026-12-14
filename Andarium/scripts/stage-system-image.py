@@ -64,6 +64,7 @@ for _tools in (
 ):
     if str(_tools) not in sys.path:
         sys.path.insert(0, str(_tools))
+import android_image  # noqa: E402
 import contract_checks  # noqa: E402
 import magisk_image  # noqa: E402
 import runtime_release_identity  # noqa: E402
@@ -160,8 +161,12 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def check_release(release: Path, manifest: dict, accepted: dict[str, str] | None) -> None:
-    """Checks the release against its manifest and layout; raises StageError."""
+def check_release(
+    release: Path, manifest: dict, accepted: dict[str, str] | None
+) -> dict[str, str] | None:
+    """Checks the release against its manifest and layout; raises StageError.
+    Returns the partition record to check on the staged disk, None for a release
+    of a schema without one."""
     if manifest.get("acceptance") != "accepted":
         raise StageError("the release is not accepted")
     android = manifest.get("android")
@@ -201,6 +206,28 @@ def check_release(release: Path, manifest: dict, accepted: dict[str, str] | None
             raise StageError(f"{relative} does not match the size in the manifest")
 
     check_layout(release)
+    # The accepted descriptor, where there is one, binds the record of every
+    # partition; without it the manifest's own record is what the disk must match.
+    if accepted is None:
+        record = android_image.manifest_partition_record(manifest, StageError)
+    else:
+        record = android_image.check_accepted_record(accepted, manifest, StageError)
+    if record is not None:
+        check_partition_layout(release, record)
+    return record
+
+
+def check_partition_layout(release: Path, record: dict[str, str]) -> None:
+    """The partition layout states the recorded digest of every partition."""
+    layout = (release / PARTITION_LAYOUT).read_bytes()
+    android_image.check_layout_record(layout, record, StageError)
+
+
+def verify_partitions(staged: Path, record: dict[str, str]) -> None:
+    """Every partition of the staged disk hashes to the recorded digest: the layout
+    states the record's, and ubd-disk.py hashes each partition against the layout."""
+    check_partition_layout(staged, record)
+    verify_disk_hashes(staged)
 
 
 def check_layout(release: Path, read=read_json, hash_disk: bool = True) -> dict:
@@ -448,6 +475,12 @@ def verify_staged_disk(staged: Path, recorded: str | None) -> str:
     digest = layout["system_disk"]["sha256"]
     if recorded is not None and recorded != digest:
         raise StageError("the system disk does not match the sha256 the proof's producer recorded")
+    verify_disk_hashes(staged)
+    return digest
+
+
+def verify_disk_hashes(staged: Path) -> None:
+    """The staged disk's GPT and every partition's sha256 against its layout."""
     verified = subprocess.run(
         [
             sys.executable,
@@ -470,7 +503,6 @@ def verify_staged_disk(staged: Path, recorded: str | None) -> str:
         raise StageError(
             f"the system disk does not match its partition layout: {detail[-1] if detail else 'no reason given'}"
         )
-    return digest
 
 
 def seal_proof(staged: dict, original_sha256: str, recorded: str | None):
@@ -704,6 +736,7 @@ def main(argv: list[str] | None = None) -> int:
     notes: list[str] = []
     root_files: list[str] = []
     seal = None
+    record = None
     try:
         accepted = None
         release = arguments.release
@@ -743,12 +776,13 @@ def main(argv: list[str] | None = None) -> int:
                 "pass --unsigned-proof (a Release archive refuses it)"
             )
         else:
-            check_release(release, manifest, accepted)
+            record = check_release(release, manifest, accepted)
         root_files = check_root(release, manifest)
-        check = None
-        if arguments.aot_artifact is not None:
 
-            def check(staged_directory: Path, artifact: Path = arguments.aot_artifact) -> None:
+        def check(staged_directory: Path, artifact: Path | None = arguments.aot_artifact) -> None:
+            if record is not None:
+                verify_partitions(staged_directory, record)
+            if artifact is not None:
                 check_aot_artifact(artifact, staged_directory)
 
         stage(release, arguments.output, staged_manifest, root_files, check, seal)

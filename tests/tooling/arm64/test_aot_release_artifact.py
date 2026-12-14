@@ -596,6 +596,38 @@ class ArtifactTests(unittest.TestCase):
                 fsck_erofs=pathlib.Path("fsck.erofs"),
             )
 
+    def test_a_release_that_records_its_partitions_states_them_in_its_layout(self) -> None:
+        names = ("init_boot", "recovery", "system", "system_ext", "product", "vendor", "odm")
+        record = {name: f"{index}" * 64 for index, name in enumerate(names, 1)}
+
+        def release(name: str, *, schema: int = 9, recorded=None, held=None) -> pathlib.Path:
+            root = make_release(self.scratch / name)
+            manifest = json.loads((root / "release-manifest.json").read_text())
+            manifest["schema_version"] = schema
+            manifest["partitions"] = record if recorded is None else recorded
+            write_json(root / "release-manifest.json", manifest)
+            partitions = [
+                {"name": entry, "sha256": digest}
+                for entry, digest in (record if held is None else held).items()
+            ]
+            write_json(
+                root / "guest/partition-layout.json", {"system_disk": {"partitions": partitions}}
+            )
+            return root
+
+        self.assertEqual(
+            R.release_identity(release("whole"))["system_partition_sha256"], record["system"]
+        )
+        cases = {
+            "partition vendor differs": {"held": {**record, "vendor": "a" * 64}},
+            "layout lacks odm": {"held": {n: d for n, d in record.items() if n != "odm"}},
+            "missing: product": {"recorded": {n: d for n, d in record.items() if n != "product"}},
+            "cannot carry a partition record": {"schema": 8},
+        }
+        for number, (refusal, arguments) in enumerate(cases.items()):
+            with self.subTest(refusal), self.assertRaisesRegex(R.ArtifactError, refusal):
+                R.release_identity(release(f"case{number}", **arguments))
+
     def test_other_release_is_refused(self) -> None:
         other = make_release(self.scratch / "other", system_sha="cd" * 32)
         self.refuses("system_partition_sha256", release=other)

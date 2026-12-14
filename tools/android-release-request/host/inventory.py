@@ -20,6 +20,11 @@ ARCHIVES = "archives system=86 vendor=23 product=49 system_ext=22 odm=0"
 TRUST = (
     "trust system=tracked vendor=layout-verified product=layout-verified system_ext=layout-verified"
 )
+# From this manifest schema on, a release records the SHA-256 of each of these
+# partitions of its system disk (android_image.SYSTEM_PARTITIONS). Stated here
+# because the android_image beside this program is the accepted producer's.
+RECORD_SCHEMA = 9
+RECORDED = ("init_boot", "recovery", "system", "system_ext", "product", "vendor", "odm")
 MAX_LAYOUT_BYTES = 1 << 20
 SHA = re.compile(r"[0-9a-f]{64}")
 RECEIPT_ROLES = {"releasekey", "platform", "media", "shared"}
@@ -113,6 +118,35 @@ def copy_partition(disk, disk_size, layout, entries, name, tracked_system, targe
     copy_bytes(disk, target, size, entry["sha256"], f"{name} partition")
 
 
+def check_record(disk, manifest, geometry):
+    """A release that records its partitions is compared partition by partition."""
+    recorded = manifest.get("partitions")
+    if manifest.get("schema_version", 0) < RECORD_SCHEMA:
+        require(recorded is None, "an older release manifest records partitions")
+        return
+    require(
+        isinstance(recorded, dict) and set(recorded) == set(RECORDED),
+        "the release record does not name exactly the system disk's partitions",
+    )
+    entries = {entry["name"]: entry for entry in geometry["partitions"]}
+    require(
+        len(entries) == len(geometry["partitions"]) and set(entries) == set(RECORDED),
+        "the partition layout does not name the recorded partitions",
+    )
+    for name in RECORDED:
+        entry = entries[name]
+        require(entry["sha256"] == recorded[name], f"{name} differs from the release record")
+        disk.seek(entry["start_bytes"])
+        check = hashlib.sha256()
+        remaining = entry["size_bytes"]
+        while remaining:
+            block = disk.read(min(remaining, 8 << 20))
+            require(block, f"short read of {name} partition")
+            check.update(block)
+            remaining -= len(block)
+        require(check.hexdigest() == recorded[name], f"{name} partition SHA-256 differs")
+
+
 def cross_check(receipt, certs):
     seen = set()
     prefix = "signing_certificate_sha256_"
@@ -192,6 +226,7 @@ def remote_inventory(
         # Verify the entire disk, then extract exclusively from this private snapshot.
         copy_disk(release, geometry, image)
         with image.open("rb") as disk:
+            check_record(disk, manifest, geometry)
             for name in PARTITIONS:
                 source = root / f"{name}.erofs"
                 copy_partition(
