@@ -27,6 +27,7 @@
 #include <thread>
 
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -668,9 +669,15 @@ void theDebugLogNamesTheHeldCommands()
 {
     const auto text = captureStdout([] {
         withClosedGate([&](Held& held) {
-            /* Published together: the closing of the gate wakes the server
-             * for a pass of its own, which may run while the guest is still
-             * posting and then names only what it had met. */
+            /* The closing of the gate wakes the server for a pass of its
+             * own. Once the server has drained that wake and then answered a
+             * message, the pass is over and meets nothing posted below. */
+            awaitCondition([&] {
+                pollfd wake {.fd = held.gate.wakeDescriptor(), .events = POLLIN};
+                return ::poll(&wake, 1, 0) == 0;
+            });
+            settle(held.socket);
+            /* Published together, so that one pass names them all. */
             auto& guest = held.guest;
             (void)guest.place(transferHost3d(GpuCommand::transferFromHost3d, heldContextId, 11));
             (void)guest.place(submitOf(heldContextId, heldFenceId, {virglCommand(8, 0), virglCommand(9, 0)}));
