@@ -1918,7 +1918,7 @@ void theRunsEndClosesTheSuspendSocket()
 struct StressCounts final {
 	std::uint64_t suspends {0};
 	std::uint64_t wakes {0};
-	std::uint64_t others {0};
+	std::uint64_t trims {0};
 	/* Left on the console by the close of an earlier reply's socket, and
 	 * taken between requests. */
 	std::uint64_t resetsBetweenRequests {0};
@@ -1953,8 +1953,9 @@ void serveStress(int server, const std::atomic_bool &done,
 			require(sendReply(server, client, length, 0U, "running"));
 			++counts.wakes;
 		} else {
+			require(command == "trim on", "heard " + command);
 			require(sendReply(server, client, length, 0U, "on"));
-			++counts.others;
+			++counts.trims;
 		}
 		answered.fetch_add(1U);
 	}
@@ -1970,12 +1971,13 @@ std::size_t openDescriptors()
 
 /*
  * Suspend and resume in a loop against a console served on its own thread,
- * with another request in between, for a few seconds. No reset is pending where
- * the guest looks for a wake, every suspend and wake is answered, and nothing
- * the suspends kept stays open.
+ * with other requests in between, for a few seconds. No reset is pending where
+ * the guest looks for a wake, every request is answered, and nothing the
+ * suspends kept stays open.
  *
- * One thread makes every call, and each starts once the console is done with
- * the one before, so that what it counted belongs to that request.
+ * One thread makes every call, each call waits for its reply, and the next one
+ * starts once the console is done with it, so that every reply is checked
+ * against the request it belongs to.
  */
 void suspendCyclesAmongOtherRequests()
 {
@@ -2001,25 +2003,34 @@ void suspendCyclesAmongOtherRequests()
 		const auto suspension = ::uml::device::suspend_guest();
 		settled();
 		require(suspension == ::uml::device::GuestSuspension::system);
-		require(::uml::device::set_guest_page_cache_trim(true) ==
-			::uml::device::GuestRequest::done);
-		settled();
+		/* Another caller's request while the suspend's socket is kept. */
+		if (cycles % 2U == 0U) {
+			require(::uml::device::set_guest_page_cache_trim(true) ==
+				::uml::device::GuestRequest::done);
+			settled();
+		}
 		require(::uml::device::resume_guest(suspension) ==
 			::uml::device::GuestRequest::done);
 		settled();
+		/* And one with no socket kept. */
+		if (cycles % 3U == 0U) {
+			require(::uml::device::wake_guest());
+			settled();
+		}
 		++cycles;
 	}
 	done.store(true);
 	console.join();
-	std::printf("cycles=%llu suspends=%llu wakes=%llu others=%llu "
+	std::printf("cycles=%llu suspends=%llu wakes=%llu trims=%llu "
 		"resets-between=%llu resets-after-suspended=%llu\n",
 		static_cast<unsigned long long>(cycles),
 		static_cast<unsigned long long>(counts.suspends),
 		static_cast<unsigned long long>(counts.wakes),
-		static_cast<unsigned long long>(counts.others),
+		static_cast<unsigned long long>(counts.trims),
 		static_cast<unsigned long long>(counts.resetsBetweenRequests),
 		static_cast<unsigned long long>(counts.resetsAfterSuspended));
 	require(cycles > 0U && counts.suspends == cycles);
+	require(answered.load() == requests, "a request too many was sent");
 	require(counts.resetsAfterSuspended == 0U,
 		"a suspend's socket closed during the guest's reply");
 	require(openDescriptors() == descriptors, "a descriptor was left open");
