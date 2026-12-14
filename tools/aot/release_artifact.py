@@ -211,7 +211,13 @@ def generator_changes(description: dict, repo: Path) -> list[str]:
 
 
 def release_identity(release: Path) -> dict:
-    """What a release states that an artifact binds to."""
+    """What a release states that an artifact binds to. Where the release records
+    the digests of its partitions, its layout must state the recorded ones."""
+    android = str(repository_root() / "android/lineage-24/tools")
+    if android not in sys.path:
+        sys.path.append(android)
+    import android_image
+
     manifest_path = release / "release-manifest.json"
     layout_path = release / "guest/partition-layout.json"
     manifest = load_json(manifest_path)
@@ -226,6 +232,9 @@ def release_identity(release: Path) -> dict:
     ]
     if len(partitions) != 1 or not SHA256_RE.match(str(partitions[0].get("sha256"))):
         fail(f"{layout_path}: no system partition digest")
+    record = android_image.manifest_partition_record(manifest, ArtifactError)
+    if record is not None:
+        android_image.check_layout_record(layout_path.read_bytes(), record, ArtifactError)
     return {
         "release_id": release_id,
         "directory_name": manifest.get("directory_name"),

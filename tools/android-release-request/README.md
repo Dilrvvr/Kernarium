@@ -3,11 +3,12 @@
 The sealed request uses an invocation-bound signing gate, durable run
 records and operator settlement for interrupted runs. It checks the frozen
 producer and proves that each selected key matches a public identity from the
-accepted earlier release before transfer. The system partition has a tracked
-digest, while vendor, product, and system_ext are verified against the release
-layout and a byte-for-byte match of the operator and builder copies, a
-consistency check without a tracked pin. A later publisher must pin every
-partition digest in the release manifest.
+accepted earlier release before transfer. Where that release has manifest schema 9
+or later, every system disk partition is compared with its
+[release record](../../android/lineage-24/README.md#release-installation). Under
+an older one the system partition has a tracked digest, while vendor, product,
+and system_ext are verified against the release layout and a byte-for-byte match
+of the operator and builder copies, a consistency check without a tracked pin.
 
 These source members are staged with a release's frozen input manifests and
 build and comparison payloads. The staged request's `dry-check.sh` verifies

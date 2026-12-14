@@ -649,6 +649,10 @@ marked `input` in [`support/release/input-paths.tsv`](support/release/input-path
 `metadata/accepted-release.env` selects the reviewed release without builder
 paths, and [`scripts/check-embedded-artifacts.py`](../../scripts/check-embedded-artifacts.py)
 verifies it against archived commits.
+From manifest schema 9 the release record and the accepted descriptor hold the
+SHA-256 of every system disk partition, and each comparison of a release with
+them refuses a missing, extra or different partition; an older release holds
+none and only its own older descriptor accepts it.
 
 Install a reviewed release on the workstation:
 

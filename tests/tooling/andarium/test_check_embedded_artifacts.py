@@ -18,6 +18,7 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import atexit  # noqa: E402
 import gzip
 import hashlib
 import importlib.util
@@ -264,10 +265,12 @@ class Fixture:
         kernel_tree: str = TREE,
         release_id: str = RELEASE_ID,
         root: str | None = None,
+        partitions: str | None = None,
     ) -> None:
         """The accepted descriptors, committed. `root` is the root record digest a schema 8
         descriptor binds (a digest, or "none"); without it a schema 8 descriptor binds nothing."""
         trees = self.trees if trees is None else trees
+        self.schema = schema
         lines = [
             f"LINEAGE24_ACCEPTED_SCHEMA={schema}",
             f"LINEAGE24_ACCEPTED_RELEASE_ID='{release_id}'",
@@ -277,6 +280,8 @@ class Fixture:
             lines.append(f"LINEAGE24_ACCEPTED_INPUT_TREES='{release_inputs.render_trees(trees)}'")
         if root is not None:
             lines.append(f"LINEAGE24_ACCEPTED_ROOT_RECORD_SHA256='{root}'")
+        if partitions is not None:
+            lines.append(f"LINEAGE24_ACCEPTED_PARTITION_DIGESTS='{partitions}'")
         write(self.repo, DESCRIPTOR, "\n".join(lines) + "\n")
         write(
             self.repo,
@@ -372,6 +377,7 @@ class Fixture:
         trees = self.trees if trees is None else trees
         manifest = {
             "acceptance": "accepted",
+            "schema_version": self.schema,
             "release_id": release_id,
             "outer": {"revision": "c" * 40, "dirty": False, "input_trees": trees},
         }
@@ -483,6 +489,192 @@ class Fixture:
             text=True,
             timeout=120,
         )
+
+
+DISK_FIXTURE = REPOSITORY / "tests/support/android/android_release_fixture.py"
+_REAL_RELEASE: list[Path] = []
+
+
+def real_release() -> Path:
+    """A real system disk with every partition, its layout and command line, made once."""
+    if not _REAL_RELEASE:
+        scratch = Path(tempfile.mkdtemp(prefix="record-template."))
+        atexit.register(shutil.rmtree, scratch, ignore_errors=True)
+        subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(DISK_FIXTURE),
+                "--android-root",
+                str(REPOSITORY / "android/lineage-24"),
+                "--output",
+                str(scratch),
+            ],
+            check=True,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+        )
+        _REAL_RELEASE.append(scratch / "release")
+    return _REAL_RELEASE[0]
+
+
+class PartitionRecordTests(unittest.TestCase):
+    """A release whose accepted descriptor binds its partitions is checked partition
+    by partition: the records, the layouts and the staged disk."""
+
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.fixture = Fixture(self.root)
+        repo = self.fixture.repo
+        layout = json.loads((real_release() / "guest/partition-layout.json").read_text())
+        self.record = {p["name"]: p["sha256"] for p in layout["system_disk"]["partitions"]}
+        self.accept()
+        self.installed = (
+            repo / ".build/android/releases" / f"lineage24-mainline6.18-4k-{RELEASE_ID}"
+        )
+        self.staged = repo / ".build/andarium-system"
+        for directory in (self.installed, self.staged):
+            shutil.rmtree(directory, ignore_errors=True)
+            shutil.copytree(real_release(), directory)
+            self.write_manifest(directory)
+        self.app = self.fixture.package()
+
+    def accept(self, schema: int = 9, record: dict | None = None, line: bool = True) -> None:
+        bound = " ".join(f"{n}={d}" for n, d in sorted((record or self.record).items()))
+        self.fixture.set_descriptors(schema=schema, root="none", partitions=bound if line else None)
+
+    def manifest(self, schema: int = 9, record: dict | None = None) -> dict:
+        manifest = self.fixture.manifest()
+        manifest["schema_version"] = schema
+        if schema >= 9:
+            manifest["partitions"] = dict(self.record if record is None else record)
+        return manifest
+
+    def write_manifest(self, directory: Path, **arguments) -> None:
+        write(directory, "release-manifest.json", json.dumps(self.manifest(**arguments)))
+
+    def edit_layout(self, directory: Path, edit) -> None:
+        path = directory / "guest/partition-layout.json"
+        layout = json.loads(path.read_text())
+        edit(layout["system_disk"])
+        path.write_text(json.dumps(layout))
+
+    def repackage(self) -> None:
+        self.app = self.fixture.package()
+
+    def run_check(self):
+        return self.fixture.run(app=True)
+
+    def passes(self, result) -> None:
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def fails(self, result, *needles: str) -> None:
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for needle in needles:
+            self.assertIn(needle, result.stderr)
+
+    def test_a_recorded_release_passes(self) -> None:
+        self.passes(self.run_check())
+
+    def test_a_partition_changed_in_every_copy_of_the_disk_fails(self) -> None:
+        # The disk's digest moved with its bytes in the installed release, the staged
+        # one and the packaged one; only the recorded partition digests did not.
+        for directory in (self.installed, self.staged):
+            disk = directory / "guest/system.img"
+            layout = json.loads((directory / "guest/partition-layout.json").read_text())
+            start = next(
+                p["start_bytes"]
+                for p in layout["system_disk"]["partitions"]
+                if p["name"] == "vendor"
+            )
+            data = bytearray(disk.read_bytes())
+            data[start + 11] ^= 0x5A
+            disk.write_bytes(bytes(data))
+            digest = hashlib.sha256(bytes(data)).hexdigest()
+            self.edit_layout(directory, lambda system, digest=digest: system.update(sha256=digest))
+        self.repackage()
+        self.fails(self.run_check(), "does not hash to its partition layout", "vendor")
+
+    def test_a_staged_layout_that_names_other_digests_fails(self) -> None:
+        self.edit_layout(
+            self.staged,
+            lambda system: system["partitions"][3].update(sha256="a" * 64),
+        )
+        self.repackage()
+        self.fails(self.run_check(), "has a partition layout that differs from its record")
+
+    def test_a_staged_layout_that_follows_a_changed_disk_fails(self) -> None:
+        # The installed layout keeps the recorded digests over a disk that no longer
+        # hashes to them; the staged layout states what the disk holds. Only the
+        # comparison of the staged layout with the record can refuse.
+        disk = self.installed / "guest/system.img"
+        layout = json.loads((self.installed / "guest/partition-layout.json").read_text())
+        vendor = next(p for p in layout["system_disk"]["partitions"] if p["name"] == "vendor")
+        data = bytearray(disk.read_bytes())
+        data[vendor["start_bytes"] + 11] ^= 0x5A
+        digest = hashlib.sha256(bytes(data)).hexdigest()
+        start = vendor["start_bytes"]
+        changed = hashlib.sha256(bytes(data[start : start + vendor["size_bytes"]])).hexdigest()
+        for directory in (self.installed, self.staged):
+            (directory / "guest/system.img").write_bytes(bytes(data))
+            self.edit_layout(directory, lambda system, digest=digest: system.update(sha256=digest))
+        self.edit_layout(
+            self.staged,
+            lambda system: next(p for p in system["partitions"] if p["name"] == "vendor").update(
+                sha256=changed
+            ),
+        )
+        self.repackage()
+        self.fails(self.run_check(), "has a partition layout that differs from its record")
+
+    def test_a_record_the_descriptor_does_not_bind_fails(self) -> None:
+        other = {**self.record, "product": "a" * 64}
+        self.write_manifest(self.staged, record=other)
+        self.repackage()
+        self.fails(self.run_check(), "records partitions the accepted descriptor does not bind")
+        self.write_manifest(self.staged)
+        self.write_manifest(self.installed, record=other)
+        self.repackage()
+        self.fails(self.run_check(), "records partitions the accepted descriptor does not bind")
+
+    def test_a_record_that_lacks_a_partition_fails(self) -> None:
+        for name in self.record:
+            with self.subTest(name):
+                lacking = {key: value for key, value in self.record.items() if key != name}
+                self.write_manifest(self.installed, record=lacking)
+                self.fails(self.run_check(), f"missing: {name}")
+
+    def test_an_installed_layout_that_differs_from_its_record_fails(self) -> None:
+        self.edit_layout(
+            self.installed,
+            lambda system: system["partitions"].pop(),
+        )
+        self.fails(self.run_check(), "the partition layout lacks odm")
+
+    def test_the_release_and_the_descriptor_are_of_one_schema(self) -> None:
+        self.accept(schema=8, line=False)
+        self.write_manifest(self.installed)
+        self.fails(self.run_check(), "admits no partition digests")
+        self.accept(schema=9)
+        for directory in (self.installed, self.staged):
+            self.write_manifest(directory, schema=8)
+        self.repackage()
+        self.fails(self.run_check(), "but the release is 8")
+
+    def test_an_older_descriptor_accepts_only_its_own_schema(self) -> None:
+        self.accept(schema=8, line=False)
+        # Accepting reinstalls a stand-in release; the check below wants the real one.
+        shutil.copytree(self.staged, self.installed, dirs_exist_ok=True)
+        for version in (8, 7, 8.0, 9.0, "8", None):
+            with self.subTest(version=version):
+                for directory in (self.installed, self.staged):
+                    manifest = {**self.manifest(schema=8), "schema_version": version}
+                    write(directory, "release-manifest.json", json.dumps(manifest))
+                self.repackage()
+                if type(version) is int and version == 8:
+                    self.passes(self.run_check())
+                else:
+                    self.fails(self.run_check(), "the accepted descriptor is schema 8")
 
 
 class CheckTests(unittest.TestCase):
