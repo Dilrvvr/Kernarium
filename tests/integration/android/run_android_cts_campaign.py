@@ -42,6 +42,7 @@ usage: run_android_cts_campaign.py --output DIR --cts DIR [--release DIR] [--gue
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import functools
 import hashlib
 import json
@@ -393,10 +394,11 @@ class Worker(threading.Thread):
 
     def fits(self, guest: cts_guest.Guest, job: cts_plan.Job) -> bool:
         """Whether a running guest is one the job can use as it is."""
-        return True
+        return guest.spec.memory == job.get("memory", self.spec.memory)
 
     def new_guest(self, directory: pathlib.Path, job: cts_plan.Job) -> cts_guest.Guest:
-        return cts_guest.Guest(self.spec, directory, job["aot"], self.campaign.note)
+        spec = dataclasses.replace(self.spec, memory=job.get("memory", self.spec.memory))
+        return cts_guest.Guest(spec, directory, job["aot"], self.campaign.note)
 
     def refused(self, error: Exception) -> dict[str, Any] | None:
         """The attempt of a job that a failed start leaves NOT RUN, None when
@@ -708,7 +710,11 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
     )
     parser.add_argument("--guests", type=int, default=1, help="guests at once on this host")
     parser.add_argument("--cpus", type=int, default=10, help="vCPUs of each guest")
-    parser.add_argument("--memory", default="8G", help="memory of each guest")
+    parser.add_argument(
+        "--memory",
+        default="4G",
+        help="memory of each Mac guest, unless a module's row states its own",
+    )
     parser.add_argument("--guest-wrapper", default=env.get("UML_ANDROID_CTS_GUEST_WRAPPER", ""))
     parser.add_argument(
         "--label", default="android-cts", help="the guests' labels are this and a number"
@@ -899,9 +905,12 @@ def describe_plan(options: argparse.Namespace, suite: cts_list.Suite, release: s
         f"{len(modules)} module rows in {len(jobs)} jobs, ahead-of-time component "
         f"{'off' if options.without_aot else 'on'}",
     ]
+    reasons = {module.key: module.memory_reason for module in modules}
     for job in jobs:
         names = ", ".join(unit["key"] for unit in job["units"])
         own = " own-guest" if job["own_guest"] else ""
+        if "memory" in job:
+            own += f", {job['memory']}: {reasons[job['units'][0]['key']]}"
         lines.append(f"  {job['where']:13} {job['id']}: {names} ({job['minutes']} min{own})")
     for place in sorted({job["where"] for job in jobs}):
         here = [job for job in jobs if job["where"] == place]

@@ -350,6 +350,11 @@ def test_the_console_is_read_from_the_capture_the_run_holds(suite) -> None:
         )
 
 
+def test_the_guest_has_4_gib_unless_asked_otherwise(suite) -> None:
+    arguments = suite.build_parser().parse_args(["--console", "console.log"])
+    check(arguments.memory == "4G", f"the default guest memory is {arguments.memory}")
+
+
 def run_launch_suite(
     suite,
     directory: str,
@@ -1235,6 +1240,7 @@ def main() -> int:
     test_summary(suite)
     test_scenarios(suite)
     test_default_cpus(suite)
+    test_the_guest_has_4_gib_unless_asked_otherwise(suite)
     test_guest_is_provisioned_unless_the_wizard_is_kept(suite)
     test_power_off_kills_a_stubborn_launcher(suite)
     test_the_console_is_read_from_the_capture_the_run_holds(suite)

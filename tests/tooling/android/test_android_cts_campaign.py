@@ -67,9 +67,21 @@ def module(
     flags=(),
     filters=(),
     group_set="core",
+    memory="",
+    reason="",
 ):
     return cts_list.Module(
-        name, abi, variant, group_set, group, minutes, where, tuple(flags), tuple(filters)
+        name,
+        abi,
+        variant,
+        group_set,
+        group,
+        minutes,
+        where,
+        tuple(flags),
+        tuple(filters),
+        memory,
+        reason,
     )
 
 
@@ -231,6 +243,22 @@ class TrackedLists(unittest.TestCase):
             path.write_text(header + ("\t".join(good) + "\n") * 2)
             with self.assertRaises(cts_list.ListError):
                 cts_list.load_modules(path)
+            # A row's own memory is a size and why, on a Mac row only.
+            path.write_text(header + "\t".join([*good, "8G it needs it"]) + "\n")
+            found = cts_list.load_modules(path).modules[0]
+            self.assertEqual((found.memory, found.memory_reason), ("8G", "it needs it"))
+            device = [*good[:6], "device:camera", "camera", "-"]
+            for row in (
+                [*good, "8G"],
+                [*good, "8G "],
+                [*good, "8192M why"],
+                [*good, "why 8G"],
+                [*good, "8G why", "-"],
+                [*device, "8G why"],
+            ):
+                path.write_text(header + "\t".join(row) + "\n")
+                with self.assertRaises(cts_list.ListError, msg=row[6:]):
+                    cts_list.load_modules(path)
             known = pathlib.Path(directory) / "known.tsv"
             for line in (
                 "a\tM\tc#t\tr",
@@ -274,6 +302,24 @@ class Planner(unittest.TestCase):
                 self.assertEqual(list(share), [m for m in self.release if m in share])
         with self.assertRaises(ValueError):
             cts_plan.shard(self.release, 3, 2)
+
+    def test_a_row_s_own_memory_stays_with_every_job_of_it(self):
+        big = module("B", memory="8G", reason="it needs it")
+        jobs = cts_plan.plan_main((module("A"), big, module("C")), True)
+        # The others share a guest; the row with its own memory does not.
+        self.assertEqual(
+            [([u["module"] for u in j["units"]], j.get("memory")) for j in jobs],
+            [(["A", "C"], None), (["B"], "8G")],
+        )
+        stopped = xml_module("B", [("c#a", "fail", "wrong"), ("c#b", "SKIPPED")], done=False)
+        records = {jobs[0]["id"]: ok(), jobs[1]["id"]: ok(*parsed(xml_report(stopped)))}
+        follow = cts_plan.followups(jobs, records, {})
+        self.assertEqual({j["kind"] for j in follow}, {"continuation"})
+        jobs += follow
+        records[follow[0]["id"]] = ok(*parsed(xml_report(xml_module("B", [("c#b", "pass")]))))
+        alone = cts_plan.followups(jobs, records, {})
+        self.assertEqual({j["kind"] for j in alone}, {"solo"})
+        self.assertEqual({j["memory"] for j in follow + alone}, {"8G"})
 
 
 class Estimate(unittest.TestCase):
@@ -1097,6 +1143,15 @@ class Resume(unittest.TestCase):
             )
             self.assertIsNone(campaign.claim())
 
+    def test_guests_default_to_4_gib_and_a_row_states_its_own(self):
+        options = runner.parse_arguments(["--dry-run"])
+        self.assertEqual(options.memory, "4G")
+        rows = (module("A"), module("B", memory="8G", reason="it needs it"))
+        text = runner.describe_plan(options, cts_list.Suite("S", "1", "0" * 64, rows), "R")
+        self.assertEqual([line for line in text.splitlines() if "8G" in line], [
+            "  mac           main-002-B: B/arm64-v8a (1 min, 8G: it needs it)"
+        ])
+
     def test_the_dry_run_and_options(self):
         suite = cts_list.load_modules()
         options = runner.parse_arguments(["--dry-run", "--guests", "4"])
@@ -1291,6 +1346,18 @@ class Host(StandIns):
     def attempt(self):
         worker = self.worker()
         return worker.attempt(worker.campaign.claim())
+
+    def test_a_row_s_own_memory_gets_a_guest_of_that_size(self):
+        worker = self.worker()
+        plain = cts_plan.plan_main((module("M"),), False)[0]
+        own = cts_plan.plan_main((module("N", memory="8G", reason="why"),), False)[0]
+        for job, memory, other in ((plain, "1G", own), (own, "8G", plain)):
+            guest = worker.new_guest(self.state / "session", job)
+            self.assertEqual(guest.spec.memory, memory)
+            arguments = cts_guest.boot_arguments(guest.spec, self.state / "instance")
+            self.assertEqual(arguments[arguments.index("--memory") + 1], memory)
+            self.assertTrue(worker.fits(guest, job))
+            self.assertFalse(worker.fits(guest, other))
 
     def test_a_clean_job_passes(self):
         self.write("dropbox", "SYSTEM_BOOT (text, 319 bytes)\n")

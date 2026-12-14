@@ -101,8 +101,10 @@ def make_job(
     camera: str,
     own_guest: bool,
     aot: bool,
+    memory: str = "",
     **extra: Any,
 ) -> Job:
+    """`memory` is the guest's, "" for the campaign's."""
     return {
         "id": identifier,
         "kind": kind,
@@ -113,6 +115,7 @@ def make_job(
         "camera": camera,
         "own_guest": own_guest,
         "aot": aot,
+        **({"memory": memory} if memory else {}),
         **extra,
     }
 
@@ -121,6 +124,7 @@ def small(module: cts_list.Module) -> bool:
     return (
         module.minutes <= SMALL_MINUTES
         and not module.filters
+        and not module.memory
         and set(module.flags) <= {"no-server-config"}
     )
 
@@ -150,6 +154,7 @@ def plan_main(modules: Sequence[cts_list.Module], aot: bool) -> list[Job]:
             camera=module.camera,
             own_guest=module.own_guest,
             aot=aot,
+            memory=module.memory,
             depth=0,
         )
         jobs.append(job)
@@ -211,6 +216,7 @@ def follow_job(job: Job, name: str, units: list[dict[str, Any]], minutes: float)
         camera=job["camera"],
         own_guest=True,
         aot=job["aot"],
+        memory=job.get("memory", ""),
         depth=job["depth"] + 1,
         parent=job["id"],
     )
@@ -424,6 +430,7 @@ def alone_jobs(
                     camera=source["camera"],
                     own_guest=True,
                     aot=source["aot"] if kind == "solo" else False,
+                    memory=source.get("memory", ""),
                     tests=[list(item) for item in group],
                     round=number,
                 )

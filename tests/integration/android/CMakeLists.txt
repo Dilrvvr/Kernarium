@@ -574,7 +574,7 @@ if(UML_ANDROID_VIDEO_COLOR_PROOF_IMAGE AND TARGET uml-darwin-android17)
             ${CMAKE_CURRENT_SOURCE_DIR}/run_android_video_suspend.py
             --release ${UML_ANDROID_VIDEO_COLOR_PROOF_IMAGE} --proof-image
             --emulator $<TARGET_FILE:uml-darwin-android17>
-            --screenrecord-color --cpus 8 --memory 6G
+            --screenrecord-color --cpus 8
         LABELS guest;boot;android
         TIMEOUT 2400
         PROCESSORS 8
