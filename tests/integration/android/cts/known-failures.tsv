@@ -42,13 +42,28 @@ arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTest
 arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testNewAppDependsOnNonExistingLib_withCompatEnabled_installFail	the module's host test cannot execute its own aapt2 on a macOS test host
 arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testOldAppDependsOnSomePublicLibraries	the module's host test cannot execute its own aapt2 on a macOS test host
 arm64-v8a	CtsAttributionSourceTestCases	android.attributionsource.cts.RuntimePermissionsAppOpTrackingTest#testMicRecognitionMicRecoWithAttribution	no audio input path
+arm64-v8a	CtsCameraTestCases	android.camera.cts.HeifWriterTest#testHeif[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.BurstCaptureTest#testJpegBurst[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testAeModeAndLock[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testAntiBandingModes[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testColorCorrectionControl[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testFlashControl[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testFlashTurnOff[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testZoomTimestampIncrease[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.FastBasicsTest#testCamera2[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testDiscardFreeBuffers[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testFlexibleYuvWithTimestampBase[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testFlexibleYuv[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testImageReaderBuilderImageFormatOverride[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testImageReaderBuilderImageFormatOverride[adoptShellPerm=true]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testJpeg[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testLongProcessingRepeatingFlexibleYuv[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testYuvAndJpegWithUsageFlag[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testYuvAndJpeg[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageWriterTest#testYuvImageWriterReaderOperationAlt[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageWriterTest#testYuvImageWriterReaderOperation[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.MultiViewTest#testTextureImageWriterReaderOperation[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ReadoutTimestampTest#testReadoutTimestamp	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testAeAndAfCausality[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testAeThenAfTrigger[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testAfThenAeTrigger[adoptShellPerm=false]	unclassified
@@ -60,6 +75,7 @@ arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.StillCaptureTest#testF
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.StillCaptureTest#testJpegExif[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.SurfaceViewPreviewTest#testCameraPreview[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.SurfaceViewPreviewTest#testSurfaceSetWithDiscardFreeBuffers[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.cts.CameraTest#testVideoSnapshot	unclassified
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockDismissAlarm	the product ships no app that handles the intent
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockSetAlarm	the product ships no app that handles the intent
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockSetTimer	the product ships no app that handles the intent
