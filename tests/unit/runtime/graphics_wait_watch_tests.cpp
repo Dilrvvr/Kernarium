@@ -556,21 +556,24 @@ void the_host_probe_takes_a_queue_thread_deep_in_a_recursion()
 
 /* With more threads at a job than a record keeps, the threaded context's comes
  * first and the submit thread next, whatever order they are found in, and
- * nothing is written past what was asked for. */
+ * nothing is written past what was asked for. The threads are found in the
+ * order they start: lowest queue first, so that each later one moves a full
+ * set up, then one more that has no place in it. */
 void the_host_probe_keeps_the_first_queues_of_the_busy_threads()
 {
 	auto &probe = uml::runtime::host_graphics_probe();
 	const Staged service{"graphics-test-service", Staged::Role::waiting};
+	const Staged cache{"graphics-test:zcfq0", Staged::Role::working};
 	const Staged submit{"graphics-test:zfq0", Staged::Role::working};
 	const Staged context{"graphics-test:gdrv0", Staged::Role::working};
-	const Staged cache{"graphics-test:zcfq0", Staged::Role::working};
+	const Staged late{"graphics-test:zcfq1", Staged::Role::working};
 	std::array<Peer, uml::runtime::graphics_wait::peer_limit + 1> found{};
 	const auto kept = std::span{found}.first(
 		uml::runtime::graphics_wait::peer_limit);
 	require(within(3s,
 		[&] {
 			return probe.sample_busy_queue_threads(
-				       service.port(), kept) == 3;
+				       service.port(), kept) == 4;
 		}),
 		"not every thread at a job was counted");
 	require(found[0].queue == Queue::threaded_context &&
