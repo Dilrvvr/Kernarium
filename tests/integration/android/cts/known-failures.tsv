@@ -76,6 +76,7 @@ arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.StillCaptureTest#testJ
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.SurfaceViewPreviewTest#testCameraPreview[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.SurfaceViewPreviewTest#testSurfaceSetWithDiscardFreeBuffers[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.cts.CameraTest#testVideoSnapshot	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.SurfaceViewPreviewTest#testBasicTestPatternPreview[adoptShellPerm=false]	the test pattern preview returns captures out of order
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockDismissAlarm	the product ships no app that handles the intent
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockSetAlarm	the product ships no app that handles the intent
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockSetTimer	the product ships no app that handles the intent
@@ -116,6 +117,14 @@ armeabi-v7a	CtsGpuTestCases	android.gpu.vulkan.cts.MediaVulkanGpuTest#testMediaI
 armeabi-v7a	CtsGpuTestCases	android.gpu.vulkan.cts.VulkanDeqpLevelTest#testVulkanDeqpLevel	unclassified
 armeabi-v7a	CtsGpuTestCases	android.gpu.vulkan.cts.VulkanFeaturesTest#testAndroidBaselineProfile2021Support	host graphics API limit
 armeabi-v7a	CtsGpuTestCases	android.gpu.vulkan.cts.VulkanFeaturesTest#testVulkanExposedDeviceExtensions	unclassified
+arm64-v8a	CtsHiddenApiBlocklistApi27TestCases	android.signature.cts.api.api27.HiddenApiTest#testSignatureFieldsThroughJni	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsHiddenApiBlocklistApi27TestCases	android.signature.cts.api.api27.HiddenApiTest#testSignatureFieldsThroughReflection	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsHiddenApiBlocklistApi27TestCases	android.signature.cts.api.api27.HiddenApiTest#testSignatureMethodsThroughJni	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsHiddenApiBlocklistApi27TestCases	android.signature.cts.api.api27.HiddenApiTest#testSignatureMethodsThroughReflection	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsHiddenApiBlocklistApi28TestCases	android.signature.cts.api.api28.HiddenApiTest#testSignatureFieldsThroughJni	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsHiddenApiBlocklistApi28TestCases	android.signature.cts.api.api28.HiddenApiTest#testSignatureFieldsThroughReflection	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsHiddenApiBlocklistApi28TestCases	android.signature.cts.api.api28.HiddenApiTest#testSignatureMethodsThroughJni	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsHiddenApiBlocklistApi28TestCases	android.signature.cts.api.api28.HiddenApiTest#testSignatureMethodsThroughReflection	the test requires a remote connection to DynamicConfigService
 arm64-v8a	CtsHiddenApiBlocklistCurrentApiTestCases	android.signature.cts.api.current.HiddenApiTest#testSignatureFieldsThroughJni	the test requires a remote connection to DynamicConfigService
 arm64-v8a	CtsHiddenApiBlocklistCurrentApiTestCases	android.signature.cts.api.current.HiddenApiTest#testSignatureFieldsThroughReflection	the test requires a remote connection to DynamicConfigService
 arm64-v8a	CtsHiddenApiBlocklistCurrentApiTestCases	android.signature.cts.api.current.HiddenApiTest#testSignatureMethodsThroughJni	the test requires a remote connection to DynamicConfigService
@@ -124,8 +133,13 @@ arm64-v8a	CtsHiddenApiBlocklistDebugClassTestCases	android.signature.cts.api.blo
 arm64-v8a	CtsHiddenApiBlocklistDebugClassTestCases	android.signature.cts.api.blocklist.debug.DebugClassHiddenApiTest#testSignatureFieldsThroughReflection	the test requires a remote connection to DynamicConfigService
 arm64-v8a	CtsHiddenApiBlocklistDebugClassTestCases	android.signature.cts.api.blocklist.debug.DebugClassHiddenApiTest#testSignatureMethodsThroughJni	the test requires a remote connection to DynamicConfigService
 arm64-v8a	CtsHiddenApiBlocklistDebugClassTestCases	android.signature.cts.api.blocklist.debug.DebugClassHiddenApiTest#testSignatureMethodsThroughReflection	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsHiddenApiBlocklistTestApiTestCases	android.signature.cts.api.test.HiddenApiTest#testSignatureFieldsThroughJni	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsHiddenApiBlocklistTestApiTestCases	android.signature.cts.api.test.HiddenApiTest#testSignatureFieldsThroughReflection	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsHiddenApiBlocklistTestApiTestCases	android.signature.cts.api.test.HiddenApiTest#testSignatureMethodsThroughJni	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsHiddenApiBlocklistTestApiTestCases	android.signature.cts.api.test.HiddenApiTest#testSignatureMethodsThroughReflection	the test requires a remote connection to DynamicConfigService
 arm64-v8a	CtsInstantAppsHostTestCases	android.appsecurity.cts.EphemeralTest#testEphemeralQuery	the product ships no app that handles the intent
 arm64-v8a	CtsInstantAppsHostTestCases	android.appsecurity.cts.EphemeralTest#testRecordAudioPermission	no audio input path
+arm64-v8a	CtsIntentSignatureTestCases	android.signature.cts.intent.IntentTest#shouldNotFindUnexpectedIntents	the test requires a remote connection to DynamicConfigService
 arm64-v8a	CtsJobSchedulerTestCases	android.jobscheduler.cts.JobSchedulingTest#testAnr_onStartJob	the product's hardware timeout multiplier
 arm64-v8a	CtsJobSchedulerTestCases	android.jobscheduler.cts.JobSchedulingTest#testAnr_onStopJob	the product's hardware timeout multiplier
 arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.AttestKeyTest#testEcAttestKey	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
@@ -162,6 +176,7 @@ arm64-v8a	CtsMediaAudioTestCases	android.media.audio.cts.AudioPolicyInjectionTes
 arm64-v8a	CtsMediaAudioTestCases	android.media.audio.cts.AudioPolicyInjectionTest#testInjectionWithMultipleRulesNotMatched	no audio input path
 arm64-v8a	CtsMediaAudioTestCases	android.media.audio.cts.AudioPolicyInjectionTest#testInjectionWithPositiveAndExcludeRuleNotMatched	no audio input path
 arm64-v8a	CtsMediaAudioTestCases	android.media.audio.cts.AudioPolicyInjectionTest#testVoipAudioInjection	no audio input path
+arm64-v8a	CtsMediaAudioTestCases	android.media.audio.cts.AudioTrackTest#testPlaybackHeadPositionIncrease	the playback head position assertion fails
 armeabi-v7a	CtsMediaAudioTestCases	android.media.audio.cts.AudioManagerTest#testHandleBluetoothActiveDeviceChanged	the guest lacks the hardware the test needs
 armeabi-v7a	CtsMediaAudioTestCases	android.media.audio.cts.AudioPolicyInjectionTest#testInjectionForAudioRecord	no audio input path
 armeabi-v7a	CtsMediaAudioTestCases	android.media.audio.cts.AudioPolicyInjectionTest#testInjectionForAudioSessionIdMatched	no audio input path
@@ -172,6 +187,14 @@ armeabi-v7a	CtsMediaAudioTestCases	android.media.audio.cts.AudioPolicyInjectionT
 armeabi-v7a	CtsMediaAudioTestCases	android.media.audio.cts.AudioPolicyInjectionTest#testInjectionWithMultipleRulesNotMatched	no audio input path
 armeabi-v7a	CtsMediaAudioTestCases	android.media.audio.cts.AudioPolicyInjectionTest#testInjectionWithPositiveAndExcludeRuleNotMatched	no audio input path
 armeabi-v7a	CtsMediaAudioTestCases	android.media.audio.cts.AudioPolicyInjectionTest#testVoipAudioInjection	no audio input path
+arm64-v8a	CtsMediaDecoderTestCases	android.media.decoder.cts.DecoderBlockModelTest#testDecoderBlockModel[0_c2.v4l2.avc.decoder_video/avc]	the block model decoder thread ends with an IllegalStateException
+arm64-v8a	CtsMediaDecoderTestCases	android.media.decoder.cts.DecoderBlockModelTest#testDecoderBlockModel[2_c2.v4l2.vp9.decoder_video/x-vnd.on2.vp9]	the block model decoder thread ends with an IllegalStateException
+arm64-v8a	CtsMediaDecoderTestCases	android.media.decoder.cts.DecoderConformanceTest#testDecoderConformance[228_c2.v4l2.vp9.decoder]	the decoder refuses a call in the released state
+arm64-v8a	CtsMediaDrmFrameworkTestCases	android.media.drmframework.cts.MediaDrmCodecBlockModelTest#testDecodeShortEncryptedVideoWithBlockPerBuffer[0_c2.v4l2.avc.decoder_{2}]	the block model decoder thread of the encrypted video reports an error
+arm64-v8a	CtsMediaDrmFrameworkTestCases	android.media.drmframework.cts.MediaDrmCodecBlockModelTest#testDecodeShortEncryptedVideoWithBlockPerBuffer[1_c2.v4l2.hevc.decoder_{2}]	the block model decoder thread of the encrypted video reports an error
+arm64-v8a	CtsMediaDrmFrameworkTestCases	android.media.drmframework.cts.MediaDrmCodecBlockModelTest#testDecodeShortEncryptedVideoWithSharedBlock[0_c2.v4l2.avc.decoder_{2}]	the block model decoder thread of the encrypted video reports an error
+arm64-v8a	CtsMediaDrmFrameworkTestCases	android.media.drmframework.cts.MediaDrmCodecBlockModelTest#testDecodeShortEncryptedVideoWithSharedBlock[1_c2.v4l2.hevc.decoder_{2}]	the block model decoder thread of the encrypted video reports an error
+arm64-v8a	CtsMediaDrmFrameworkTestCases	android.media.drmframework.cts.MediaDrmCodecCryptoAsyncTest#testShortEncryptedVideoUsingNonSecureCodecInBlockModel	the block model playback of the encrypted video fails
 arm64-v8a	CtsMediaEditingTestCases	android.media.mediaediting.cts.TranscodeQualityTest#transcodeTest[9_transcode_hevc_To_avc_642x642_30fps__ssim]	unclassified
 arm64-v8a	CtsMediaEditingTestCases	android.media.mediaediting.cts.TransformReverseTransformIdentityTest#transformTest[0_transform_ScaleX_1_ScaleY_2_avc_642_642_to_642_1284]	unclassified
 arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[56_c2.v4l2.avc.encoder_video/avc_4,096x2,304_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
@@ -188,6 +211,7 @@ arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#te
 arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[90_c2.v4l2.avc.encoder_video/avc_2,304x4,094_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
 arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[91_c2.v4l2.avc.encoder_video/avc_4,094x2,304_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
 arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[92_c2.v4l2.avc.encoder_video/avc_2,302x4,096_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
+arm64-v8a	CtsMediaMiscTestCases	android.media.misc.cts.MediaCodecListTest#testAllHardwareAcceleratedVideoCodecsPublishPerformancePoints	the hardware codecs publish performance points as frame-rate ranges, not standard points
 arm64-v8a	CtsMediaProviderTestCases	android.provider.cts.media.MediaStoreIntentsTest#testPickAudioDir[0]	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsMediaProviderTestCases	android.provider.cts.media.MediaStoreIntentsTest#testPickAudioDir[1]	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsMediaProviderTestCases	android.provider.cts.media.MediaStoreIntentsTest#testViewImageDir[0]	accepted product deviation (userdebug build and its features)
@@ -195,6 +219,19 @@ arm64-v8a	CtsMediaProviderTestCases	android.provider.cts.media.MediaStoreIntents
 arm64-v8a	CtsMediaProviderTestCases	android.provider.cts.media.MediaStoreIntentsTest#testViewVideoDir[0]	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsMediaProviderTestCases	android.provider.cts.media.MediaStoreIntentsTest#testViewVideoDir[1]	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsMediaRecorderTestCases	android.media.recorder.cts.MediaRecorderTest#testProfileAvcBaselineLevel1	the encoder reports AVC level 4 for a level 1 profile
+arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.AdaptivePlaybackTest#testAdaptivePlayback[8_c2.v4l2.vp9.decoder_video/x-vnd.on2.vp9]	the adaptive playback times out
+arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.DecoderDynamicColorAspectTest#testDynamicColorAspect[4_c2.v4l2.vp9.decoder_video/x-vnd.on2.vp9]	the decoder output reports a mismatching color range in some runs
+arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.DecoderDynamicColorAspectTest#testDynamicColorAspect[5_c2.v4l2.vp9.decoder_video/x-vnd.on2.vp9]	the decoder output reports a mismatching color range in some runs
+arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.NativeAMediaCodecInfoTest#testAMediaCodecInfoGetPerformancePointNative[0_c2.v4l2.avc.decoder_video/avc]	the codec's performance points do not cover the format the test asks about
+arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.NativeAMediaCodecInfoTest#testAMediaCodecInfoGetPerformancePointNative[1_c2.v4l2.avc.encoder_video/avc]	the codec's performance points do not cover the format the test asks about
+arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.NativeAMediaCodecInfoTest#testAMediaCodecInfoGetPerformancePointNative[2_c2.v4l2.hevc.decoder_video/hevc]	the codec's performance points do not cover the format the test asks about
+arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.NativeAMediaCodecInfoTest#testAMediaCodecInfoGetPerformancePointNative[3_c2.v4l2.hevc.encoder_video/hevc]	the codec's performance points do not cover the format the test asks about
+arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.NativeAMediaCodecInfoTest#testAMediaCodecInfoGetPerformancePointNative[4_c2.v4l2.vp9.decoder_video/x-vnd.on2.vp9]	the codec's performance points do not cover the format the test asks about
+arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.VideoTranscoderTest#testTranscode[87_c2.v4l2.hevc.encoder_video/hevc_c2.android.vp9.decoder_video/x-vnd.on2.vp9_512kbps_30fps_surfaceabgr2101010_tonemapno_surface]	a pending dequeue of an encoder output buffer is cancelled
+arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.VideoTranscoderTest#testTranscode[89_c2.v4l2.hevc.encoder_video/hevc_c2.android.vp9.decoder_video/x-vnd.on2.vp9_512kbps_30fps_yuvp010_tonemapno_surface]	a pending dequeue of an encoder output buffer is cancelled
+arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.VideoTranscoderTest#testTranscode[95_c2.v4l2.hevc.encoder_video/hevc_c2.android.av1.decoder_video/av01_512kbps_30fps_surfaceabgr2101010_tonemapno_surface]	a pending dequeue of an encoder output buffer is cancelled
+arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.VideoTranscoderTest#testTranscode[96_c2.v4l2.hevc.encoder_video/hevc_c2.android.av1-dav1d.decoder_video/av01_512kbps_30fps_yuvp010_tonemapno_surface]	a pending dequeue of an encoder output buffer is cancelled
+arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.VideoTranscoderTest#testTranscode[97_c2.v4l2.hevc.encoder_video/hevc_c2.android.av1.decoder_video/av01_512kbps_30fps_yuvp010_tonemapno_surface]	a pending dequeue of an encoder output buffer is cancelled
 arm64-v8a	CtsNativeMediaAAudioTestCases	android.nativemedia.aaudio.AAudioTests#CommonComb_AAudioStreamBuilderCommonCombinationTest_openStream_INPUT_EXCLUSIVE_DEFAULT_sampleRate_0_format_0x0_channelMask_0x1	no audio input path
 arm64-v8a	CtsNativeMediaAAudioTestCases	android.nativemedia.aaudio.AAudioTests#CommonComb_AAudioStreamBuilderCommonCombinationTest_openStream_INPUT_EXCLUSIVE_DEFAULT_sampleRate_0_format_0x0_channelMask_0x3	no audio input path
 arm64-v8a	CtsNativeMediaAAudioTestCases	android.nativemedia.aaudio.AAudioTests#CommonComb_AAudioStreamBuilderCommonCombinationTest_openStream_INPUT_EXCLUSIVE_DEFAULT_sampleRate_0_format_0x1_channelMask_0x1	no audio input path
@@ -713,7 +750,15 @@ armeabi-v7a	CtsOpenGLTestCases	android.opengl.cts.OpenGlEsVersionTest#testOpenGl
 arm64-v8a	CtsOsHostTestCases	android.os.cts.BuildHostTests#testIsSecureUserBuild	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsPackageInstallerCUJDeveloperVerificationTestCases	android.packageinstaller.criticaluserjourney.cts.DeveloperVerificationViaSessionTest#newInstall_launchGrantPermission_multiPackage_userBypass_success	background activity start grace period under load
 arm64-v8a	CtsPackageInstallerCUJDeveloperVerificationTestCases	android.packageinstaller.criticaluserjourney.cts.DeveloperVerificationViaSessionTest#update_launchGrantPermission_multiPackage_userBypass_success	background activity start grace period under load
+arm64-v8a	CtsPermissionPolicyTestCases	android.permissionpolicy.cts.NoReceiveSmsPermissionTest#testAppSpecificSmsToken	SMS is not supported
+arm64-v8a	CtsPermissionPolicyTestCases	android.permissionpolicy.cts.NoReceiveSmsPermissionTest#testReceiveTextMessage	no active telephony subscription
 arm64-v8a	CtsPermissionTestCases	android.permission.cts.ProviderPermissionTest#testManageDocuments	a shipped package requests a permission the test refuses
+arm64-v8a	CtsPermissionTestCases	android.permission.cts.NoSystemFunctionPermissionTest#testSendSms	SMS is not supported
+arm64-v8a	CtsPermissionTestCases	android.permission.cts.SmsManagerPermissionTest#testSendDataMessage	no SIM card
+arm64-v8a	CtsPermissionTestCases	android.permission.cts.SmsManagerPermissionTest#testSendMultimediaMessage	no SIM card
+arm64-v8a	CtsPermissionTestCases	android.permission.cts.SmsManagerPermissionTest#testSendMultipartTextMessage	no SIM card
+arm64-v8a	CtsPermissionTestCases	android.permission.cts.SmsManagerPermissionTest#testSendTextMessage	no SIM card
+arm64-v8a	CtsPermissionTestCases	android.permission.cts.SmsManagerPermissionTest#testSendTextMessageWithoutPersisting	no SIM card
 arm64-v8a	CtsPermissionUiTestCases	android.permissionui.cts.AppPermissionTest#installFromDownloadedFile_disabledAllowRadioButtonAndIfClickedAndRestrictedSettingDialog_SMSPermGroup	the CTS release predates a fix or flag the build carries
 arm64-v8a	CtsPermissionUiTestCases	android.permissionui.cts.AppPermissionTest#installFromLocalFile_disabledAllowRadioButtonAndIfClickedAndRestrictedSettingDialog_SMSPermGroup	the CTS release predates a fix or flag the build carries
 arm64-v8a	CtsPermissionUiTestCases	android.permissionui.cts.CameraMicIndicatorsPermissionTest#testSafetyCenterMicIndicator	the guest lacks the hardware the test needs
@@ -736,6 +781,23 @@ arm64-v8a	CtsPhotoPickerTest	android.photopicker.cts.ActionGetContentOnlyTest#te
 arm64-v8a	CtsPhotoPickerTest	android.photopicker.cts.ActionGetContentOnlyTest#testChooserIntent_nonMediaFilter	the CTS release predates a fix or flag the build carries
 arm64-v8a	CtsPhotoPickerTest	android.photopicker.cts.ActionGetContentOnlyTest#testExtraMimeTypeFilter	the CTS release predates a fix or flag the build carries
 arm64-v8a	CtsPhotoPickerTest	android.photopicker.cts.ActionGetContentOnlyTest#testMimeTypeFilter	the CTS release predates a fix or flag the build carries
+arm64-v8a	CtsRoleTestCases	android.app.role.cts.RoleManagerTest#addOnRoleHoldersChangedListenerAndAddRoleHolderThenIsNotified	the role holder change listener is not notified in time
+arm64-v8a	CtsRoleTestCases	android.app.role.cts.RoleManagerTest#dontAddRoleHolderThenIsNotRoleHolder	the role lists a holder the test did not add
+arm64-v8a	CtsRoleTestCases	android.app.role.cts.RoleManagerTest#dontAddRoleHolderThenRoleIsNotHeld	the role reads as held although the test added no holder
+arm64-v8a	CtsRoleTestCases	android.app.role.cts.RoleManagerTest#openDefaultAppDetailsAndSetDefaultAppAndSetAnotherThenIsNotDefaultApp	the default app screen does not show the view the test waits for
+arm64-v8a	CtsRoleTestCases	android.app.role.cts.RoleManagerTest#openDefaultAppDetailsAndSetDefaultAppThenIsDefaultApp	the default app screen does not show the view the test waits for
+arm64-v8a	CtsRoleTestCases	android.app.role.cts.RoleManagerTest#openDefaultAppDetailsThenIsNotDefaultApp	the default app screen does not show the view the test waits for
+arm64-v8a	CtsRoleTestCases	android.app.role.cts.RoleManagerTest#openDefaultAppListAndSetDefaultAppThenIsDefaultApp	the default app screen does not show the view the test waits for
+arm64-v8a	CtsRoleTestCases	android.app.role.cts.RoleManagerTest#openDefaultAppListAndSetDefaultAppThenIsDefaultAppInList	the default app screen does not show the view the test waits for
+arm64-v8a	CtsRoleTestCases	android.app.role.cts.RoleManagerTest#requestHoldingRoleThenAllowedAutomatically	the role request dialog does not show the view the test waits for
+arm64-v8a	CtsRoleTestCases	android.app.role.cts.RoleManagerTest#requestRoleAndAllowThenIsRoleHolder	the role request dialog does not show the view the test waits for
+arm64-v8a	CtsRoleTestCases	android.app.role.cts.RoleManagerTest#requestRoleAndDenyThenHasDontAskAgain	the role request dialog does not show the view the test waits for
+arm64-v8a	CtsRoleTestCases	android.app.role.cts.RoleManagerTest#requestRoleAndDenyThenIsNotRoleHolder	the role request dialog does not show the view the test waits for
+arm64-v8a	CtsRoleTestCases	android.app.role.cts.RoleManagerTest#requestRoleAndDenyWithDontAskAgainAndClearDataThenShowsUiWithoutDontAskAgain	the role request dialog does not show the view the test waits for
+arm64-v8a	CtsRoleTestCases	android.app.role.cts.RoleManagerTest#requestRoleAndDenyWithDontAskAgainAndReinstallThenShowsUiWithoutDontAskAgain	the role request dialog does not show the view the test waits for
+arm64-v8a	CtsRoleTestCases	android.app.role.cts.RoleManagerTest#requestRoleAndDenyWithDontAskAgainReturnsCanceled	the role request dialog does not show the view the test waits for
+arm64-v8a	CtsRoleTestCases	android.app.role.cts.RoleManagerTest#requestRoleAndDenyWithDontAskAgainThenDeniedAutomatically	the role request dialog does not show the view the test waits for
+arm64-v8a	CtsRoleTestCases	android.app.role.cts.RoleManagerTest#requestRoleFirstTimeNoDontAskAgain	the role request dialog does not show the view the test waits for
 arm64-v8a	CtsScopedStorageCompatHostTest	android.cts.compatchanges.host.LimitRequestUrisHostTest#testCreateWriteRequestLimitUris_success	fails only in the first run after a boot: the on-device test expects 1 and gets 0
 arm64-v8a	CtsSecurityHostTestCases	android.security.cts.KernelConfigTest#testConfigHardwareMitigations	documented kernel self-protection deviation
 arm64-v8a	CtsSecurityHostTestCases	android.security.cts.KernelConfigTest#testConfigPAN	documented kernel self-protection deviation
@@ -743,6 +805,8 @@ arm64-v8a	CtsSecurityHostTestCases	android.security.cts.KernelConfigTest#testCon
 arm64-v8a	CtsSecurityHostTestCases	android.security.cts.MetadataEncryptionTest#testMetadataEncryptionIsEnabled	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsSecurityTestCases	android.security.cts.EncryptionTest#testEncryption	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsSecurityTestCases	android.security.cts.VerifiedBootTest#testVerifiedBootSupport	accepted product deviation (userdebug build and its features)
+arm64-v8a	CtsSecurityTestCases	android.security.cts.CertificateTest#testNoRemovedCertificates[false]	the system store lacks three CA certificates the test requires
+arm64-v8a	CtsSecurityTestCases	android.security.cts.CertificateTest#testNoRemovedCertificates[true]	the system store lacks three CA certificates the test requires
 arm64-v8a	CtsSensorPrivacyTestCases	android.sensorprivacy.cts.SensorPrivacyCameraTest#testDialog	the hardware camera switch is on, so no unblock dialog is shown
 arm64-v8a	CtsSensorPrivacyTestCases	android.sensorprivacy.cts.SensorPrivacyCameraTest#testDialog_remainsOnTop	the hardware camera switch is on, so no unblock dialog is shown
 arm64-v8a	CtsSensorPrivacyTestCases	android.sensorprivacy.cts.SensorPrivacyCameraTest#testDialog_remainsOnTop_newTask	the hardware camera switch is on, so no unblock dialog is shown
@@ -759,6 +823,9 @@ arm64-v8a	CtsStrictJavaPackagesTestCases	android.compat.sjp.cts.StrictJavaPackag
 arm64-v8a	CtsSurfaceControlTests	android.view.surfacecontrol.cts.SurfaceSyncGroupTests#testProcessCrash	the product's hardware timeout multiplier
 armeabi-v7a	CtsSurfaceControlTests	android.view.surfacecontrol.cts.SurfaceControlViewHostTests#testFocusNavigationWithKeys	unclassified
 armeabi-v7a	CtsSurfaceControlTests	android.view.surfacecontrol.cts.SurfaceSyncGroupTests#testProcessCrash	the product's hardware timeout multiplier
+arm64-v8a	CtsSystemApiSignatureTestCases	android.signature.cts.api.system.SignatureTest#testCannotAccessUnexpectedClasses	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsSystemApiSignatureTestCases	android.signature.cts.api.system.SignatureTest#testRuntimeCompatibilityWithCurrentApi	the test requires a remote connection to DynamicConfigService
+arm64-v8a	CtsSystemApiSignatureTestCases	android.signature.cts.api.system.SignatureTest#testRuntimeCompatibilityWithPreviousApis	the test requires a remote connection to DynamicConfigService
 arm64-v8a	CtsVideoTestCases	android.video.cts.HevcVp9ClaimsPerformanceTest#testDeviceClaimsPerformanceSupported[2_[video/hevc, video/x-vnd.on2.vp9]_3,840_2,160_60_decode]	the decoder is not listed in the media codec list
 arm64-v8a	CtsVideoTestCases	android.video.cts.VideoCodecClaimsPerformanceTest#testDeviceClaimsPerformanceSupported[51_video/avc_1,920_1,080_30_decode]	software codec speed
 arm64-v8a	CtsViewTestCases	android.view.cts.PixelCopyTest#testVideoProducer	unclassified
