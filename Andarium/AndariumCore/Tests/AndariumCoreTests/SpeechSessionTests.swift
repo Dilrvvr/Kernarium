@@ -295,6 +295,26 @@ struct SpeechSessionTests {
         #expect(!rig.closed)
     }
 
+    /// A start takes three ranges. When the cap leaves out a word, the words after it
+    /// at that sample stay out too, or the guest would resume past it.
+    @Test func aCappedWordTakesItsSharedPositionWithIt() throws {
+        let rig = Environment()
+        let session = try paired(rig)
+        try speak(1, session, text: "one two three four")
+        rig.sent.removeAll()
+        for sample: UInt32 in [10, 20, 30, 40] { rig.fake.emit(.word(start: 4, end: 7, sample: sample)) }
+        rig.fake.emit(.word(start: 8, end: 13, sample: 40))
+        // An earlier word at that sample and any word at a later one still go out.
+        rig.fake.emit(.word(start: 0, end: 3, sample: 40))
+        rig.fake.emit(.word(start: 8, end: 13, sample: 50))
+        rig.fake.emit(.word(start: 14, end: 18, sample: 60))
+        #expect(rig.sent.map(\.body) == [
+            .range(start: 4, end: 7, sample: 10), .range(start: 4, end: 7, sample: 20),
+            .range(start: 4, end: 7, sample: 30), .range(start: 0, end: 3, sample: 40),
+            .range(start: 8, end: 13, sample: 50), .range(start: 14, end: 18, sample: 60),
+        ])
+    }
+
     /// A guest restart closes the session at any point of an utterance: before its
     /// first sample, inside a word, or after the last word's start.
     @Test(arguments: [0, 2, 4], [false, true])
