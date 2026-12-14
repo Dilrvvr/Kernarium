@@ -917,8 +917,12 @@ class GpuGuestSafetyTests(unittest.TestCase):
             self.assertEqual(bytes(received), b"READY\nLAST\nTAIL\n")
 
     def test_serial_socket_finishes_its_output_while_the_client_reads(self) -> None:
-        # More than the socket's buffers hold.
-        output = bytes(run_gpu_guest.MAX_SERIAL_CLIENT_BACKLOG)
+        # More than the socket's buffers hold, in numbered words, so that bytes
+        # sent twice or out of order show.
+        output = b"".join(
+            number.to_bytes(4, "little")
+            for number in range(run_gpu_guest.MAX_SERIAL_CLIENT_BACKLOG // 4)
+        )
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "serial.sock"
             with (
@@ -929,11 +933,20 @@ class GpuGuestSafetyTests(unittest.TestCase):
                 client.connect(str(path))
                 serial.accept(output)
 
-                # A client that reads nothing is left at the bound.
-                left = threading.Thread(target=serial.finish_output, args=(0.05,), daemon=True)
+                # A client that reads nothing is left at the bound, without an error.
+                errors: list[BaseException] = []
+
+                def leave() -> None:
+                    try:
+                        serial.finish_output(0.05)
+                    except BaseException as error:
+                        errors.append(error)
+
+                left = threading.Thread(target=leave, daemon=True)
                 left.start()
                 left.join(timeout=WEDGE_BOUND_SECONDS)
                 self.assertFalse(left.is_alive())
+                self.assertEqual(errors, [])
                 self.assertTrue(serial.output)
 
                 received = bytearray()
@@ -948,6 +961,7 @@ class GpuGuestSafetyTests(unittest.TestCase):
                 self.assertEqual(len(serial.output), 0)
                 reader.join(timeout=WEDGE_BOUND_SECONDS)
                 self.assertEqual(len(received), len(output))
+                self.assertTrue(received == output, "the client got other bytes than were queued")
 
     def test_serial_socket_refuses_to_replace_an_existing_path(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
