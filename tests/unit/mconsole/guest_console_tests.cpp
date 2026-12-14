@@ -1914,6 +1914,119 @@ void theRunsEndClosesTheSuspendSocket()
 	require(watched.closed(), "the run's end left the socket open");
 }
 
+/* What the console of the stress heard and saw. */
+struct StressCounts final {
+	std::uint64_t suspends {0};
+	std::uint64_t wakes {0};
+	std::uint64_t others {0};
+	/* Left on the console by the close of an earlier reply's socket, and
+	 * taken between requests. */
+	std::uint64_t resetsBetweenRequests {0};
+	/* Pending right after "suspended", where a suspended guest's wake check
+	 * looks: the close of the suspend's socket raced the send. */
+	std::uint64_t resetsAfterSuspended {0};
+};
+
+/* A guest's console that answers in turn, on one thread. `answered` counts the
+ * requests it is done with. */
+void serveStress(int server, const std::atomic_bool &done,
+	std::atomic<std::uint64_t> &answered, StressCounts &counts)
+{
+	sockaddr_un client {};
+	socklen_t length {};
+	while (!done.load()) {
+		pollfd waiting {server, POLLIN, 0};
+		if (::poll(&waiting, 1, 20) <= 0)
+			continue;
+		if (uml::testing::takeLeftReset(server)) {
+			++counts.resetsBetweenRequests;
+			continue;
+		}
+		length = sizeof(client);
+		const auto command = receiveRequest(server, client, length);
+		if (command == "suspend") {
+			require(sendReply(server, client, length, 0U, "suspended"));
+			if (uml::testing::takeLeftReset(server))
+				++counts.resetsAfterSuspended;
+			++counts.suspends;
+		} else if (command == "wake") {
+			require(sendReply(server, client, length, 0U, "running"));
+			++counts.wakes;
+		} else {
+			require(sendReply(server, client, length, 0U, "on"));
+			++counts.others;
+		}
+		answered.fetch_add(1U);
+	}
+}
+
+std::size_t openDescriptors()
+{
+	std::size_t count = 0U;
+	for (int descriptor = 0; descriptor < 1024; ++descriptor)
+		count += ::fcntl(descriptor, F_GETFD) != -1;
+	return count;
+}
+
+/*
+ * Suspend and resume in a loop against a console served on its own thread,
+ * with another request in between, for a few seconds. No reset is pending where
+ * the guest looks for a wake, every suspend and wake is answered, and nothing
+ * the suspends kept stays open.
+ *
+ * One thread makes every call, and each starts once the console is done with
+ * the one before, so that what it counted belongs to that request.
+ */
+void suspendCyclesAmongOtherRequests()
+{
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	const auto descriptors = openDescriptors();
+	StressCounts counts;
+	std::atomic_bool done {false};
+	std::atomic<std::uint64_t> answered {0};
+	std::thread console {serveStress, server, std::cref(done),
+		std::ref(answered), std::ref(counts)};
+	std::uint64_t requests = 0U;
+	const auto settled = [&] {
+		++requests;
+		require(waitUntil([&] { return answered.load() >= requests; },
+			std::chrono::seconds {10},
+			std::chrono::steady_clock::duration::zero()),
+			"the console did not answer");
+	};
+	const auto until = std::chrono::steady_clock::now() + std::chrono::seconds {5};
+	std::uint64_t cycles = 0U;
+	while (cycles < 100000U && std::chrono::steady_clock::now() < until) {
+		const auto suspension = ::uml::device::suspend_guest();
+		settled();
+		require(suspension == ::uml::device::GuestSuspension::system);
+		require(::uml::device::set_guest_page_cache_trim(true) ==
+			::uml::device::GuestRequest::done);
+		settled();
+		require(::uml::device::resume_guest(suspension) ==
+			::uml::device::GuestRequest::done);
+		settled();
+		++cycles;
+	}
+	done.store(true);
+	console.join();
+	std::printf("cycles=%llu suspends=%llu wakes=%llu others=%llu "
+		"resets-between=%llu resets-after-suspended=%llu\n",
+		static_cast<unsigned long long>(cycles),
+		static_cast<unsigned long long>(counts.suspends),
+		static_cast<unsigned long long>(counts.wakes),
+		static_cast<unsigned long long>(counts.others),
+		static_cast<unsigned long long>(counts.resetsBetweenRequests),
+		static_cast<unsigned long long>(counts.resetsAfterSuspended));
+	require(cycles > 0U && counts.suspends == cycles);
+	require(counts.resetsAfterSuspended == 0U,
+		"a suspend's socket closed during the guest's reply");
+	require(openDescriptors() == descriptors, "a descriptor was left open");
+	require(holdsOnlyTheConsole(), "a reply socket was left behind");
+	(void)::close(server);
+}
+
 /* Runs a group under a private $TMPDIR, which must hold this process's run
  * directory. */
 void runPrivately(void (*group)())
@@ -1989,6 +2102,8 @@ int main(int argc, char **argv)
 			aRefusedSuspendKeepsNoSocket();
 			theRunsEndClosesTheSuspendSocket();
 		});
+	} else if (selected == "suspend-stress") {
+		runPrivately(suspendCyclesAmongOtherRequests);
 	} else if (selected == "suspend-statement") {
 		runPrivately(aSuspendStatesWhetherItSynced);
 	} else if (selected == "suspend-timeout") {
