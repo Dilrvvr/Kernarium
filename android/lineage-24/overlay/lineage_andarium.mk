@@ -33,6 +33,9 @@ UML_ANDROID_MULTILIB := true
 # A user build of the inherited Cuttlefish product adds ro.adb.secure=0 to the product
 # partition; this keeps the build type's value (see the adb paragraph below).
 UML_ANDROID_KEEP_ADB_SECURE := true
+# The inherited Cuttlefish product asks a remote server for attestation keys and allows no
+# other. No server registers the software KeyMint, which signs with its own keys instead.
+UML_ANDROID_DISABLE_REMOTE_PROVISIONING := true
 # The compressed EROFS of the five read-only partitions and of every APEX
 # payload: the compressor with its level, and the physical cluster size in
 # bytes. These two lines are the only place either value is written;

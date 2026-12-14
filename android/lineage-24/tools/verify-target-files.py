@@ -9117,6 +9117,16 @@ FALSE_PROPERTY_VALUES = {"0", "n", "no", "off", "false"}
 # revoke the computers they allowed. The Cuttlefish topic (route p0001) drops the entry when the
 # product sets UML_ANDROID_KEEP_ADB_SECURE.
 ADB_SECURE_PROPERTY = "ro.adb.secure"
+# The inherited Cuttlefish configuration names a remote key provisioning server and makes the
+# TEE KeyMint take remote provisioned keys only. The product's KeyMint is the software one,
+# which no server registers: a key generation with an attestation challenge asks the server, is
+# refused, and may not fall back to KeyMint's own attestation keys, so it fails. The Cuttlefish
+# topic (route p0001) drops both entries when the product sets
+# UML_ANDROID_DISABLE_REMOTE_PROVISIONING.
+REMOTE_PROVISIONING_PROPERTIES = (
+    "remote_provisioning.hostname",
+    "remote_provisioning.tee.rkp_only",
+)
 # Incremental installs (adb install --incremental, the Incremental FS service) need this
 # vendor property and the kernel's incfs.
 INCREMENTAL_PROPERTY = "ro.incremental.enable"
@@ -9159,6 +9169,11 @@ def check_property_file(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> None
             fail(f"Virtual A/B property is forbidden in {info.filename}: {key}")
         if key == "ro.build.ab_update" and value == "true":
             fail(f"A/B update property is enabled in {info.filename}")
+        if key in REMOTE_PROVISIONING_PROPERTIES:
+            fail(
+                f"{info.filename} sets {key}={value}: no server registers the software KeyMint, "
+                "so key generation with an attestation challenge would fail"
+            )
         abi_property = ABI_PROPERTY.fullmatch(key)
         if abi_property is not None:
             expected = EXPECTED_ABIS[abi_property.group(1)]

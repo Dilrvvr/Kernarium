@@ -3064,6 +3064,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             user_permissive_su: bool = False,
             usb_debugging_default: bool = False,
             adb_secure_variant: str | None = None,
+            remote_provisioning_variant: str | None = None,
             missing_lockscreen_default: bool = False,
             use_fiemap_variant: str | None = None,
             lmkd_variant: str | None = None,
@@ -3279,6 +3280,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         "product": "ro.adb.secure=0\n",
                         "product-false": "ro.adb.secure=false\n",
                     }.get(adb_secure_variant, "")
+                    + {
+                        "hostname": "remote_provisioning.hostname=provisioning.invalid\n",
+                        "rkp-only": "remote_provisioning.tee.rkp_only=1\n",
+                    }.get(remote_provisioning_variant, "")
                     + ("" if missing_lockscreen_default else "ro.lockscreen.disable.default=true\n")
                     + {
                         "property-missing": "",
@@ -7036,6 +7041,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("adb-secure-off-in-product", {"adb_secure_variant": "product"}),
             ("adb-secure-false-in-product", {"adb_secure_variant": "product-false"}),
             ("adb-secure-off-in-system", {"adb_secure_variant": "system"}),
+            ("remote-provisioning-server", {"remote_provisioning_variant": "hostname"}),
+            ("remote-provisioning-only", {"remote_provisioning_variant": "rkp-only"}),
             ("user-carries-su", {"extra_entry": "SYSTEM/xbin/su"}),
             ("user-carries-remount", {"extra_entry": "SYSTEM/bin/remount"}),
             ("user-carries-procmem", {"extra_entry": "SYSTEM/bin/procmem"}),
@@ -8807,6 +8814,18 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "adb-secure-off-in-system-cause",
                 {"adb_secure_variant": "system"},
                 "SYSTEM/build.prop sets ro.adb.secure=0: adb authorization is the stock one",
+            ),
+            (
+                "remote-provisioning-server-cause",
+                {"remote_provisioning_variant": "hostname"},
+                "PRODUCT/etc/build.prop sets remote_provisioning.hostname=provisioning.invalid: "
+                "no server registers the software KeyMint",
+            ),
+            (
+                "remote-provisioning-only-cause",
+                {"remote_provisioning_variant": "rkp-only"},
+                "PRODUCT/etc/build.prop sets remote_provisioning.tee.rkp_only=1: "
+                "no server registers the software KeyMint",
             ),
             (
                 "unreliable-present-fence-cause",
@@ -20959,6 +20978,10 @@ def verify_debugging_defaults(android_root: Path) -> None:
     # property list (read-only there), so the Cuttlefish topic drops it at its source on request.
     if "UML_ANDROID_KEEP_ADB_SECURE := true" not in product.splitlines():
         fail("lineage_andarium.mk must set UML_ANDROID_KEEP_ADB_SECURE := true")
+    # The inherited remote provisioning server and its remote-only rule leave the software KeyMint
+    # without an attestation key; the Cuttlefish topic drops both at their source on request.
+    if "UML_ANDROID_DISABLE_REMOTE_PROVISIONING := true" not in product.splitlines():
+        fail("lineage_andarium.mk must set UML_ANDROID_DISABLE_REMOTE_PROVISIONING := true")
     board = (android_root / "overlay/BoardConfig.mk").read_text()
     for number, line in enumerate(board.splitlines(), 1):
         if re.match(r"\s*PRODUCT_[A-Z_]*PROPERTIES\s*(:|\+|\?)?=", line):
@@ -20977,6 +21000,25 @@ def adb_secure_topic_problems(added: list[str]) -> list[str]:
         not in added
     ):
         problems.append("it does not filter ro.adb.secure out of PRODUCT_PRODUCT_PROPERTIES")
+    if "endif" not in added:
+        problems.append("the conditional is not closed")
+    return problems
+
+
+def remote_provisioning_topic_problems(added: list[str]) -> list[str]:
+    """What the Cuttlefish topic must add to shared/device.mk so
+    UML_ANDROID_DISABLE_REMOTE_PROVISIONING has a reader."""
+    problems = []
+    if "ifeq ($(UML_ANDROID_DISABLE_REMOTE_PROVISIONING),true)" not in added:
+        problems.append("the filter is not conditional on UML_ANDROID_DISABLE_REMOTE_PROVISIONING")
+    statement = " ".join(line.strip().rstrip("\\").strip() for line in added)
+    if (
+        "PRODUCT_PRODUCT_PROPERTIES := $(filter-out "
+        "remote_provisioning.hostname=% remote_provisioning.tee.rkp_only=%, "
+        "$(PRODUCT_PRODUCT_PROPERTIES))"
+        not in statement
+    ):
+        problems.append("it does not filter the two properties out of PRODUCT_PRODUCT_PROPERTIES")
     if "endif" not in added:
         problems.append("the conditional is not closed")
     return problems
@@ -21033,6 +21075,38 @@ def verify_adb_secure_and_lunch_topics(android_root: Path) -> None:
         ("a conditional that is never closed", [line for line in added if line != "endif"]),
     ):
         if not adb_secure_topic_problems(edited):
+            fail(f"the Cuttlefish topic check accepts {label}")
+    drop = sorted(
+        (android_root / "patches/projects/p0001/series").glob(
+            "cuttlefish-let-a-product-drop-the-remote-provisioning-*.patch"
+        )
+    )
+    if len(drop) != 1:
+        fail(f"p0001 has {len(drop)} patches that drop the remote provisioning settings, not one")
+    added = [
+        line[1:]
+        for line in drop[0].read_text().splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    ]
+    problems = remote_provisioning_topic_problems(added)
+    if problems:
+        fail(f"{drop[0].name}: " + "; ".join(problems))
+    for label, edited in (
+        (
+            "a filter that is always on",
+            [line for line in added if "UML_ANDROID_DISABLE_REMOTE_PROVISIONING)" not in line],
+        ),
+        (
+            "a filter that keeps the remote-only rule",
+            [line.replace("remote_provisioning.tee.rkp_only=%", "") for line in added],
+        ),
+        (
+            "a filter that keeps the server",
+            [line.replace("remote_provisioning.hostname=%", "") for line in added],
+        ),
+        ("a conditional that is never closed", [line for line in added if line != "endif"]),
+    ):
+        if not remote_provisioning_topic_problems(edited):
             fail(f"the Cuttlefish topic check accepts {label}")
     lunch = sorted(
         (android_root / "patches/projects/p0002/series").glob(

@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 05:13:38 +0000
+Subject: [PATCH] cuttlefish: let a product drop the remote provisioning
+ settings
+
+shared/device.mk puts a remote key provisioning server
+(remote_provisioning.hostname) and remote_provisioning.tee.rkp_only=1
+into the product properties of every build variant. Keystore then asks
+that server for attestation keys and, with rkp_only set, does not fall
+back to KeyMint's own. A product whose KeyMint the server does not know
+is refused, and key generation with an attestation challenge fails.
+
+A product that sets UML_ANDROID_DISABLE_REMOTE_PROVISIONING to true now
+drops both entries at the end of this file. Keystore finds no server,
+and KeyMint signs attestations itself. As for ro.adb.secure, only the
+file that adds an entry can remove it. A product that does not set the
+switch is unchanged.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ shared/device.mk | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/shared/device.mk b/shared/device.mk
+index 65f8dfa2ddea9a7b4e1ea280be80382328799176..09e37f3d6b0255a3a9bf7674d7e7971f2a9bfeb8 100644
+--- a/shared/device.mk
++++ b/shared/device.mk
+@@ -699,3 +699,17 @@ PRODUCT_PACKAGES += \
+ ifeq ($(UML_ANDROID_KEEP_ADB_SECURE),true)
+ PRODUCT_PRODUCT_PROPERTIES := $(filter-out ro.adb.secure=%,$(PRODUCT_PRODUCT_PROPERTIES))
+ endif
++
++# A product whose KeyMint no provisioning server knows (it sets
++# UML_ANDROID_DISABLE_REMOTE_PROVISIONING) gets neither the remote
++# provisioning server nor the rule that takes remote provisioned keys
++# only, both set in the product properties above: keystore would ask the
++# server for attestation keys, be refused, and with rkp_only set not fall
++# back to KeyMint's own, so key generation with an attestation challenge
++# would fail. The filter sits in this file for the reason given for
++# ro.adb.secure above.
++ifeq ($(UML_ANDROID_DISABLE_REMOTE_PROVISIONING),true)
++PRODUCT_PRODUCT_PROPERTIES := $(filter-out \
++    remote_provisioning.hostname=% remote_provisioning.tee.rkp_only=%, \
++    $(PRODUCT_PRODUCT_PROPERTIES))
++endif
