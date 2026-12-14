@@ -26,8 +26,8 @@ namespace uml::runtime::graphics_wait {
  * The text is plain words with units, for a reader who has the record alone.
  * Every record and long call may carry the service thread's stack: function
  * names where the images keep them, and image offsets for the build's symbols.
- * A service thread that waits on a fence of one of the driver's queues waits
- * for another thread, so the stacks of the driver's queue threads that are at
+ * A service thread that waits on a fence of one of the driver's queues, or for
+ * room in one, waits for another thread, so the stacks of the driver's queue threads that are at
  * a job follow, or a line saying that none was found. A stack the slot has no
  * room for, or that was never taken, is said to be so.
  *
@@ -117,8 +117,8 @@ enum class Queue : std::uint8_t {
 [[nodiscard]] Stack peer_stack(
 	std::span<const Frame> walked, bool waiting) noexcept;
 
-/* Whether a thread waits on a fence of one of the driver's queues, and so for
- * another thread. */
+/* Whether a thread waits on a fence of one of the driver's queues or for room
+ * in one, and so for another thread. */
 [[nodiscard]] bool waits_for_queue(const Stack &stack) noexcept;
 
 struct Peer final {

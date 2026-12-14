@@ -819,6 +819,25 @@ void only_a_queue_wait_takes_the_driver_threads()
 	require(!waits_for_queue(wait));
 }
 
+/* With its queue full the service thread waits for room, behind the worker. */
+void a_wait_for_room_in_a_queue_takes_the_driver_threads()
+{
+	Scene scene;
+	scene.probe.stack = stack_of(true,
+		{system_frame(0x2000), driver_frame("cnd_wait", 0x10000),
+			driver_frame("util_queue_add_job_locked", 0x20000),
+			driver_frame("staged_flush", 0x330000)});
+	scene.probe.busy = 1;
+	scene.probe.threads[0] = {Queue::threaded_context, compiling(0x1000)};
+	scene.post();
+	(void)scene.look();
+	require(scene.after(3 * second));
+	require(scene.probe.sweeps == 1 && scene.log.record(0).peers.looked);
+	require(scene.text().find(" a driver thread at a job then, the threaded"
+				  " context's worker") != std::string::npos,
+		scene.text());
+}
+
 void more_threads_at_a_job_than_are_kept_are_counted()
 {
 	Scene scene;
@@ -1305,6 +1324,7 @@ int main(int argc, char **argv)
 		a_queue_wait_takes_the_driver_threads_stacks();
 		a_queue_wait_with_no_thread_at_a_job_says_so();
 		only_a_queue_wait_takes_the_driver_threads();
+		a_wait_for_room_in_a_queue_takes_the_driver_threads();
 		more_threads_at_a_job_than_are_kept_are_counted();
 		the_queue_threads_are_told_apart_by_name();
 		a_queue_thread_is_at_a_job_past_its_wait_for_the_next();

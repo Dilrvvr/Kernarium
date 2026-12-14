@@ -538,10 +538,12 @@ Stack peer_stack(std::span<const Frame> walked, bool waiting) noexcept
 
 bool waits_for_queue(const Stack &stack) noexcept
 {
+	/* The fence of a job, or room in a full queue. */
 	for (std::size_t index = 0; stack.taken && index < stack.count; ++index)
 		if (named(stack.frames[index], "_util_queue_fence_wait") ||
 		    named(stack.frames[index],
-			    "_util_queue_fence_wait_timeout"))
+			    "_util_queue_fence_wait_timeout") ||
+		    named(stack.frames[index], "util_queue_add_job_locked"))
 			return true;
 	return false;
 }
