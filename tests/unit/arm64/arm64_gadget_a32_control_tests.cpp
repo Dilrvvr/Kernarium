@@ -800,6 +800,79 @@ void exclusive_loops_complete_and_store_once()
 	}
 }
 
+/* The compare-and-swap loop unoptimized Clang emits, with CMP (register) T2
+ * of two low registers (0x4508, cmp r0,r1): UNPREDICTABLE in the XML, and
+ * executed as the compare.
+ *   add.w r12,r1,r0 ; 1: ldrex r0,[r3] ; cmp r0,r1 ; bne.n 2f ;
+ *   strex r2,r12,[r3] ; cmp r2,#0 ; bne.n 1b ; 2: svc
+ * Entered at the start and at the retry target. */
+void a_low_register_compare_of_cmp_t2_runs()
+{
+	struct Case {
+		std::uint32_t memory, expected, nzcv;
+	};
+	/* Equal (the store runs), greater and less (the branch leaves). */
+	const Case cases[] = {
+		{40, 40, 0x6000'0000U}, {99, 40, 0x2000'0000U}, {7, 40, 0x8000'0000U}};
+	for (const std::uint32_t entry : {0U, 4U}) {
+		for (const Case &c : cases) {
+			Guest guest{3900};
+			guest.t32(0, {0xeb01, 0x0c00, 0xe853, 0x0f00, 0x4508, 0xd103,
+				      0xe843, 0xc200, 0x2a00, 0xd1f7, t::svc});
+			guest.data32(0x20, c.memory);
+			auto cpu = t32_state(code_base + entry);
+			cpu.registers[0] = 2; /* the addend of the add.w */
+			cpu.registers[1] = c.expected;
+			cpu.registers[2] = 5;
+			cpu.registers[3] = data_base + 0x20;
+			cpu.registers[12] = entry == 0 ? 0 : 42;
+			const auto result = guest.run(cpu);
+			const bool stored = c.memory == c.expected;
+			require(result.reason == ExitReason::system_call);
+			require(reg(cpu, 0) == c.memory);
+			require(reg(cpu, 1) == c.expected);
+			require(reg(cpu, 2) == (stored ? 0U : 5U));
+			require(reg(cpu, 12) == 42);
+			require(guest.data32(0x20) == (stored ? 42U : c.memory));
+			require((cpu.nzcv & 0xf000'0000U) == c.nzcv);
+		}
+	}
+
+	/* it eq; cmpeq r0,r1: the compare runs only under its condition. */
+	for (const bool passes : {false, true}) {
+		Guest guest{3901};
+		guest.t32(0, {t::it_eq, 0x4508, t::svc});
+		auto cpu = t32_state();
+		cpu.registers[0] = 5;
+		cpu.registers[1] = 10;
+		cpu.nzcv = passes ? 0x4000'0000U : 0U;
+		require(guest.run(cpu).reason == ExitReason::system_call);
+		require((cpu.nzcv & 0xf000'0000U) == (passes ? 0x8000'0000U : 0U));
+	}
+
+	/* Every encoding of the class, 0x4500..0x453f. */
+	constexpr std::array<std::uint32_t, 8> values{
+		0, 1, 0x7fff'ffffU, 0x8000'0000U, 0xffff'ffffU, 5, 100, 0x8000'0001U};
+	for (std::uint32_t halfword = 0x4500; halfword <= 0x453f; ++halfword) {
+		Guest guest{3902};
+		guest.t32(0, {static_cast<std::uint16_t>(halfword), t::svc});
+		auto cpu = t32_state();
+		for (unsigned r = 0; r < values.size(); ++r)
+			cpu.registers[r] = values[r];
+		require(guest.run(cpu).reason == ExitReason::system_call);
+		const std::uint32_t a = values[halfword & 7U];
+		const std::uint32_t b = values[(halfword >> 3) & 7U];
+		const std::uint32_t difference = a - b;
+		const std::uint32_t nzcv = (difference & 0x8000'0000U)
+			| (difference == 0U ? 0x4000'0000U : 0U)
+			| (a >= b ? 0x2000'0000U : 0U)
+			| ((((a ^ b) & (a ^ difference)) >> 31) != 0U ? 0x1000'0000U : 0U);
+		require((cpu.nzcv & 0xf000'0000U) == nzcv);
+		for (unsigned r = 0; r < values.size(); ++r)
+			require(reg(cpu, r) == values[r]);
+	}
+}
+
 void a_store_without_a_reservation_fails()
 {
 	/* No load, a cleared reservation, and a load of another address:
@@ -2784,6 +2857,150 @@ void host_features_decide_what_the_guest_may_execute()
 	aarch32::count_a32_library_exits(false);
 }
 
+/* T32 STM, STMDB, LDM and LDMDB of one register are UNPREDICTABLE in the
+ * XML and execute as a one-word transfer. */
+void a_block_transfer_of_one_register_moves_one_word()
+{
+	struct Case {
+		std::uint16_t first, second;
+		unsigned base, moved;
+		/* The word's offset from the base, and the base's change. */
+		std::int32_t word, writeback;
+		bool load;
+	};
+	const Case cases[] = {
+		{0xe880, 0x0004, 0, 2, 0, 0, false},   /* stm.w r0,{r2} */
+		{0xe8a0, 0x0004, 0, 2, 0, 4, false},   /* stm.w r0!,{r2} */
+		{0xe900, 0x0004, 0, 2, -4, 0, false},  /* stmdb r0,{r2} */
+		{0xe920, 0x0004, 0, 2, -4, -4, false}, /* stmdb r0!,{r2} */
+		{0xe92d, 0x4000, 13, 14, -4, -4, false}, /* push.w {lr} */
+		{0xe890, 0x0004, 0, 2, 0, 0, true},    /* ldm.w r0,{r2} */
+		{0xe8b0, 0x0004, 0, 2, 0, 4, true},    /* ldm.w r0!,{r2} */
+		{0xe910, 0x0004, 0, 2, -4, 0, true},   /* ldmdb r0,{r2} */
+		{0xe930, 0x0004, 0, 2, -4, -4, true},  /* ldmdb r0!,{r2} */
+		{0xe8bd, 0x0004, 13, 2, 0, 4, true},   /* pop.w {r2} */
+	};
+	unsigned long generation = 3920;
+	for (const Case &c : cases) {
+		Guest guest{generation++};
+		guest.t32(0, {c.first, c.second, t::svc});
+		for (std::uint32_t index = 0; index < 4; ++index)
+			guest.data32(0x38 + 4 * index, 0x3000'0000U + index);
+		const std::uint32_t word = 0x40 + static_cast<std::uint32_t>(c.word);
+		auto cpu = t32_state();
+		cpu.registers[c.base] = data_base + 0x40;
+		if (!c.load)
+			cpu.registers[c.moved] = 0x0063'6261U;
+		const auto result = guest.run(cpu);
+		require(result.reason == ExitReason::system_call);
+		require(result.retired_instructions == 2);
+		require(reg(cpu, c.base) ==
+			data_base + 0x40 + static_cast<std::uint32_t>(c.writeback));
+		if (c.load)
+			require(reg(cpu, c.moved) ==
+				0x3000'0000U + (word - 0x38) / 4);
+		for (std::uint32_t at = 0x38; at < 0x48; at += 4)
+			require(guest.data32(at) ==
+				(!c.load && at == word ? 0x0063'6261U
+						       : 0x3000'0000U + (at - 0x38) / 4));
+	}
+
+	/* The tail of Bionic's stpcpy: stm.w r0,{r2} ; add.w r0,r0,#3. */
+	{
+		Guest guest{3931};
+		guest.t32(0, {0xe880, 0x0004, 0xf100, 0x0003, t::svc});
+		auto cpu = t32_state();
+		cpu.registers[0] = data_base + 0x40;
+		cpu.registers[2] = 0x0063'6261U;
+		require(guest.run(cpu).reason == ExitReason::system_call);
+		require(guest.data32(0x40) == 0x0063'6261U);
+		require(reg(cpu, 0) == data_base + 0x43);
+	}
+
+	/* ldm.w sp!,{pc} and ldmdb.w sp!,{pc} interwork: bit 0 of the word
+	 * selects T32. */
+	for (const std::uint16_t first : {std::uint16_t{0xe8bd}, std::uint16_t{0xe93d}}) {
+		for (const bool thumb : {false, true}) {
+			Guest guest{thumb ? 3932UL : 3933UL};
+			guest.t32(0, {first, 0x8000});
+			if (thumb)
+				guest.t32(0x10, {t::movs_r0_1, t::svc});
+			else
+				guest.a32(0x10, {a::mov_r0_1, a::svc});
+			const std::uint32_t word = first == 0xe8bd ? 0x40 : 0x3c;
+			guest.data32(word, code_base + 0x10 + (thumb ? 1U : 0U));
+			auto cpu = t32_state();
+			cpu.registers[13] = data_base + 0x40;
+			const auto result = guest.run(cpu);
+			require(result.reason == ExitReason::system_call);
+			require(result.retired_instructions == 3);
+			require(reg(cpu, 0) == 1);
+			require(reg(cpu, 13) ==
+				data_base + (first == 0xe8bd ? 0x44U : 0x3cU));
+			require(cpu.pc ==
+				(thumb ? aarch32::t32_key(code_base + 0x14)
+				       : aarch32::a32_key(code_base + 0x18)));
+		}
+	}
+
+	/* it eq ; stmeq.w r0,{r2} and it eq ; popeq.w {pc} run only under
+	 * their condition. */
+	for (const bool passes : {false, true}) {
+		Guest guest{passes ? 3934UL : 3935UL};
+		guest.t32(0, {t::it_eq, 0xe880, 0x0004, t::it_eq, 0xe8bd, 0x8000,
+			      t::svc});
+		guest.t32(0x20, {t::movs_r0_1, t::svc});
+		guest.data32(0x40, code_base + 0x21);
+		auto cpu = t32_state();
+		cpu.registers[0] = data_base + 0x44;
+		cpu.registers[2] = 7;
+		cpu.registers[13] = data_base + 0x40;
+		cpu.nzcv = passes ? 0x4000'0000U : 0U;
+		require(guest.run(cpu).reason == ExitReason::system_call);
+		require(guest.data32(0x44) == (passes ? 7U : 0U));
+		require(reg(cpu, 0) == (passes ? 1U : data_base + 0x44));
+		require(reg(cpu, 13) == data_base + (passes ? 0x44U : 0x40U));
+	}
+
+	/* An unaligned base is an alignment fault at the first address, with
+	 * nothing moved and the base unchanged, as for two registers. */
+	struct Unaligned {
+		std::uint16_t first, one, two;
+		std::uint32_t at_one, at_two;
+		bool load;
+	};
+	const Unaligned unaligned[] = {
+		{0xe880, 0x0004, 0x000c, 0x42, 0x42, false},
+		{0xe8a0, 0x0004, 0x000c, 0x42, 0x42, false},
+		{0xe900, 0x0004, 0x000c, 0x3e, 0x3a, false},
+		{0xe890, 0x0004, 0x000c, 0x42, 0x42, true},
+		{0xe910, 0x0004, 0x000c, 0x3e, 0x3a, true},
+	};
+	generation = 3940;
+	for (const Unaligned &c : unaligned) {
+		for (const bool two : {false, true}) {
+			Guest guest{generation++};
+			guest.t32(0, {c.first, two ? c.two : c.one, t::svc});
+			guest.data32(0x40, 0x1122'3344U);
+			auto cpu = t32_state();
+			cpu.registers[0] = data_base + 0x42;
+			cpu.registers[2] = 0x5555'5555U;
+			const auto result = guest.run(cpu);
+			require(result.reason == ExitReason::memory_fault);
+			require(result.retired_instructions == 0);
+			require(result.fault.alignment);
+			require(result.fault.address ==
+				data_base + (two ? c.at_two : c.at_one));
+			require(result.fault.access ==
+				(c.load ? ::uml::memory::MemoryAccess::read
+					: ::uml::memory::MemoryAccess::write));
+			require(reg(cpu, 0) == data_base + 0x42);
+			require(reg(cpu, 2) == 0x5555'5555U);
+			require(guest.data32(0x40) == 0x1122'3344U);
+		}
+	}
+}
+
 /* ------------------------------------------------------------ pages */
 
 void block_transfers_cross_a_page_boundary()
@@ -3176,6 +3393,8 @@ int main()
 	changed_code_is_translated_again();
 	a_a32_block_and_a_t32_block_at_one_address_are_distinct();
 	exclusive_loops_complete_and_store_once();
+	a_low_register_compare_of_cmp_t2_runs();
+	a_block_transfer_of_one_register_moves_one_word();
 	a_store_without_a_reservation_fails();
 	exclusive_loops_progress_with_colliding_pages();
 	a_misaligned_exclusive_faults_as_an_alignment_fault();

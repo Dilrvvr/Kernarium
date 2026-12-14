@@ -981,6 +981,42 @@ def suite_exclusive_retry(context: Context) -> list[Case]:
         None,
         {"r5": 0, "r6": 9},
     )
+    # The compare-and-swap loop of unoptimized Clang, whose compare of two low
+    # registers is CMP (register) T2 (0x4508): the store when the value matches and
+    # the side exit, to a store of its own, when it does not. r12 holds the new value.
+    cas_loop = [
+        ("label", "load"),
+        ("hh", 0xE853, 0x0F00),  # ldrex r0, [r3]
+        ("label", "compare"),
+        ("h", 0x4508),  # cmp r0, r1
+        ("b", NE, "second"),
+        ("hh", 0xE843, 0xC200),  # strex r2, r12, [r3]
+        ("h", 0x2A00),  # cmp r2, #0
+        ("b", NE, "load"),
+        ("tail",),
+        ("label", "second"),
+        ("hh", 0xE843, 0x7600),  # strex r6, r7, [r3]
+        ("h", cmp_r6_0_t),
+        ("b", NE, "load"),
+        ("tail",),
+    ]
+    for name, value, expect in (
+        ("cas_match", RETRY_VALUE, {"r2": 0, "r6": 9}),
+        ("cas_differ", RETRY_VALUE + 1, {"r2": 42, "r6": 0}),
+    ):
+        results.append(
+            retry_case(
+                context,
+                THUMB,
+                cas_loop,
+                len(results),
+                name,
+                "compare",
+                7,
+                {"r0": 2, "r1": value, "r2": 42, "r3": RETRY_ADDRESS, "r6": 9, "r7": 43, "r12": 44},
+                {"r0": RETRY_VALUE, "r3": RETRY_ADDRESS, "r12": 44, **expect},
+            )
+        )
     return results
 
 

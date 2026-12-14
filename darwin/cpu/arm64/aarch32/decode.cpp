@@ -115,6 +115,37 @@ bool reserved_hint_violated(Isa isa, std::uint32_t word) noexcept
 	return false;
 }
 
+/* The encodings the XML calls UNPREDICTABLE that execute, because Arm cores
+ * run them and code in use holds them. Each form's program sets the operands
+ * before that check.
+ *
+ * CMP (register) T2 of two low registers (0x4500..0x453f) is the compare,
+ * which unoptimized Clang emits. T32 STM, STMDB, LDM and LDMDB of one
+ * register move that one word; Bionic's Cortex-A9 string routines store with
+ * one. The XML's other conditions on those four still hold: not the PC as the
+ * base, no writeback of a base in the list, neither the SP nor the PC stored,
+ * the SP not loaded, and the PC loaded in an IT block only by its last
+ * instruction. */
+bool executes_although_unpredictable(Form form, const Operands &operands, ItState it) noexcept
+{
+	const unsigned list = operands.registers;
+	const auto listed = [list](int index) { return (list >> index & 1U) != 0; };
+	const bool one_word = std::popcount(list) == 1 && operands.n != 15
+		&& !(operands.wback && listed(operands.n)) && !listed(13);
+	switch (form) {
+	case Form::CMP_r_T2:
+		return operands.n < 8 && operands.m < 8;
+	case Form::STM_T2:
+	case Form::STMDB_T1:
+		return one_word && !listed(15);
+	case Form::LDM_T2:
+	case Form::LDMDB_T1:
+		return one_word && !(listed(15) && it.active() && !it.last());
+	default:
+		return false;
+	}
+}
+
 /* Everything past the row: the profile, the operand program and the checks
  * the table cannot make. */
 void decode_form(Instruction &result, const Row &row, std::uint32_t word, ItState it,
@@ -148,8 +179,11 @@ void decode_form(Instruction &result, const Row &row, std::uint32_t word, ItStat
 		result.reason = Reason::none;
 		return;
 	case Outcome::unpredictable:
-		undefine(result, Reason::unpredictable);
-		return;
+		if (!executes_although_unpredictable(result.form, result.operands, it)) {
+			undefine(result, Reason::unpredictable);
+			return;
+		}
+		break;
 	case Outcome::feature:
 		undefine(result, Reason::feature);
 		return;

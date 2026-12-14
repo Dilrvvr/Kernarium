@@ -611,6 +611,35 @@ def conditional_pc_loads(context, suite, results):
             break
 
 
+def one_register_pc_loads(suite, results):
+    """LDM.W SP!,{PC} and LDMDB.W R0!,{PC}: one register, UNPREDICTABLE in the XML and executed
+    (decode.cpp says why); to both instruction sets and under IT EQ."""
+    address = D + 0x1040
+    for form, word, aim in (
+        ("LDM_T2", 0xE8BD8000, {"r13": address}),
+        ("LDMDB_T1", 0xE9308000, {"r0": address + 4}),
+    ):
+        for target_state, passes in ((ARM, None), (THUMB, None), (THUMB, False), (THUMB, True)):
+            conditional = passes is not None
+            prog = Prog()
+            if conditional:
+                prog.half(0xBF08)  # it eq
+            prog.insn(word, "T32").fill(THUMB)
+            if target_state == ARM:
+                prog.align()
+            landing = prog.here
+            slot = struct.pack("<I", CODE + landing + (target_state == THUMB))
+            name = f"{form}/one{target_state}"
+            initial = dict(aim)
+            extra = {"data_patches": [(address - D, slot)]}
+            if conditional:
+                name = f"{form}/one-eq{'p' if passes else 'f'}"
+                initial["apsr"] = 0x40000000 if passes else 0
+                extra.update(target=1, retired=1 + (2 if passes else 3))
+            tail = prog.tail(target_state)
+            make(results, suite, name, form, THUMB, tail, initial, check=False, **extra)
+
+
 # ALU instructions with the PC as destination: the result must be the landing address.
 ARM_PC_WRITES = (
     ("MOV_r_A1", 0xE1A0F002, lambda t: {"r2": t}),
@@ -1168,6 +1197,7 @@ def suite_branch(context: Context) -> list[Case]:
     unmapped_targets(context, suite, results)
     conditional_table_branches(context, suite, results)
     conditional_pc_loads(context, suite, results)
+    one_register_pc_loads(suite, results)
     return results
 
 

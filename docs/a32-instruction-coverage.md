@@ -28,7 +28,10 @@ exclusions:
   NOPs.
 - Every UNPREDICTABLE encoding, privileged or debug form, and excluded legacy
   form (such as `SWP`/`SWPB`, which the guest kernel emulates behind `abi.swp`,
-  and `SETEND`) is UNDEFINED; the decoder never guesses.
+  and `SETEND`) is UNDEFINED; the decoder never guesses. The exceptions execute
+  because Arm cores run them and code in use holds them: `CMP` (register, T2)
+  of two low registers (`0x4500`..`0x453f`) is the compare, and T32 `STM`,
+  `STMDB`, `LDM` and `LDMDB` of one register move that one word.
 - System and coprocessor instructions (`MRC`/`MCR`/`MRRC`, `MRS`/`MSR`,
   `VMRS`/`VMSR`) reach only the EL0 registers checked in
   `darwin/cpu/arm64/aarch32/decode.cpp`.
