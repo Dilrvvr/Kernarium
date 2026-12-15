@@ -204,8 +204,10 @@ Compiled in under `FEEDBACK_MAIL` (every configuration) only when ignored
 English.
 
 Requires both subject and details, attaches bug reports (inspectable in a
-read-only unextracted archive viewer), screenshots, media, and Files via the
-copy-mode picker while rejecting Android package files
+read-only unextracted archive viewer), screenshots (the PNG the runtime makes
+of the display view,
+[`capture_guest_frame`](../Kernarium/README.md#guest-display-capture)), media,
+and Files via the copy-mode picker while rejecting Android package files
 (`.apk`/`.apks`/`.xapk`/`.apkm`). Nothing about picked files is logged or
 retained after the sheet closes.
 

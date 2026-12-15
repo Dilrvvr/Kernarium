@@ -234,6 +234,18 @@ Shader cache policies are in
 only a single scene (one guest per process) and follows window geometry,
 tiling, Slide Over, Full Screen Apps, and rotation.
 
+### Guest display capture
+
+`capture_guest_frame` (runtime API 66; `kernarium_runtime_loader_capture_guest_frame`)
+asks the guest's display for a PNG of its newest frame and answers through a
+callback that runs once, on a runtime thread, after the call returns. The
+geometry is `SCANOUT` (the frame as the guest drew it) or `PRESENTED` (the
+picture the display view shows, at its drawable's size); the PNG carries the
+frame's encoding, which the capture also states. A capture nothing completes
+ends as `FAILED` after fifteen seconds, and one made while another runs is
+`BUSY`. Andarium's Send feedback screenshot is this picture. The display's
+contract is in [`darwin/device/gpu`](../darwin/device/gpu/README.md#capture).
+
 ### Display refresh rate
 
 Guests default to a single 60 Hz display mode. With
