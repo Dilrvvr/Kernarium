@@ -585,6 +585,20 @@ if(TARGET uml_gpu_service)
         UNIT_DIRECTORY
     )
 
+    # A host GL context queues its work for a driver thread of its own. A call
+    # that has to wait for another context's queued work waits for it, whichever
+    # way the buffer was last touched, and a host-pointer image leaves the
+    # contexts' hand-over to the GPU asynchronous.
+    uml_add_gpu_unit_test(
+        gpu-context-epoch-waits
+        uml_gpu_host_gl_context_epoch_tests
+        host_gl_context_epoch_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 180
+    )
+
     # The renderer reports the host memory the drivers hold by import, which
     # Metal counts in full and the device memory pool must not charge.
     uml_add_gpu_unit_test(

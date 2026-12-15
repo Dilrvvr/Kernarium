@@ -18,16 +18,30 @@
 // renderer had current when the texture was created, so the picture another
 // context uploads into it must not be overwritten by a fill that is still
 // queued behind that context's compile.
+//
+// The other half of the contract is that nothing waits that need not: a
+// context's fence retires with that context's own work, whatever another
+// context still has queued, and the copy of a texture to the shared-memory
+// segment of its importer is carried by the fence of the context that wrote it,
+// so one application's export is never queued behind another's work. A case
+// that leaves the writer's fence busy first requires it to be busy when the
+// reader submits, or it would order nothing.
 
 #include "host_gl_stream_support.hpp"
 #include "host_gl_test_support.hpp"
 #include "watchdog.hpp"
+
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <memory>
 #include <string>
@@ -42,6 +56,7 @@ using uml::testing::Watchdog;
 
 constexpr std::uint32_t commandBlit = 16;
 constexpr std::uint32_t commandResourceCopyRegion = 17;
+constexpr std::uint32_t commandClear = 7;
 constexpr std::uint32_t writerContext = contextId;
 constexpr std::uint32_t readerContext = 2;
 constexpr std::uint32_t readerVertexBuffer = 3;
@@ -107,6 +122,13 @@ struct Env {
     require(env.renderer.createContextFence(context, 0, cookie) == 0,
         "the fence could not be created");
     return cookie;
+}
+
+/* Whether the context's fence is still waiting for work, as of a poll. */
+[[nodiscard]] bool fenceBusy(Env& env, std::uint32_t context, std::uint64_t cookie)
+{
+    (void)env.renderer.pollContextFences(context);
+    return env.renderer.contextFenceStatus(context, 0, cookie) == EBUSY;
 }
 
 void awaitFence(Env& env, std::uint32_t context, std::uint64_t cookie)
@@ -205,7 +227,13 @@ public:
             {0, 4, primitiveTriangleStrip, 0, 1, 0, 0, 0, 0, 0, 3, 0});
         require(commands.submit(env_.renderer, context_) == 0,
             "the writer's draw failed");
-        return asyncFence(env_, context_);
+        const auto cookie = asyncFence(env_, context_);
+        // The case orders something only while the draw is still queued
+        // behind its compile when the reader's commands arrive.
+        require(fenceBusy(env_, context_, cookie),
+            "the writer's fence had retired before the reader submitted, so "
+            "the case orders nothing");
+        return cookie;
     }
 
     /* A fence the guest would wait on for the writer's draw to be done. */
@@ -418,20 +446,202 @@ void eachReadsTheOthers(Env& env)
     second.finish(secondFence);
 }
 
-/* The writer's context goes away with its draw still compiling. */
+/* A texture's segment, mapped for reading by the importer. */
+class Segment final {
+public:
+    explicit Segment(int descriptor)
+    {
+        struct stat info {};
+        require(::fstat(descriptor, &info) == 0, "the segment has no size");
+        size_ = static_cast<std::size_t>(info.st_size);
+        mapping_ = ::mmap(nullptr, size_, PROT_READ, MAP_SHARED, descriptor, 0);
+        require(mapping_ != MAP_FAILED, "the segment could not be mapped");
+        ::close(descriptor);
+    }
+
+    ~Segment() { ::munmap(mapping_, size_); }
+    Segment(const Segment&) = delete;
+    Segment& operator=(const Segment&) = delete;
+
+    /* The first texel of a row; the rows are `size` texels apart. */
+    [[nodiscard]] const std::uint8_t* row(std::uint32_t index) const
+    {
+        require(static_cast<std::size_t>(index + 1U) * size * 4U <= size_,
+            "the segment is smaller than the texture");
+        return static_cast<const std::uint8_t*>(mapping_) +
+            static_cast<std::size_t>(index) * size * 4U;
+    }
+
+private:
+    void* mapping_ = nullptr;
+    std::size_t size_ = 0;
+};
+
+/* The segment of a texture exported to its importer; null where the host does
+ * not export a texture this way. */
+[[nodiscard]] std::unique_ptr<Segment> exportOf(Env& env, std::uint32_t id)
+{
+    std::uint32_t type = 0;
+    int descriptor = -1;
+    if (env.renderer.exportResourceBlob(id, type, descriptor) != 0 ||
+        descriptor < 0)
+        return nullptr;
+    return std::make_unique<Segment>(descriptor);
+}
+
+/* A context's fence retires with that context's own work: the reader's, made
+ * after the writer's draw, does not wait behind the compile. */
+void fencesRetireByContext(Env& env)
+{
+    Scene scene(env, env.writer, writerContext);
+    const auto slow = scene.draw();
+    const auto quick = asyncFence(env, readerContext);
+    awaitFence(env, readerContext, quick);
+    require(fenceBusy(env, writerContext, slow),
+        "the reader's fence retired only after the writer's draw had run");
+    scene.finish(slow);
+}
+
+/* A context clears a texture it has attached; the call does not fence. */
+void clear(Env& env, Pipeline& pipeline, std::uint32_t context,
+    std::uint32_t texture, std::uint8_t red, std::uint8_t green,
+    std::uint8_t blue)
+{
+    const auto surface = pipeline.newHandle();
+    Commands commands;
+    commands.add(commandCreateObject, objectSurface,
+        {surface, texture, virglFormatR8g8b8a8Unorm, 0, 0});
+    commands.add(commandSetFramebufferState, 0, {1, 0, surface});
+    commands.add(commandClear, 0,
+        {4U, bits(red / 255.0F), bits(green / 255.0F), bits(blue / 255.0F),
+            bits(1.0F), 0, 0, 0});
+    require(commands.submit(env.renderer, context) == 0, "the clear failed");
+}
+
+/* The reader clears its texture and fences, without waiting for the fence. */
+[[nodiscard]] std::uint64_t clearAndFence(
+    Env& env, std::uint32_t texture, std::uint8_t red, std::uint8_t green,
+    std::uint8_t blue)
+{
+    clear(env, env.reader, readerContext, texture, red, green, blue);
+    return asyncFence(env, readerContext);
+}
+
+[[nodiscard]] bool hasColour(
+    const Segment& segment, std::uint8_t red, std::uint8_t green,
+    std::uint8_t blue)
+{
+    const std::uint8_t* const texel = segment.row(0);
+    return std::abs(texel[0] - red) <= 1 && std::abs(texel[1] - green) <= 1 &&
+        std::abs(texel[2] - blue) <= 1;
+}
+
+/* Each context writes a texture its importer reads from a segment. The
+ * writer's draw is queued behind a compile, and the writer then clears its
+ * texture again and has no fence yet, so the texture's copy to the segment is
+ * owed. The reader's fence carries the reader's copy and retires with the
+ * reader's own work, without the writer's; the writer's fence, when it comes,
+ * carries the writer's copy. The reader's first copy compiles what it needs,
+ * which takes as long as the writer's draw, so it runs once before the
+ * writer's. */
+void exportsOfOthers(Env& env)
+{
+    Scene scene(env, env.writer, writerContext);
+    Output own(env, scene.target() + 100);
+    const auto writerSegment = exportOf(env, scene.target());
+    const auto ownSegment = exportOf(env, own.id());
+    if (!writerSegment || !ownSegment) {
+        std::fputs("shared-memory export: textures are not exported on this "
+                   "host\n",
+            stderr);
+        return;
+    }
+    awaitFence(env, readerContext, clearAndFence(env, own.id(), 255, 0, 0));
+    require(hasColour(*ownSegment, 255, 0, 0),
+        "the reader's fence did not carry the copy of its texture");
+
+    const auto slow = scene.draw();
+    clear(env, env.writer, writerContext, scene.target(), 10, 200, 30);
+
+    awaitFence(env, readerContext, clearAndFence(env, own.id(), 64, 128, 191));
+    require(fenceBusy(env, writerContext, slow),
+        "the reader's fence waited for the writer's draw: the copy of the "
+        "writer's texture to its segment was carried by the reader's fence");
+    require(hasColour(*ownSegment, 64, 128, 191),
+        "the reader's fence did not carry the copy of its texture");
+
+    awaitFence(env, writerContext, asyncFence(env, writerContext));
+    require(hasColour(*writerSegment, 10, 200, 30),
+        "the writer's fence did not carry the copy of its texture");
+}
+
+/* Polls the renderer until it holds no host memory it retired. */
+void awaitRetired(Env& env)
+{
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds {30};
+    while (env.renderer.hasPendingWork()) {
+        (void)env.renderer.pollContextFences(readerContext);
+        require(std::chrono::steady_clock::now() < end,
+            "the memory of a released resource was never freed");
+        std::this_thread::sleep_for(std::chrono::milliseconds {1});
+    }
+}
+
+/* A resource whose host memory the reader released goes away with the writer's
+ * draw still queued: the memory stays mapped until the writer's context has
+ * passed everything it had queued when the resource was released, because
+ * anything in that queue may read it, and is released once it has. */
+void releasedMemoryOutlivesTheWritersQueue(Env& env)
+{
+    Scene scene(env, env.writer, writerContext);
+    awaitRetired(env);
+    auto output = std::make_unique<Output>(env, scene.target() + 100);
+    const auto segment = exportOf(env, output->id());
+    if (!segment) {
+        std::fputs("shared-memory export: textures are not exported on this "
+                   "host\n",
+            stderr);
+        return;
+    }
+    const auto slow = scene.draw();
+    output.reset();
+    require(fenceBusy(env, writerContext, slow),
+        "the writer's draw had run, so the case orders nothing");
+    require(env.renderer.hasPendingWork(),
+        "the host memory of a released resource was freed while the writer's "
+        "draw was queued");
+    scene.finish(slow);
+    awaitRetired(env);
+}
+
+/* The writer's context goes away with its draw still compiling and the reader
+ * already waiting behind it: the reader is not left waiting for a draw that no
+ * context will submit, and reads what the writer drew, as does a reader that
+ * comes after the writer is gone. */
 void writerDestroyed(Env& env)
 {
     Scene scene(env, env.writer, writerContext);
     Output output(env, scene.target() + 100);
+    Output later(env, scene.target() + 101);
     scene.shareWith(readerContext);
     (void)scene.draw();
-    env.renderer.destroyContext(writerContext);
     Commands commands;
     commands.add(commandResourceCopyRegion, 0,
         {output.id(), 0, 0, 0, 0, scene.target(), 0, 0, 0, 0, size, size, 1});
     require(commands.submit(env.renderer, readerContext) == 0, "the copy failed");
+    env.renderer.destroyContext(writerContext);
     waitFor(env, readerContext);
     requirePicture(output.read(), scene.expected(),
+        "a copy queued behind a context that was then destroyed did not read "
+        "what it drew");
+
+    Commands after;
+    after.add(commandResourceCopyRegion, 0,
+        {later.id(), 0, 0, 0, 0, scene.target(), 0, 0, 0, 0, size, size, 1});
+    require(after.submit(env.renderer, readerContext) == 0,
+        "the second copy failed");
+    waitFor(env, readerContext);
+    requirePicture(later.read(), scene.expected(),
         "a copy of what a destroyed context drew did not read it");
 }
 
@@ -466,6 +676,10 @@ int main()
         {"a transfer through the reader", transferFromHost},
         {"a draw with the texture already bound", boundTexture},
         {"each context reading the other's", eachReadsTheOthers},
+        {"fences retiring by context", fencesRetireByContext},
+        {"exports of other contexts", exportsOfOthers},
+        {"released memory outliving the writer's queue",
+            releasedMemoryOutlivesTheWritersQueue},
         {"a destroyed writer", writerDestroyed},
     };
     for (const auto& test : cases) {

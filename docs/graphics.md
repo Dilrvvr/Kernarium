@@ -29,9 +29,15 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   context's fence and release do not wait for its queued work. What another
   context reads of its output is ordered on the reader's own driver thread
   (`u_threaded_context` epochs), and a map or upload the calling thread runs
-  itself waits for the writer's flush first. Host shared-memory backing is not
-  ordered this way: a guest destroys such a resource only after the fences of
-  the work that wrote it have signalled.
+  itself waits for the writer's work to reach the GPU first; an explicit flush
+  of a mapped range and an unsynchronized unmap are that work too. A
+  texture's copy to its shared-memory segment rides the fence of the context
+  that wrote it, so one client's export never waits behind another's draw, and
+  the host memory of a released resource stays mapped until a fence on every
+  GL context has signalled. A query result or readback the caller waits for,
+  and a bindless residency change, still order only through the context's
+  whole queue. The iOS Simulator's llvmpipe and lavapipe have no driver
+  thread and run a context's work as it is submitted.
 - **Presentation:** The GPU transport thread owns renderer lifecycle. Fenced
   Virgl submissions retire on host timeline cookies with bounded poll backoff
   (`deferred_fences.hpp`) and non-blocking pending queue notifications; state
