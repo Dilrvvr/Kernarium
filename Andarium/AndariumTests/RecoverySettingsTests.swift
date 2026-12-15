@@ -186,6 +186,53 @@ struct RecoverySettingsTests {
         #expect(model.busy == nil)
     }
 
+    /// Once a reboot or a power off is on the wire nothing can recall it: the card has no Cancel and the
+    /// other controls stay held until the restart or stop event, or the "Result unknown" card.
+    @Test(arguments: [false, true])
+    func aSentRebootOrPowerOffHasNoCancelAndHoldsTheControls(powerOff: Bool) async throws {
+        let (model, maybeDriver) = makeModel()
+        let driver = try #require(maybeDriver)
+        model.recoveryControlWaitLimit = .milliseconds(300)
+
+        var gate: CheckedContinuation<RecoveryControlOutcome, Error>?
+        driver.onReboot = { _ in try await withCheckedThrowingContinuation { gate = $0 } }
+        driver.onPowerOff = { try await withCheckedThrowingContinuation { gate = $0 } }
+        if powerOff { model.powerOffRecovery() } else { model.rebootRecovery(to: .system) }
+        #expect(model.busy != nil)
+        #expect(model.busy?.cancel == nil)
+
+        // Dispatched, not yet answered.
+        #expect(await eventually { gate != nil })
+        #expect(model.busy?.cancel == nil)
+
+        // Answered, and waiting for Recovery to restart or stop.
+        gate?.resume(returning: .acknowledged)
+        gate = nil
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(model.busy?.result == nil)
+        #expect(model.busy?.cancel == nil)
+
+        func tryTheOtherControls() {
+            model.rebootRecovery(to: .recovery)
+            model.powerOffRecovery()
+            model.forceStopRecovery()
+        }
+        tryTheOtherControls()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(driver.recoveryReboots.count == (powerOff ? 0 : 1))
+        #expect(driver.recoveryPowerOffs == (powerOff ? 1 : 0))
+        #expect(driver.guestStops == 0)
+
+        // Neither came: the warning card holds the controls until it is closed.
+        #expect(await eventually { model.busy?.result != nil })
+        #expect(model.busy?.title == "Result unknown")
+        tryTheOtherControls()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(driver.recoveryReboots.count == (powerOff ? 0 : 1))
+        #expect(driver.recoveryPowerOffs == (powerOff ? 1 : 0))
+        #expect(driver.guestStops == 0)
+    }
+
     @Test func saveRecoveryLogOnlyReadsSessionRecordAcceptedForCurrentBoot() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("recovery-log-test-\(UUID().uuidString)", isDirectory: true)

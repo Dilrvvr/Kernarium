@@ -2799,9 +2799,12 @@ final class AppModel {
         let title = target == .system
             ? String(localized: "Rebooting to Android")
             : String(localized: "Rebooting to Recovery")
+        // No Cancel: Recovery carries the request out from the moment it is written, and closing the
+        // stream cannot recall it. The exchange is bounded (`GuestAdb`), and so is the wait after it.
         runOperation(
             BusyState(title: title, detail: String(localized: "Waiting for Recovery\u{2026}"), progress: nil),
             failure: Self.recoveryActionFailure,
+            cancellable: false,
             ending: { (outcome: RecoveryControlOutcome) in
                 let detail = outcome == .connectionDropped
                     ? String(localized: "The connection closed before Recovery replied. Check the Recovery screen.")
@@ -2827,12 +2830,14 @@ final class AppModel {
         }
         let controlWait = recoveryControlWaitLimit
         let dropWait = recoveryDropWaitLimit
+        // No Cancel, as for a reboot.
         runOperation(
             BusyState(
                 title: String(localized: "Powering off Recovery"),
                 detail: String(localized: "Waiting for Recovery\u{2026}"),
                 progress: nil),
             failure: Self.recoveryActionFailure,
+            cancellable: false,
             ending: { (outcome: RecoveryControlOutcome) in
                 let detail = outcome == .connectionDropped
                     ? String(localized: "The connection closed before Recovery replied. Check the Recovery screen.")
