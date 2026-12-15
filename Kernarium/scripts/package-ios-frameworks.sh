@@ -225,7 +225,8 @@ SIMULATOR_GPU_FRAMEWORKS="$GL_FRAMEWORKS Lavapipe"
 # KERNARIUM_SIMULATOR_GPU_PREFIX may only repeat it, and trees configured with
 # different prefixes fail, rather than package a mix of two builds.
 gpu_canonical() {
-	(unset CDPATH && cd -- "$1" 2>/dev/null && pwd -P) || printf '%s\n' "${1%/}"
+	# shellcheck disable=SC1007 # Match the repository's CDPATH audit.
+	(CDPATH= cd -- "$1" 2>/dev/null && pwd -P) || printf '%s\n' "${1%/}"
 }
 # gpu_prefix VARIABLE ENVIRONMENT_NAME DEFAULT TREE...
 gpu_prefix() {
