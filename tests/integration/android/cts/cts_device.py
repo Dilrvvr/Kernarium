@@ -124,7 +124,9 @@ class DeviceSpec:
     cool_poll_seconds: float = 30
     # How long a guest serves jobs: then it is ended, and the row it was on
     # continues in a new guest, so that a long row loses at most this much.
+    # `clock` is what the time a guest has served is read from.
     guest_seconds: float = 2 * 3600
+    clock: Callable[[], float] = time.monotonic
     # The campaign's options, which carry the device-report ones; a spec with
     # none counts the report slots and moves no report.
     reports: Any = None
@@ -723,7 +725,7 @@ class DeviceGuest(cts_guest.Guest):
         if self.returned or self.thermal_stop:
             self.power_down()
             return False
-        if self.ready and time.monotonic() - self.ready > self.spec.guest_seconds:
+        if self.ready and self.spec.clock() - self.ready > self.spec.guest_seconds:
             if not self.time_stop:
                 self.time_stop = True
                 self.note(
@@ -831,7 +833,7 @@ class DeviceGuest(cts_guest.Guest):
                 self.bring_up(stop)
             finally:
                 self.starting = False
-            self.ready = time.monotonic()
+            self.ready = self.spec.clock()
         except BaseException:
             self.abandon()
             raise
