@@ -8,9 +8,11 @@
 #include "gpu_cache_reclaim.hpp"
 #include "gpu_memory_figures.hpp"
 #include "host_gpu_memory.hpp"
+#include "platform/graphics_wait_figures.hpp"
 #include "protocol.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cerrno>
@@ -437,6 +439,8 @@ VirglRenderer::VirglRenderer()
                 std::to_string(checkedResult));
         }
         initialized = true;
+        uml::platform::graphicsWaitFigures().setRingFiguresSource(
+            &VirglRenderer::readVenusRingFigures);
         if (deviceMemoryPool) {
             std::lock_guard lock(deviceMemoryReadMutex);
             deviceMemoryReadable = true;
@@ -495,8 +499,10 @@ VirglRenderer::VirglRenderer()
             deviceMemoryPool->setReclaim({});
             uml::platform::publishGpuCacheReclaimer(nullptr);
         }
-        if (initialized)
+        if (initialized) {
+            uml::platform::graphicsWaitFigures().setRingFiguresSource(nullptr);
             virgl_renderer_cleanup(this);
+        }
         rendererInstanceActive.store(false, std::memory_order_release);
         throw;
     }
@@ -568,6 +574,27 @@ std::uint64_t VirglRenderer::reclaimCachedMemory() noexcept
     return deviceMemoryPool->reclaim();
 }
 
+std::size_t VirglRenderer::readVenusRingFigures(
+    uml::platform::GraphicsRingFigures* out, std::size_t max) noexcept
+{
+    if (out == nullptr || max == 0)
+        return 0;
+    std::array<virgl_venus_ring_figures, VIRGL_VENUS_RING_FIGURES_MAX> rings;
+    const std::size_t count = virgl_renderer_get_venus_ring_figures(
+        rings.data(), static_cast<std::uint32_t>(std::min(max, rings.size())));
+    for (std::size_t i = 0; i < count; ++i) {
+        out[i] = uml::platform::GraphicsRingFigures {
+            .context = rings[i].ctx_id,
+            .ring = rings[i].ring_id,
+            .commandSeqno = rings[i].command_seqno,
+            .commandStartNs = rings[i].command_start_ns,
+            .longCommandNs = rings[i].long_command_ns,
+            .longCommands = rings[i].long_commands,
+        };
+    }
+    return count;
+}
+
 VirglRenderer::~VirglRenderer()
 {
     // The render server's threads stop with the cleanup below, and nothing
@@ -583,6 +610,7 @@ VirglRenderer::~VirglRenderer()
     }
     if (deviceMemoryPool)
         deviceMemoryPool->setReclaim({});
+    uml::platform::graphicsWaitFigures().setRingFiguresSource(nullptr);
     virgl_renderer_cleanup(this);
     /* The pool is the renderer's: nothing the cleanup left can reach it, and
      * the guest that comes after this one starts with nothing reserved. */

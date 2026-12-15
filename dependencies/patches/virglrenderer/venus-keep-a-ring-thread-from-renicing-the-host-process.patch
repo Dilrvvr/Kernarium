@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 21:22:32 +0900
+Subject: [PATCH] venus: keep a ring thread from renicing the host process
+
+A guest thread's nice value is sent with the ring it creates, and the
+ring thread applies it with setpriority(PRIO_PROCESS, 0, ...). That
+sets the calling thread's nice value on Linux, but on Darwin it sets the
+whole process's, and Darwin has no nice value for a single thread. A
+guest game thread with a nice value left the host application niced
+for as long as it ran.
+
+A Darwin host skips the call, so the ring thread keeps the priority it
+has.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_ring.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/src/venus/vkr_ring.c b/src/venus/vkr_ring.c
+index 932535eb66086ba7b13e5b3ef6e3f9dc39703780..8838b67f6e47709209600a1f7a8e374d33401851 100644
+--- a/src/venus/vkr_ring.c
++++ b/src/venus/vkr_ring.c
+@@ -293,6 +293,12 @@ vkr_ring_thread(void *arg)
+    u_thread_setname(thread_name);
+    /* The thread dispatches this ring's commands for as long as it lives. */
+    vkr_context_set_dispatching(ctx);
++#ifndef __APPLE__
++   /* On Darwin setpriority(PRIO_PROCESS, 0, ...) sets the nice value of the
++    * whole process, not the calling thread's as on Linux, and Darwin has no
++    * nice value for one thread. A guest thread's would stay with the host's
++    * application for good, so the ring thread keeps the priority it has.
++    */
+    if (ring->prio_valid && setpriority(PRIO_PROCESS, 0, ring->prio)) {
+ #ifdef DEBUG
+       /* Currently venus doesn't forward the CAP_SYS_NICE request upon forking, so
+@@ -302,6 +308,7 @@ vkr_ring_thread(void *arg)
+       vkr_log("failed to set ring thread priority to %d (%d)", ring->prio, errno);
+ #endif
+    }
++#endif
+ 
+    /* The ring never sleeps while a notify the driver counts as outstanding
+     * may still cover a later command: a taken notify keeps it awake for the
