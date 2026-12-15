@@ -583,6 +583,12 @@ public:
              * it is the same loss as the end of a guest's context. */
             fences_.clear();
         }
+        /* The idle trim would wait for these fences for as long as their
+         * context lives: nothing may ever read them retired. What it then
+         * owes runs once the gate opens, as the event source is not read
+         * before that. */
+        gpu_.noteFencesAnswered();
+        armIdleTrimTimer();
     }
 
     [[nodiscard]] std::string takeHeldReport(std::size_t waiting) override
@@ -1044,12 +1050,19 @@ private:
             if (gpu_.pollContextFences(contextId) != 0)
                 throw std::runtime_error("polling GPU fences failed");
         });
-        return fences_.retire(
+        const bool retired = fences_.retire(
             now,
             [this](const DeferredFence& fence) {
                 return gpu_.contextFenceStatus(fence);
             },
             backOff);
+        /* A context that waits for a fence is not due for an idle trim, so
+         * the trim's timer may be disarmed while one is held. The guest may
+         * send nothing more: the retirement is where its quiet period
+         * starts, and arms the timer. */
+        if (retired)
+            armIdleTrimTimer();
+        return retired;
     }
 
     /* Arms the poll timer to fire `microseconds` from now, restarting a timer

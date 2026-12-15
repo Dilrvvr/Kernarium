@@ -501,6 +501,55 @@ void theFencePollWaitsForTheGate()
     });
 }
 
+/* A closing gate answers the held fences without the renderer, which may
+ * never be asked about them again. The idle trim does not wait for them: the
+ * context is quiet from the answer, and is trimmed once the gate opens.
+ * Mutants: holdBegun() without noteFencesAnswered(), or without the arming of
+ * the idle trim's timer. */
+void anAnsweredFenceDoesNotHoldTheIdleTrimBack(std::uint32_t capset)
+{
+    const bool venus = capset == protocol::venusCapsetId;
+    const unsigned perQuietPeriod =
+        venus ? 1U : ContextIdleTracker::reportsPerIdlePeriod;
+    const HeldSetup setup {
+        .renderer = [](FenceHoldingRenderer& renderer) {
+            renderer.followIdleContexts(std::chrono::milliseconds {30});
+        },
+    };
+    withOpenGate([&](OpenGate& open) {
+        const auto reports = [&] {
+            return venus ? open.renderer.vulkanIdleReports()
+                         : open.renderer.glIdleReports();
+        };
+        auto context = heldContextId;
+        if (venus) {
+            context = otherContextA;
+            (void)sendOpen(open, contextCreate(context, capset));
+        }
+        /* The new context has had its trims, and no timer runs. */
+        awaitCondition([&] { return reports() == perQuietPeriod; });
+        const auto answered = open.guest.controlUsed();
+        (void)open.guest.post(fencedSubmit(context, heldFenceId));
+        open.guest.kickControl();
+        awaitCondition([&] { return open.renderer.fencesCreated() == 1; });
+        settle(open.socket);
+        require(open.gate.hold(std::chrono::milliseconds {500}));
+        awaitCondition([&] { return open.guest.controlUsed() == answered + 1U; });
+        open.gate.release();
+        awaitCondition([&] { return reports() == 2 * perQuietPeriod; });
+    }, setup);
+}
+
+void anAnsweredVirglFenceDoesNotHoldTheIdleTrimBack()
+{
+    anAnsweredFenceDoesNotHoldTheIdleTrimBack(protocol::virglCapsetId);
+}
+
+void anAnsweredVenusFenceDoesNotHoldTheIdleTrimBack()
+{
+    anAnsweredFenceDoesNotHoldTheIdleTrimBack(protocol::venusCapsetId);
+}
+
 /* The gate closes while a pass of the server is inside the first of two fenced
  * submissions the guest sent together: the fence the guest is owed for the
  * first is answered by the closing, before the second, which the held gate
@@ -749,6 +798,8 @@ int main(int argc, char** argv)
         {"stopped-cursor-ring", aStoppedCursorRingLeavesTheControlRingsParkedRequestAlone},
         {"end-with-parked", aGuestThatEndsWithRequestsParkedIsAnsweredOnce},
         {"idle-trim-waits", theIdleTrimWaitsForTheGate},
+        {"answered-virgl-fence-idle-trim", anAnsweredVirglFenceDoesNotHoldTheIdleTrimBack},
+        {"answered-venus-fence-idle-trim", anAnsweredVenusFenceDoesNotHoldTheIdleTrimBack},
         {"fence-poll-waits", theFencePollWaitsForTheGate},
         {"closing-mid-batch", aClosingInTheMiddleOfABatchAnswersTheFencesInOrder},
         {"memory-evaluation-waits", theMemoryEvaluationWaitsForTheGate},

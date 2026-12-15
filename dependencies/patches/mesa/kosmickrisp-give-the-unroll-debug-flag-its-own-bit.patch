@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 08:21:20 +0900
+Subject: [PATCH] kosmickrisp: give the unroll debug flag its own bit
+
+unroll shared a bit with no_metal_vertex_fetch, so asking for the
+report also turned Metal's vertex fetch off and changed the path the
+report was meant to count.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/vulkan/kk_debug.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_debug.h b/src/kosmickrisp/vulkan/kk_debug.h
+index 844697a23e3a4740effb711b4e74cea045264e6c..c4d4c49b6cc88ca36c9b280541150d0815250112 100644
+--- a/src/kosmickrisp/vulkan/kk_debug.h
++++ b/src/kosmickrisp/vulkan/kk_debug.h
+@@ -29,7 +29,7 @@ enum kk_debug {
+    /* Report, for every draw, whether the driver unrolled it and whether it
+     * rewrote the draw's vertex order for the provoking vertex, so a workload's
+     * unrolls can be counted. */
+-   KK_DEBUG_UNROLL = 1ull << 5,
++   KK_DEBUG_UNROLL = 1ull << 7,
+ };
+ 
+ extern enum kk_debug kk_mesa_debug_flags;
