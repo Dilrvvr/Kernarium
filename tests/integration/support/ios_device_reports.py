@@ -52,7 +52,8 @@ exactly that many reports of several kinds and none above it, and its newest
 
 checks a device on its own. Its exit status is 0 when every kind has its free
 slots after any move, ``EXIT_REPORTS_SHORT`` when a kind is short and nothing
-was moved, and 1 on a failure. Every tool that calls ``preflight`` ends with
+was moved, and 1 on a failure or when ``--leave-device-reports`` could not
+count every report. Every tool that calls ``preflight`` ends with
 ``EXIT_REPORTS_SHORT`` and says so in its refusal line when that refusal is
 what stopped it.
 """
@@ -434,6 +435,14 @@ def folded(path: str) -> str:
     return unicodedata.normalize("NFC", path).casefold()
 
 
+def share_a_path(paths: Sequence[str]) -> bool:
+    """Whether two of the files would land on one path on this Mac."""
+    return len({folded(path) for path in paths}) != len(paths)
+
+
+SHARED_PATH = "two files would share a path on this Mac"
+
+
 class DeviceStore:
     """The report store of one device. `before_command` is asked before each
     command that reaches the device; what it raises ends the count, or the
@@ -531,8 +540,8 @@ class DeviceStore:
         parent can misplace a copy. Every directory is made and every copy
         checked through the open handle of ``copy/`` instead, so a misplaced
         copy is missing there and fails the run before any removal."""
-        if len({folded(file.path) for file in files}) != len(files):
-            raise DeviceError("two reports would share a path on this Mac; nothing was removed")
+        if share_a_path([file.path for file in files]):
+            raise DeviceError(f"{SHARED_PATH}; nothing was removed")
         deadline = time.monotonic() + COPY_BUDGET
         for file in files:
             names = pathlib.PurePosixPath(file.path).parts
@@ -627,12 +636,19 @@ class ReportSlots:
     short: list[str] = field(default_factory=list)
     destination: pathlib.Path | None = None
     held: int = 0
-    moved: int = 0
+    # The files still listed after a move (the number moved is not known: a
+    # file may arrive while the mover runs).
+    remaining: int = 0
     dry_run: bool = False
     left: bool = False
     refused: bool = False
     failed: bool = False
     counted: bool = True
+    # Files named for a kind a run needs that no count includes, which only
+    # ``leave`` accepts: its counts are then a minimum.
+    unparsed: int = 0
+    # Two files that would share a path on this Mac, which no move can copy.
+    collides: bool = False
 
     @property
     def short_after(self) -> list[str]:
@@ -648,17 +664,29 @@ def summary_line(slots: ReportSlots) -> str:
         f"{label(name)} {held} -> {slots.after[name]}" for name, held in slots.before.items()
     )
     if not slots.short:
-        outcome = "nothing to move"
+        outcome = "no kind is known to be short" if slots.unparsed else "nothing to move"
+    elif slots.dry_run and slots.collides:
+        outcome = f"would not move the store: {SHARED_PATH}"
     elif slots.dry_run:
-        outcome = f"would move the whole store ({slots.held} reports)"
+        outcome = f"would move the whole store ({slots.held} files)"
     elif slots.left:
         outcome = "left in place, short: " + ", ".join(label(name) for name in slots.short)
     elif slots.refused:
         outcome = "refused, nothing moved, short: " + ", ".join(label(name) for name in slots.short)
     elif slots.failed:
         outcome = "could not move them"
+    elif slots.remaining:
+        outcome = (
+            f"moved the store to {slots.destination}: {slots.held} files before, "
+            f"{slots.remaining} after"
+        )
     else:
-        outcome = f"moved the whole store ({slots.moved} reports) to {slots.destination}"
+        outcome = f"moved the whole store ({slots.held} files) to {slots.destination}"
+    if slots.unparsed:
+        outcome += (
+            f"; {slots.unparsed} files named for these kinds cannot be counted, "
+            "so each count is a minimum"
+        )
     return (
         f"device reports (cap {REPORT_CAP} per kind, {FREE_SLOTS} free needed): {counts}; {outcome}"
     )
@@ -683,8 +711,9 @@ def ensure_report_slots(
     libimobiledevice client, an explicit opt-in); only a dry run, ``leave`` or
     the counting default may omit the destination. ``leave`` only counts and
     reports: a caller that needs the old reports on the device accepts a short
-    store and a listing that cannot be read. ``dry_run`` also moves nothing but
-    reports what a move would do."""
+    store, a listing that cannot be read and files a count leaves out (each
+    is reported, and the standalone status is not 0 for them). ``dry_run`` also
+    moves nothing but reports what a move would do."""
     if leave and move:
         raise DeviceError("--leave-device-reports and --move-device-reports exclude each other")
     if move and destination is None and not dry_run:
@@ -714,6 +743,8 @@ def ensure_report_slots(
         held=len(files),
         dry_run=dry_run,
         left=leave,
+        unparsed=unparsed,
+        collides=share_a_path(paths),
     )
     if not slots.short or leave or dry_run:
         emit(summary_line(slots))
@@ -724,18 +755,23 @@ def ensure_report_slots(
         free = ", ".join(
             f"{label(name)} {max(REPORT_CAP - slots.before[name], 0)} free" for name in slots.short
         )
+        if slots.collides:
+            advice = f"--move-device-reports would refuse: {SHARED_PATH}"
+        else:
+            advice = f"--move-device-reports empties it first with {MOVE_TOOL}"
         raise ReportsShort(
             f"the device's report store is short of {FREE_SLOTS} free slots "
             f"({free}): a report past a kind's free slots is dropped, so a "
             "process kill during the run may leave none; nothing was moved. "
-            "--leave-device-reports runs with the store as it is, and "
-            f"--move-device-reports empties it first with {MOVE_TOOL}",
+            f"--leave-device-reports runs with the store as it is, and {advice}",
             slots,
         )
     assert destination is not None
     slots.destination = destination
     try:
         # Everything that can fail runs before the first removal.
+        if slots.collides:
+            raise DeviceError(f"{SHARED_PATH}; nothing was removed")
         udid = store.resolve_udid()
         store.require_mover()
         with prepare_destination(destination) as directory:
@@ -759,7 +795,7 @@ def ensure_report_slots(
             "are unknown; --leave-device-reports runs without counting them"
         )
     slots.after = count_reports(left, processes)
-    slots.moved = max(len(files) - len(remaining), 0)
+    slots.remaining = len(remaining)
     emit(summary_line(slots))
     if slots.short_after:
         raise DeviceError(
@@ -896,7 +932,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if not slots.counted:
         return 1
-    return EXIT_REPORTS_SHORT if slots.short_after else 0
+    if slots.short_after:
+        return EXIT_REPORTS_SHORT
+    return 1 if slots.unparsed else 0
 
 
 if __name__ == "__main__":

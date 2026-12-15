@@ -2017,7 +2017,12 @@ fi""",
         ends with it, and the rest of the row has a guest of its own."""
         self.write("ends-with-guest")
         self.patch(cts_tradefed, "END_SECONDS", 10)
-        self.configure(guest_seconds=0.5)
+        # The guest's time is read from a stand-in clock that the first job's
+        # start moves past the limit and nothing moves after: the first guest
+        # is past its time from then on and the new guest has all of its own,
+        # whatever the host's load.
+        started = self.state / "tripped"
+        self.configure(guest_seconds=60, clock=lambda: 1000.0 + (3600 if started.exists() else 0))
         self.thermal_stop(0)
         self.write(
             "hook",

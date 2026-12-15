@@ -135,6 +135,7 @@ def main() -> int:
     if not app.is_dir():
         raise ValueError(f"Kernarium app is unavailable: {app}")
     kernarium.require_automation_app(app)
+    kernarium.require_launched_identifier(app)
 
     redact = ios_device.device_redactor(arguments.device)
     try:

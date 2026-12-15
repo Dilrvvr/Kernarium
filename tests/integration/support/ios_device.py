@@ -27,12 +27,14 @@ from dataclasses import dataclass
 import json
 import os
 import pathlib
+import plistlib  # noqa: E402
 import re
 import signal
 import subprocess
 import threading
 import time
 from typing import IO
+from xml.parsers.expat import ExpatError  # noqa: E402
 
 import aot_start
 
@@ -69,6 +71,22 @@ class Application:
 
 def device_command(*arguments: str) -> list[str]:
     return ["xcrun", "devicectl", *arguments]
+
+
+def require_bundle_identifier(
+    app: pathlib.Path, expected: str, error: type[Exception] = DeviceError
+) -> None:
+    """Refuse an application the run would not launch: one of another
+    identifier installs beside the one the runner launches, and the run would
+    measure that one. A bundle whose identifier cannot be read is refused
+    too."""
+    try:
+        with (app / "Info.plist").open("rb") as stream:
+            identifier = plistlib.load(stream).get("CFBundleIdentifier")
+    except (OSError, ValueError, ExpatError, AttributeError) as failure:
+        raise error(f"cannot read the Info.plist of {app}: {failure}") from None
+    if identifier != expected:
+        raise error(f"{app} is {identifier!r}, but the runner launches {expected!r}")
 
 
 def device_redactor(device: str) -> Redact:
