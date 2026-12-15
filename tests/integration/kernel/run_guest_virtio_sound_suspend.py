@@ -58,6 +58,7 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 
 from guest import Guest, GuestFile  # noqa: E402
+from guest_console import console_argument  # noqa: E402
 
 # The directory of this script is first on sys.path.
 from run_guest_suspend_holds import ManagementConsole, drain  # noqa: E402
@@ -86,14 +87,14 @@ DRIVER_COMPLAINT = re.compile(r"^.*virtio_snd.*$", re.M)
 CASE_LINE = re.compile(r"^VSND .*?$", re.M)
 
 
-def guest_for(arguments, vcpus: int) -> Guest:
+def guest_for(arguments, vcpus: int, extra: tuple[str, ...] = ()) -> Guest:
     probe = (REPOSITORY / "tests/integration/kernel" / "virtio_sound_suspend_probe.py").read_bytes()
     return Guest(
         arguments.emulator,
         arguments.rootfs,
         "1G",
         "tmpfs",
-        (f"ncpus={vcpus}", "--audio-output=null"),
+        (f"ncpus={vcpus}", "--audio-output=null", *extra),
         overlay_shell=True,
         engine=arguments.engine,
         payloads={PROBE: GuestFile(probe, 0o755)},
@@ -158,7 +159,7 @@ def result_of(guest: Guest, case: str, request: int) -> re.Match[str] | None:
 
 def run_stall(arguments, private: pathlib.Path, case: str) -> list[str]:
     """A one-vCPU guest streams while the management console holds it."""
-    with guest_for(arguments, STALL_VCPUS) as guest:
+    with guest_for(arguments, STALL_VCPUS, (console_argument(private),)) as guest:
         guest.boot_to_shell(BOOT_SECONDS)
         console = ManagementConsole(guest, private)
         request = len(guest.output())
