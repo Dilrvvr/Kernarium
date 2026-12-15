@@ -30,6 +30,8 @@ CONFIG = {
     "cmake": ".gersemirc",
 }
 SWIFT_FORMAT = ["/usr/bin/xcrun", "swift-format"]
+# What Ruff's formatter is told apart from the configuration and the files.
+RUFF_FORMAT = ("format", "--no-cache", "--no-respect-gitignore", "--no-force-exclude")
 SWIFT_VERSION = b"6.4.4"
 GIT_BLOB_BATCH_SIZE = 64
 
@@ -333,10 +335,7 @@ def format_one(selection, tools, job, ranges, config):
     elif family == "python":
         command = [
             tools / "ruff",
-            "format",
-            "--no-cache",
-            "--no-respect-gitignore",
-            "--no-force-exclude",
+            *RUFF_FORMAT,
             "--config",
             config,
             "--stdin-filename",

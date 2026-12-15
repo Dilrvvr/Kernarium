@@ -34,8 +34,16 @@ that out for a run that tests haptics. `activate` of an Andarium that is not
 running is refused, since the host starts it with no environment: use `launch`
 (`activate --ordinary-vm --haptics` starts the ordinary virtual machine for a
 run that tests haptics). The same goes for tap, wait, exists, drag, type, key
-and tree while it is not running; `state`, `terminate`, `screenshot`,
-`orientation`, `siri` and every other application go through as they were.
+and tree while it is not running; `terminate`, `screenshot`, `orientation`,
+`siri` and every other application go through as they were. `state` reads the
+device's process list, which starts and resumes nothing, and prints whether the
+main executable of the application installed as the bundle runs, and its pids;
+it needs no host. A device that does not place the application or does not list
+its processes gives no answer, and the status says so: it never reports a
+stopped application then. `state --host`
+asks the host for the application's run state (foreground, background or
+suspended) instead, and the host's query resumes a suspended process of the
+application it names: it is no way to check that an application is not running.
 
 A coordinate tap or drag names points as offsets from the origin of that
 application's frame, which `tree` prints; springboard's frame is the whole
@@ -534,6 +542,7 @@ CHECKOUT = SCRIPT.parents[2]
 sys.path.insert(0, str(CHECKOUT / "tests" / "integration" / "support"))
 import andarium  # noqa: E402
 import ios_device_reports  # noqa: E402
+import ios_jit_debugger  # noqa: E402
 
 # The processes whose diagnostic reports a host session needs free slots for:
 # the applications it drives and its own runner.
@@ -5436,6 +5445,21 @@ def application_running(options):
     return state is not None and state not in NOT_RUNNING_STATES
 
 
+def process_state(options):
+    """The reply of `state` without the host: whether the device's process
+    list holds the main executable of the application installed as the
+    bundle, and its pids. Reading the lists starts and resumes nothing, which
+    the host's own `state` operation does not promise: it resumes a suspended
+    process of the application it names. An application the device does not
+    place, or a list it does not give, is no answer: `ok` is false, and never
+    `running` false."""
+    try:
+        pids = ios_jit_debugger.bundle_pids(options.device, options.bundle)
+    except (ios_jit_debugger.DebuggerError, OSError, subprocess.SubprocessError) as error:
+        return {"ok": False, "error": f"cannot tell whether {options.bundle} is running: {error}"}
+    return {"ok": True, "running": bool(pids), "bundle": options.bundle, "pids": sorted(pids)}
+
+
 def acting_allowed(options):
     """Whether an operation that acts through the application may go to the
     host. It starts a stopped application with no launch environment, so a
@@ -5506,6 +5530,10 @@ def run_op(options):
         return EXIT_FAILED
     if op in ACTING_COMMANDS and not acting_allowed(options):
         return EXIT_FAILED
+    if op == "state" and not options.host:
+        reply = process_state(options)
+        print(json.dumps(reply))
+        return 0 if reply["ok"] else EXIT_FAILED
     reply = send(options, command, options.timeout)
     data = reply.pop("data", None)
     if op == "screenshot" and data is not None:
@@ -5687,10 +5715,21 @@ def parse(argv):
     for name, text in (
         ("activate", "bring the application to the foreground"),
         ("terminate", "terminate the application"),
-        ("state", "report the application's run state"),
+        (
+            "state",
+            "report whether the application runs, from the device's process list; fails when the device does not tell",
+        ),
         ("tree", "print the application's element tree"),
     ):
         sub = commands.add_parser(name, help=text, allow_abbrev=False)
+        if name == "state":
+            sub.add_argument(
+                "--host",
+                action="store_true",
+                help="ask the host for XCTest's run state (foreground, background, suspended) "
+                "instead; the host's query resumes a suspended process of the application, so "
+                "it is no way to check that the application is not running",
+            )
         if name == "activate":
             sub.add_argument(
                 "--haptics",

@@ -38,7 +38,6 @@ input	tools/rootfs/steam-x86_64/publish-release.py	writes the manifest fields an
 input	tools/rootfs/steam-x86_64/relay	builds the controller relay with its Linux compatibility headers
 input	tools/rootfs/steam-x86_64/run-in-root.sh	runs a command in a Debian root
 input	tools/rootfs/steam-x86_64/sources.json	the lock: the Debian snapshot and the graphics source list
-input	tools/rootfs/steam-x86_64/splash	the splash renderer the image builds
 input	tools/rootfs/steam-x86_64/steam_inputs.py	the lock's parsers and package lists
 input	tools/rootfs/steam-x86_64/verify-image.py	the audit of the tree and of the sealed image, which decides what the image may carry
 excluded	tools/rootfs/steam-x86_64/README.md	documentation

@@ -75,7 +75,6 @@ extend-exclude = [
     "tools/rootfs/steam-x86_64/provenance.py",
     "tools/rootfs/steam-x86_64/publish-release.py",
     "tools/rootfs/steam-x86_64/relay/**",
-    "tools/rootfs/steam-x86_64/splash/**",
     "tools/rootfs/steam-x86_64/steam_inputs.py",
     "tools/rootfs/steam-x86_64/verify-image.py",
     "tools/rootfs/vulkan/build-runtime.py",

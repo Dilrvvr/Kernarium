@@ -231,7 +231,6 @@ deferred	tools/rootfs/steam-x86_64/publish-release.py	Deckarium image
 deferred	tools/rootfs/steam-x86_64/relay/	Deckarium image
 deferred	tools/rootfs/steam-x86_64/run-in-root.sh	Deckarium image
 deferred	tools/rootfs/steam-x86_64/sources.json	Deckarium image
-deferred	tools/rootfs/steam-x86_64/splash/	Deckarium image
 deferred	tools/rootfs/steam-x86_64/steam_inputs.py	Deckarium image
 deferred	tools/rootfs/steam-x86_64/verify-image.py	Deckarium image
 deferred	tools/rootfs/vulkan/archives.tsv	Deckarium image

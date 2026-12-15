@@ -20150,6 +20150,9 @@ def verify_stale_build_properties(android_root: Path) -> None:
     real_find = shutil.which("find")
     if real_find is None:
         fail("the host has no find")
+    real_mktemp = shutil.which("mktemp")
+    if real_mktemp is None:
+        fail("the host has no mktemp")
     shims = {
         "timeout": "#!/bin/bash\n"
         'printf "%s\\n" "$*" >>"$SHIM_LOG"\n'
@@ -20164,6 +20167,19 @@ def verify_stale_build_properties(android_root: Path) -> None:
         '    exit "$SHIM_TIMEOUT_AFTER"\n'
         "fi\n"
         'UNDER_TIMEOUT=1 exec "$@"\n',
+        # A stand-in mktemp that makes the file and then, on its SHIM_MKTEMP_HANG_ON-th call, waits
+        # without printing the name: the window between mktemp's file and the shell's name for it.
+        "mktemp": "#!/bin/bash\n"
+        f'name=$({shlex.quote(real_mktemp)} "$@") || exit\n'
+        'if [[ -n "${SHIM_MKTEMP_HANG_ON:-}" ]]; then\n'
+        '    count=$(cat "$SHIM_MKTEMP_COUNT" 2>/dev/null || echo 0)\n'
+        '    echo $((count + 1)) >"$SHIM_MKTEMP_COUNT"\n'
+        "    if [[ $((count + 1)) -eq $SHIM_MKTEMP_HANG_ON ]]; then\n"
+        '        : >"$SHIM_MKTEMP_HUNG"\n'
+        "        exec sleep 60\n"
+        "    fi\n"
+        "fi\n"
+        'printf "%s\\n" "$name"\n',
         "find": "#!/bin/bash\n"
         '[[ -n "${UNDER_TIMEOUT:-}" ]] || { echo "find ran without a timeout" >&2; exit 97; }\n'
         "unset UNDER_TIMEOUT\n"
@@ -20514,8 +20530,49 @@ def verify_stale_build_properties(android_root: Path) -> None:
                 f"a link in the output directory is written through, or changes the scan: {result.stderr}"
             )
 
-        # An interrupt during a listing ends the step and removes its scratch files. An interrupt
-        # while the step is still creating those files is not covered here.
+        # An interrupt while the step is creating its scratch files, after mktemp made one and
+        # before the shell had its name, leaves no file behind: the first call or the second.
+        for hang_on in ("1", "2"):
+            root, out, product = build_tree(f"interrupted-creating-{hang_on}")
+            before = snapshot_tree(root)
+            hung = base / f"hung-{hang_on}"
+            process = subprocess.Popen(
+                command("remove_stale_build_properties", out, product, "26"),
+                env={
+                    **environment_base,
+                    "SHIM_MKTEMP_HANG_ON": hang_on,
+                    "SHIM_MKTEMP_COUNT": str(base / f"count-{hang_on}"),
+                    "SHIM_MKTEMP_HUNG": str(hung),
+                },
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            try:
+                deadline = time.monotonic() + 30
+                while not hung.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                if not hung.exists() or len(scratch_files(root)) != int(hang_on):
+                    fail(
+                        f"the step does not wait in mktemp's call {hang_on} with that many "
+                        f"scratch files made: {scratch_files(root)}"
+                    )
+                os.killpg(process.pid, signal.SIGTERM)
+                deadline = time.monotonic() + 30
+                while scratch_files(root) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                if scratch_files(root) or snapshot_tree(root) != before:
+                    fail(
+                        f"a step interrupted while mktemp's call {hang_on} made its file leaves "
+                        f"a scratch file behind, or changed the tree: {scratch_files(root)}"
+                    )
+            finally:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=30)
+
+        # An interrupt during a listing ends the step and removes its scratch files.
         root, out, product = build_tree("interrupted")
         before = snapshot_tree(root)
         log.write_text("")
@@ -20528,9 +20585,8 @@ def verify_stale_build_properties(android_root: Path) -> None:
             start_new_session=True,
         )
         try:
-            # The listing is running once the stand-in timeout has logged it. The scratch files
-            # exist before that, while the step may still be waiting for mktemp to name the second,
-            # and an interrupt there is not one during a listing.
+            # The listing is running once the stand-in timeout has logged it, and both scratch
+            # files exist by then.
             deadline = time.monotonic() + 30
             while not log.read_text().endswith("\n") and time.monotonic() < deadline:
                 time.sleep(0.05)
