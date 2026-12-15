@@ -93,6 +93,8 @@ public final class SpeechSession {
         let startClass: Wire.StartClass
         let boundaries: Set<UInt32>
         var ranges: [UInt32: Int] = [:]
+        /// The first start in the text that the cap left out at each sample.
+        var capped: [UInt32: UInt32] = [:]
         var submittedAt: TimeInterval?
         var firstBuffer = false
         var rendering = true
@@ -428,8 +430,14 @@ public final class SpeechSession {
             }
             flush()
         case let .word(start, end, sample):
-            guard start < end, chunk.boundaries.contains(start), chunk.boundaries.contains(end),
-                  chunk.ranges[start, default: 0] < 3 else { return }
+            guard start < end, chunk.boundaries.contains(start), chunk.boundaries.contains(end) else { return }
+            // A start takes three ranges. A word the cap leaves out hides the later
+            // words at its sample, or the guest would resume past it.
+            guard chunk.ranges[start, default: 0] < 3 else {
+                chunk.capped[sample] = min(start, chunk.capped[sample] ?? start)
+                return
+            }
+            if let first = chunk.capped[sample], first < start { return }
             chunk.ranges[start, default: 0] += 1
             send(.range(start: start, end: end, sample: sample), id: chunk.id)
         case .finished:
