@@ -46,7 +46,7 @@ index bbaaffc484eb218acefffdffbc15cd7e5976d807..ae489e643cd377f1d07f0336e2f36bbf
  extern int mconsole_get_request(int fd, struct mc_request *req);
  extern int mconsole_notify(char *sock_name, int type, const void *data,
 diff --git a/arch/um/drivers/mconsole_kern.c b/arch/um/drivers/mconsole_kern.c
-index 57979cb49b0f642beb61e01f6f5ce4722a8dd036..d9753c60ac429c5b1fdb3a556c38934c89112357 100644
+index 9dee63d5068b8d0bb01716413f63f3f2b494548b..100078a6f9c8d1b6d3a471997dfce1c29d480d34 100644
 --- a/arch/um/drivers/mconsole_kern.c
 +++ b/arch/um/drivers/mconsole_kern.c
 @@ -9,6 +9,7 @@
@@ -119,7 +119,7 @@ index 57979cb49b0f642beb61e01f6f5ce4722a8dd036..d9753c60ac429c5b1fdb3a556c38934c
  {
  	struct file_system_type *proc_fs_type;
 diff --git a/arch/um/drivers/mconsole_user.c b/arch/um/drivers/mconsole_user.c
-index 6ead5ac46da71436c324b8579e0b853d52964616..d55ae3ac7fde06c643eda8ad1d919ec54dc9628a 100644
+index 9915778205001f827ca2c58f1ace8a1195321277..5159507cc87abc684ac154610560c62d39d348db 100644
 --- a/arch/um/drivers/mconsole_user.c
 +++ b/arch/um/drivers/mconsole_user.c
 @@ -36,6 +36,7 @@ static struct mconsole_command commands[] = {

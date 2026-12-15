@@ -24,7 +24,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 24 insertions(+), 9 deletions(-)
 
 diff --git a/arch/um/drivers/mconsole_kern.c b/arch/um/drivers/mconsole_kern.c
-index e646c62e091d8d749cd73c59219ab0611ebe9d7c..0e5ab13e62997431059c989692bb4de116b2976c 100644
+index f0418836837f9e15bb7548b278d8bd7a3f30816c..0a02c649d2837ae7af34e136da307446d41dcb06 100644
 --- a/arch/um/drivers/mconsole_kern.c
 +++ b/arch/um/drivers/mconsole_kern.c
 @@ -753,40 +753,53 @@ static int mc_add_console(void)

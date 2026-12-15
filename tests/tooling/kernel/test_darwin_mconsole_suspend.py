@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Exercise the management console's wake bookkeeping without booting a guest.
+"""Exercise the management console's wake bookkeeping and reply send without
+booting a guest.
 
 A host suspend that queued behind another console request must not put the
 guest to sleep after the host's wake. The count of wakes, the stamp a queued
@@ -10,7 +11,12 @@ mconsole-suspend/; driver.cpp plays the console around them. The handlers
 that call them are not compiled, so this test also checks in the patch that
 the interrupt stamps before it queues, that the suspend claims
 suspend_request before it asks whether a wake overtook it and before it
-enters the PM core, and that the wake records itself through the helper.
+enters the PM core, that the wake records itself through the helper, and that
+mconsole_init() marks the console socket input-only on a Darwin host.
+
+The reply send of mconsole_user.c is cut out the same way and run on real
+Darwin sockets with a reset left on the console, its sends counted
+(send_driver.cpp).
 """
 
 __import__("sys").dont_write_bytecode = True
@@ -30,7 +36,25 @@ LINES = (
 )
 FILE = "arch/um/drivers/mconsole_kern.c"
 FIRST = "static struct mc_request *suspend_request;"
+SENDER_FILE = "arch/um/drivers/mconsole_user.c"
+SENDER = "static ssize_t mconsole_send("
+SENDER_HEAD = """#include <errno.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+ssize_t test_sendto(int, const void *, size_t, int, const struct sockaddr *,
+                    socklen_t);
+#define sendto test_sendto
+"""
+SENDER_TAIL = """
+ssize_t test_send(int fd, const void *reply, size_t len,
+                  const struct sockaddr *to, socklen_t to_len)
+{
+    return mconsole_send(fd, reply, len, to, to_len);
+}
+"""
 HELPER = "static bool mconsole_overtaken("
+WAKE_SOURCE = "irq_set_irq_wake(MCONSOLE_IRQ, 1)"
+INPUT_ONLY = "os_irq_wake_on_input_only(sock);"
 
 TAIL = """
 void test_note_wake(void)
@@ -59,14 +83,14 @@ def run(*args, cwd=None):
     subprocess.run(args, cwd=cwd, check=True, timeout=60)
 
 
-def hunks(patch):
-    """The new side (context and added lines) of each hunk of FILE in a patch."""
+def hunks(patch, name=FILE):
+    """The new side (context and added lines) of each hunk of a file in a patch."""
     result = []
     current = None
     in_file = False
     for text in patch.read_text(encoding="utf-8").splitlines():
         if text.startswith("diff --git "):
-            in_file = text.endswith(" b/" + FILE)
+            in_file = text.endswith(" b/" + name)
             current = None
         elif not in_file:
             continue
@@ -86,6 +110,57 @@ def topic(line):
             if any(HELPER in "\n".join(hunk) for hunk in found):
                 return found
     raise SystemExit(f"no topic of {line} adds {HELPER.strip()}")
+
+
+def reply_sender(line):
+    """mconsole_send() as the series' topic adds it, which its reply uses."""
+    for series in kernel_series.check(kernel_series.load_line(line)):
+        for patch in series.patches:
+            found = hunks(patch, SENDER_FILE)
+            for hunk in found:
+                starts = [i for i, text in enumerate(hunk) if text.startswith(SENDER)]
+                if not starts:
+                    continue
+                if not any(
+                    "n = mconsole_send(req->originating_fd" in text
+                    for other in found
+                    for text in other
+                ):
+                    raise SystemExit("a reply must be sent through mconsole_send()")
+                start = starts[0]
+                end = next(i for i in range(start, len(hunk)) if hunk[i] == "}")
+                return "\n".join(hunk[start : end + 1]) + "\n"
+    raise SystemExit(f"no topic of {line} adds {SENDER.strip()}")
+
+
+def build_and_run(work, fixtures, name, text, driver):
+    source = work / f"{name}.c"
+    source.write_text(text, encoding="utf-8")
+    run(
+        "cc",
+        "-std=gnu11",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        f"-I{fixtures}",
+        "-c",
+        str(source),
+        "-o",
+        str(work / f"{name}.o"),
+    )
+    run(
+        "c++",
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        f"-I{fixtures}",
+        str(fixtures / driver),
+        str(work / f"{name}.o"),
+        "-o",
+        str(work / name),
+    )
+    run(str(work / name), cwd=work)
 
 
 def bookkeeping(found):
@@ -121,41 +196,46 @@ def call_order(found):
         raise SystemExit("a wake must record itself before it wakes the PM core")
 
 
+def input_only_wiring(line):
+    """mconsole_init() marks its socket where it makes it a wake source."""
+    for series in kernel_series.check(kernel_series.load_line(line)):
+        for patch in series.patches:
+            for hunk in hunks(patch):
+                calls = [i for i, text in enumerate(hunk) if text.strip() == INPUT_ONLY]
+                if not calls:
+                    continue
+                before_call = hunk[: calls[0]]
+                guards = [text for text in before_call if text.startswith("#")]
+                wake_source = any(WAKE_SOURCE in text for text in before_call)
+                if wake_source and guards[-1:] == ["#ifdef UML_HOST_DARWIN"]:
+                    return
+    raise SystemExit("mconsole_init() must mark the console socket input-only")
+
+
 def main():
     fixtures = Path(__file__).with_name("mconsole-suspend")
     for line in LINES:
         found = topic(line)
         call_order(found)
+        input_only_wiring(line)
         text = bookkeeping(found)
+        sender = reply_sender(line)
         with tempfile.TemporaryDirectory(prefix="uml-mconsole-suspend-") as temporary:
             work = Path(temporary)
-            source = work / "mconsole_suspend.c"
-            source.write_text('#include "kernel.h"\n' + text + TAIL, encoding="utf-8")
-            run(
-                "cc",
-                "-std=gnu11",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                f"-I{fixtures}",
-                "-c",
-                str(source),
-                "-o",
-                str(work / "mconsole_suspend.o"),
+            build_and_run(
+                work,
+                fixtures,
+                "mconsole_suspend",
+                '#include "kernel.h"\n' + text + TAIL,
+                "driver.cpp",
             )
-            run(
-                "c++",
-                "-std=c++20",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                f"-I{fixtures}",
-                str(fixtures / "driver.cpp"),
-                str(work / "mconsole_suspend.o"),
-                "-o",
-                str(work / "check"),
+            build_and_run(
+                work,
+                fixtures,
+                "mconsole_send",
+                SENDER_HEAD + sender + SENDER_TAIL,
+                "send_driver.cpp",
             )
-            run(str(work / "check"))
 
 
 if __name__ == "__main__":

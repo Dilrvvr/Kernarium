@@ -11,7 +11,7 @@ interrupt and its worker may operate on it from different CPUs.
  1 file changed, 39 insertions(+), 12 deletions(-)
 
 diff --git a/arch/um/drivers/mconsole_kern.c b/arch/um/drivers/mconsole_kern.c
-index 6ff80357a47ff93f6459f0a4515610e695d59f7a..e646c62e091d8d749cd73c59219ab0611ebe9d7c 100644
+index 0c490d484903a1b23fb1e0d2a26259ffacc28156..f0418836837f9e15bb7548b278d8bd7a3f30816c 100644
 --- a/arch/um/drivers/mconsole_kern.c
 +++ b/arch/um/drivers/mconsole_kern.c
 @@ -53,11 +53,11 @@ static struct notifier_block reboot_notifier = {

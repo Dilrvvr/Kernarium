@@ -3,6 +3,7 @@
 
 #include "require.hpp"
 #include "scratch_directory.hpp"
+#include "wait_until.hpp"
 
 #include <algorithm>
 #include <array>
@@ -136,6 +137,17 @@ inline std::string receiveRequest(int descriptor, sockaddr_un &client,
 	if (sent < 0 && errno == ECONNRESET)
 		sent = send();
 	return sent == static_cast<ssize_t>(sizeof(reply));
+}
+
+/* Waits until the host has closed the request's socket at `client`, which it
+ * names no longer after the close: the request is over, and a console that
+ * answers another one next does so after it. */
+inline void awaitClientClosed(const sockaddr_un &client)
+{
+	require(waitUntil(
+		[&] { return ::access(client.sun_path, F_OK) != 0; },
+		std::chrono::seconds {10}),
+		"the request's socket stayed open");
 }
 
 /* A private directory that $TMPDIR names, for a test that makes console run

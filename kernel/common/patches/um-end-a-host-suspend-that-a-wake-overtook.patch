@@ -45,7 +45,7 @@ index e536d3afedf1cb73b2cb97186f87775e5cb0b479..bbaaffc484eb218acefffdffbc15cd7e
  
  extern char mconsole_socket_name[];
 diff --git a/arch/um/drivers/mconsole_kern.c b/arch/um/drivers/mconsole_kern.c
-index 0e5ab13e62997431059c989692bb4de116b2976c..57979cb49b0f642beb61e01f6f5ce4722a8dd036 100644
+index 0a02c649d2837ae7af34e136da307446d41dcb06..9dee63d5068b8d0bb01716413f63f3f2b494548b 100644
 --- a/arch/um/drivers/mconsole_kern.c
 +++ b/arch/um/drivers/mconsole_kern.c
 @@ -101,6 +101,7 @@ static irqreturn_t mconsole_interrupt(int irq, void *dev_id)
