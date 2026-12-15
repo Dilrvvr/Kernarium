@@ -359,6 +359,7 @@ GUEST_HOST_TEST_SUPPORT_SYMBOL = (
 # The name of the setting that asks a Simulator runtime for the silent audio output, as that runtime
 # keeps it.
 SIMULATOR_SETTING = 'const char *fixture(void) { return "KERNARIUM_AUDIO_OUTPUT"; }\n'
+DEBUG_SETTING = 'const char *fixture(void) { return "ANDARIUM_SPEECH_CHECK"; }\n'
 SDK = ["xcrun", "--sdk", "iphoneos", "clang", "-target", "arm64-apple-ios27.0"]
 LINK_BLUETOOTH = ["-framework", "CoreBluetooth"]
 SDK_ARM64E = ["xcrun", "--sdk", "iphoneos", "clang", "-target", "arm64e-apple-ios27.0"]
@@ -829,6 +830,21 @@ class SimulatorOnlySettings(Libraries):
         )
         self.assertIn(b"KERNARIUM_AUDIO_OUTPUT", carrier.read_bytes())
         self.passes(self.bundle(self.build("clean", CLEAN), framework=carrier))
+
+
+class DebugOnlySettings(Libraries):
+    """A Release build compiles out the launch settings that only a Debug build reads."""
+
+    def test_the_name_of_the_speech_check_switch_is_refused_in_the_executable_and_in_a_framework(
+        self,
+    ) -> None:
+        named, clean = self.build("debug-setting", DEBUG_SETTING), self.build("clean", CLEAN)
+        self.assertIn(b"ANDARIUM_SPEECH_CHECK", named.read_bytes())
+        self.refuses(self.bundle(named), "Andarium: carries ANDARIUM_SPEECH_CHECK")
+        self.refuses(
+            self.bundle(clean, framework=named),
+            "Runtime.framework/Runtime: carries ANDARIUM_SPEECH_CHECK",
+        )
 
 
 class BluetoothArchive(Libraries):

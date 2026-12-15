@@ -1,6 +1,6 @@
 graphics waits of this session, which began at 2023-11-14T22:13:20Z, last written at 2023-11-14T22:15:00Z
 Seconds below are counted from the guest's start and, like the durations, leave out time the device slept.
-stalls: 1, service calls of 1 s or longer: 2
+stalls: 1, service calls of 1 s or longer: 2, ring threads in one command for 1 s or longer: 1
 
 stall 1, 3 s snapshot: 2023-11-14T22:13:24Z, at 4.500 s, the guest had waited 3.000 s
  control queue: guest posted 1, device returned 0, device took up to 1 (ring positions, they wrap at 65536)
@@ -11,7 +11,7 @@ stall 1, 3 s snapshot: 2023-11-14T22:13:24Z, at 4.500 s, the guest had waited 3.
  host: memory pressure critical; app pausing graphics: no (changed 2 times, last 4.500 s before this)
  GPU memory reclaims: 0, last took 0.000 s, longest since the app started 0.000 s
  errors: 0 error replies to the guest (last none), 0 renderer errors (last code 0)
- where the service thread was (waiting), innermost first:
+ where the service thread was (waiting, stack 1), innermost first:
   libsystem_kernel.dylib [image+0x1a2b]
   Metal [image+0xfeed]
 
@@ -24,7 +24,16 @@ stall 1, 15 s snapshot: 2023-11-14T22:13:37Z, at 17.520 s, the guest had waited 
  host: memory pressure critical; app pausing graphics: no (changed 2 times, last 17.520 s before this)
  GPU memory reclaims: 1, last took 0.020 s, longest since the app started 0.020 s
  errors: 1 error replies to the guest (last invalid parameter), 0 renderer errors (last code 0)
- where the service thread was (waiting): in the same frames as last listed above
+ where the service thread was (waiting, stack 2), innermost first:
+  libsystem_kernel.dylib [image+0x2000]
+  MesaGallium _util_queue_fence_wait+0x10 [image+0x110000]
+  MesaGallium staged_sync+0x10 [image+0x220000]
+  MesaGallium staged_flush+0x10 [image+0x330000]
+  KRuntime staged_create_fence+0x40 [image+0x440000]
+ a driver thread at a job then, the threaded context's worker (running, stack 3), innermost first:
+  MesaGallium kk_compile_shaders+0x10 [image+0xaaa]
+  MesaGallium zink_draw+0x10 [image+0x550000]
+  MesaGallium staged_batch+0x10 [image+0x660000]
 
 stall 1, recovered: 2023-11-14T22:13:38Z, at 18.020 s, the guest had waited 16.520 s
  control queue: guest posted 1, device returned 1, device took up to 1 (ring positions, they wrap at 65536)
@@ -36,10 +45,17 @@ stall 1, recovered: 2023-11-14T22:13:38Z, at 18.020 s, the guest had waited 16.5
  GPU memory reclaims: 1, last took 0.020 s, longest since the app started 0.020 s
  errors: 1 error replies to the guest (last invalid parameter), 0 renderer errors (last code 0)
 
+ring thread in one command: thread 1, of Vulkan context 4, noticed 2023-11-14T22:13:39Z; from 18.020 s, for at least 1.000 s, then went on
+ in a Metal compile: yes
+ where the ring thread was (waiting, stack 4), innermost first:
+  libsystem_kernel.dylib [image+0x3000]
+  MesaGallium mtl_new_render_pipeline+0x10 [image+0x770000]
+  MesaGallium vkr_dispatch_vkCreateGraphicsPipelines+0x10 [image+0x880000]
+
 slow call: ended 2023-11-14T22:13:24Z; began at 1.500 s, took 3.000 s: command TRANSFER_TO_HOST_2D (0x105) of context 3
  of that, creating and waiting for fences 0.000 s, reclaiming GPU memory 0.000 s
- where the service thread was (waiting): in the same frames as last listed above
+ where the service thread was (waiting): in the same frames as stack 1 above
 
 slow call: ended 2023-11-14T22:13:21Z; began at 0.000 s, took 1.500 s: command SUBMIT_3D (0x207) of context 3
  of that, creating and waiting for fences 1.500 s, reclaiming GPU memory 0.000 s
- where the service thread was (waiting): in the same frames as last listed above
+ where the service thread was (waiting): in the same frames as stack 1 above

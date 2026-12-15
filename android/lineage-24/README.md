@@ -188,6 +188,18 @@ For a 120 Hz host display, the launch passes
 `androidboot.kernarium.high_refresh=1` and exposes a single 120 Hz EDID mode;
 Android renders at the mode rate and steps down per content or thermal cap.
 
+### Wide colour
+
+`androidboot.kernarium.wide_colour=1` turns on the composer's colour policy
+(`ro.vendor.hwc.drm.kernarium_colour`) and
+`ro.surface_flinger.has_wide_color_display`. The composer then lists only the
+colour modes and HDR types the connected screen can carry, keeps on a plane
+only layers encoded as the screen's output is, and states each frame's colour
+space and HDR metadata to the host. Without the argument, colour handling is
+stock. Only the colour test launcher passes it (`--wide-colour-boot-arg`);
+the product launchers refuse it
+(`tests/integration/android/run_android_colour_policy.py`).
+
 ### Display edges
 
 To keep system bars and apps clear of host notches, camera islands, rounded
@@ -425,7 +437,9 @@ libraries (`run_android_oldapp.py`).
 
 Framework, policy, and CTS fixes live in `patches/projects/` and `overlay/`.
 The product uses software KeyMint/gatekeeper, enforcing SELinux, no
-`system_other`, and no modules/DLKMs. Known non-defect CTS outcomes:
+`system_other`, and no modules/DLKMs. No remote key provisioning is configured
+(no server registers a software KeyMint), so KeyMint signs attestations with
+its own keys. Known non-defect CTS outcomes:
 
 - LineageOS `restricted_networking_mode` stays on by default (CTS runs set 0).
 - `HostsideVpnTests#testAutomaticOnOffKeepaliveModeClose`, `...NoClose`, and
@@ -635,6 +649,10 @@ marked `input` in [`support/release/input-paths.tsv`](support/release/input-path
 `metadata/accepted-release.env` selects the reviewed release without builder
 paths, and [`scripts/check-embedded-artifacts.py`](../../scripts/check-embedded-artifacts.py)
 verifies it against archived commits.
+From manifest schema 9 the release record and the accepted descriptor hold the
+SHA-256 of every system disk partition, and each comparison of a release with
+them refuses a missing, extra or different partition; an older release holds
+none and only its own older descriptor accepts it.
 
 Install a reviewed release on the workstation:
 

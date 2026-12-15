@@ -20,6 +20,8 @@ PLAIN_FLAGS = ("own-guest", "camera", "camera-blocked", "no-server-config", "reb
 # Where a module runs: on a guest on a Mac, or on a test device for the hardware named.
 PLACES = ("mac", "device:camera")
 NAME = re.compile(r"[A-Za-z0-9_.-]+\Z")
+# A row's own guest memory, and why its module needs it.
+MEMORY = re.compile(r"([1-9][0-9]*G) (\S.*)\Z")
 
 
 class ListError(ValueError):
@@ -39,6 +41,10 @@ class Module:
     where: str
     flags: tuple[str, ...]
     filters: tuple[str, ...]
+    # The guest memory of the row's jobs in place of the campaign's, "" for
+    # none, and the reason for it.
+    memory: str = ""
+    memory_reason: str = ""
 
     @property
     def key(self) -> str:
@@ -70,12 +76,12 @@ class Suite:
     modules: tuple[Module, ...]
 
 
-def rows(path: Path, columns: int) -> Iterable[tuple[int, list[str]]]:
+def rows(path: Path, columns: int, optional: int = 0) -> Iterable[tuple[int, list[str]]]:
     for number, line in enumerate(path.read_text().splitlines(), 1):
         if not line or line.startswith("#"):
             continue
         fields = line.split("\t")
-        if len(fields) != columns or any(not field for field in fields):
+        if not columns <= len(fields) <= columns + optional or any(not field for field in fields):
             raise ListError(f"{path.name}:{number}: expected {columns} tab-separated fields")
         yield number, fields
 
@@ -103,8 +109,8 @@ def parse_flags(value: str, where: str) -> tuple[str, ...]:
 def load_modules(path: Path = MODULES) -> Suite:
     modules: list[Module] = []
     seen: set[str] = set()
-    for number, fields in rows(path, 9):
-        name, abi, variant, group_set, group, minutes, place, flags, filters = fields
+    for number, fields in rows(path, 9, 1):
+        name, abi, variant, group_set, group, minutes, place, flags, filters, *override = fields
         where = f"{path.name}:{number}"
         if not NAME.match(name) or not NAME.match(variant):
             raise ListError(f"{where}: bad module or variant name")
@@ -116,6 +122,9 @@ def load_modules(path: Path = MODULES) -> Suite:
             raise ListError(f"{where}: minutes must be a positive integer")
         if place not in PLACES:
             raise ListError(f"{where}: unknown place {place!r}")
+        memory = MEMORY.match(override[0]) if override else None
+        if override and (memory is None or place != "mac"):
+            raise ListError(f"{where}: memory is a Mac row's size in G, a space and the reason")
         module = Module(
             name,
             abi,
@@ -126,6 +135,7 @@ def load_modules(path: Path = MODULES) -> Suite:
             place,
             parse_flags(flags, where),
             () if filters == "-" else tuple(filters.split(";")),
+            *(memory.groups() if memory else ()),
         )
         if any(not item for item in module.filters):
             raise ListError(f"{where}: empty filter")

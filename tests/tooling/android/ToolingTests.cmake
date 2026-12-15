@@ -159,6 +159,18 @@ uml_add_tooling_test(
     TIMEOUT 120
 )
 
+# The manifest and its accepted descriptor record every system disk partition from
+# schema 9 on, and each reader refuses a release with a partition missing, added or
+# different, or rewritten as an older schema.
+uml_add_tooling_test(
+    NAME lineage24-release-partitions
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_release_partitions.py
+        --source-root ${PROJECT_SOURCE_DIR}
+    LABELS android;audit
+    TIMEOUT 120
+)
+
 uml_add_tooling_test(
     NAME android17-macos-launcher-options
     COMMAND ${Python3_EXECUTABLE} -B
@@ -281,6 +293,17 @@ uml_add_tooling_test(
     NAME android17-colour-extension-runner
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_colour_extension_runner.py
+    LABELS android
+    TIMEOUT 60
+)
+
+# The colour policy runner's reading of a guest (the scene tool's line,
+# SurfaceFlinger's output layers, the composer's decision lines, the scanout
+# patch against the host's descriptions) and its judgment of each row.
+uml_add_tooling_test(
+    NAME android17-colour-policy-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_colour_policy_runner.py
     LABELS android
     TIMEOUT 60
 )

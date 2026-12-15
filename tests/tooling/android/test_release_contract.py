@@ -8,6 +8,7 @@ __import__("sys").dont_write_bytecode = True
 import argparse
 import copy
 import csv
+import hashlib  # noqa: E402
 import json
 import subprocess
 import sys
@@ -403,6 +404,9 @@ def main() -> None:
         ACCEPTANCE_KEYS,
         INPUT_TREES_ACCEPTANCE_KEYS,
         LEGACY_ACCEPTANCE_KEYS,
+        ROOT_ACCEPTANCE_KEYS,
+        ROOT_SCHEMA,
+        SYSTEM_PARTITIONS,
         INPUT_TREES_KEY,
         acceptance_values,
         kernel_series_provenance,
@@ -433,6 +437,8 @@ def main() -> None:
     tracked_schema = tracked_acceptance.get("LINEAGE24_ACCEPTED_SCHEMA")
     if tracked_schema == str(INPUT_TREES_SCHEMA):
         tracked_keys = INPUT_TREES_ACCEPTANCE_KEYS
+    elif tracked_schema == str(ROOT_SCHEMA):
+        tracked_keys = ROOT_ACCEPTANCE_KEYS
     elif tracked_schema == str(SCHEMA_VERSION):
         tracked_keys = ACCEPTANCE_KEYS
     elif tracked_schema == str(LEGACY_SCHEMA_VERSION):
@@ -535,16 +541,30 @@ def main() -> None:
         temporary_root = Path(temporary)
         release_root = temporary_root / directory_name
         release_root.mkdir()
+        manifest["partitions"] = {
+            name: hashlib.sha256(name.encode()).hexdigest() for name in SYSTEM_PARTITIONS
+        }
+        layout = json.dumps(
+            {
+                "system_disk": {
+                    "partitions": [
+                        {"name": name, "sha256": digest}
+                        for name, digest in manifest["partitions"].items()
+                    ]
+                }
+            }
+        ).encode()
         for relative, (role, file_format) in sorted(PAYLOAD_SPECS.items()):
             path = release_root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"x")
+            payload = layout if relative == "guest/partition-layout.json" else b"x"
+            path.write_bytes(payload)
             manifest["inventory"].append(
                 {
                     "path": relative,
                     "role": role,
                     "format": file_format,
-                    "size": 1,
+                    "size": len(payload),
                 }
             )
 
@@ -654,6 +674,7 @@ def main() -> None:
         legacy = copy.deepcopy(manifest)
         legacy["schema_version"] = LEGACY_SCHEMA_VERSION
         del legacy["outer"]["input_trees"]
+        del legacy["partitions"]
         manifest_path.write_text(json.dumps(legacy, indent=2, sort_keys=True) + "\n")
         legacy_acceptance = temporary_root / "legacy-accepted-release.env"
         legacy_acceptance.write_text(render_acceptance(legacy))
@@ -666,7 +687,7 @@ def main() -> None:
             lambda: verify_release(
                 release_root, android_root, acceptance_path=acceptance, semantic=False
             ),
-            "a schema 6 release against a schema 8 descriptor",
+            "a schema 6 release against a schema 9 descriptor",
         )
         expect_failure(
             lambda: verify_release(release_root, android_root, semantic=False),
@@ -677,15 +698,18 @@ def main() -> None:
             lambda: verify_release(
                 release_root, android_root, acceptance_path=legacy_acceptance, semantic=False
             ),
-            "a schema 8 release against a schema 6 descriptor",
+            "a schema 9 release against a schema 6 descriptor",
         )
         for label, edit in (
             (
                 "a schema 6 release that records input trees",
-                lambda value: value.update(schema_version=LEGACY_SCHEMA_VERSION),
+                lambda value: (
+                    value.pop("partitions"),
+                    value.update(schema_version=LEGACY_SCHEMA_VERSION),
+                ),
             ),
             (
-                "a schema 8 release without input trees",
+                "a schema 9 release without input trees",
                 lambda value: value["outer"].pop("input_trees"),
             ),
             ("no input trees", lambda value: value["outer"].update(input_trees={})),

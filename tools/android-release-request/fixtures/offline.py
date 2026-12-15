@@ -2774,7 +2774,7 @@ def M4Inventory():
             f"signing_certificate_sha256_{role}\t{cert_digest}\n" for role in F.PLATFORM
         )
         receipt.write_text(trusted_receipt)
-        manifest = {"release_id": ident, "inventory": []}
+        manifest = {"schema_version": 8, "release_id": ident, "inventory": []}
         manifest_bytes = json.dumps(manifest).encode()
         (release / "release-manifest.json").write_bytes(manifest_bytes)
         description = json.dumps(

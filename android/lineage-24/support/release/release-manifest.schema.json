@@ -19,7 +19,7 @@
     "inventory"
   ],
   "properties": {
-    "schema_version": { "enum": [6, 7, 8] },
+    "schema_version": { "enum": [6, 7, 8, 9] },
     "release_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
     "directory_name": { "type": "string" },
     "product_family": { "const": "lineage-24-mainline-6.18-4k" },
@@ -45,8 +45,23 @@
     },
     "producer": { "type": "object" },
     "inventory": { "type": "array" },
+    "partitions": {
+      "description": "The SHA-256 of every partition of the system disk, as guest/partition-layout.json states it; schema 9 and later.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["init_boot", "recovery", "system", "system_ext", "product", "vendor", "odm"],
+      "properties": {
+        "init_boot": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "recovery": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "system": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "system_ext": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "product": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "vendor": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "odm": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
     "root": {
-      "description": "The Magisk root files of the release, under root/: the official APK, unmodified, and a copy of the release's own init_boot that Magisk's patcher made; schema 8, optional. Both files are in the inventory.",
+      "description": "The Magisk root files of the release, under root/: the official APK, unmodified, and a copy of the release's own init_boot that Magisk's patcher made; schema 8 and later, optional. Both files are in the inventory.",
       "type": "object",
       "additionalProperties": false,
       "required": ["magisk", "apk", "boot_image"],
@@ -88,12 +103,17 @@
   },
   "allOf": [
     {
-      "if": { "properties": { "schema_version": { "enum": [7, 8] } } },
+      "if": { "properties": { "schema_version": { "enum": [7, 8, 9] } } },
       "then": { "properties": { "outer": { "required": ["input_trees"] } } }
     },
     {
       "if": { "required": ["root"] },
-      "then": { "properties": { "schema_version": { "const": 8 } } }
+      "then": { "properties": { "schema_version": { "enum": [8, 9] } } }
+    },
+    {
+      "if": { "properties": { "schema_version": { "enum": [9] } } },
+      "then": { "required": ["partitions"] },
+      "else": { "not": { "required": ["partitions"] } }
     }
   ]
 }

@@ -87,3 +87,27 @@ uml_add_tooling_test(
     LABELS performance;x86-64
     TIMEOUT 60
 )
+
+uml_add_tooling_test(
+    NAME release-qualification-judge
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/performance/test_qualification_judge.py
+    LABELS performance
+    TIMEOUT 120
+)
+
+uml_add_tooling_test(
+    NAME release-qualification-receipt
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/performance/test_qualification_receipt.py
+    LABELS performance
+    TIMEOUT 120
+)
+
+uml_add_tooling_test(
+    NAME release-qualification-memory
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/performance/test_qualification_memory.py
+    LABELS performance
+    TIMEOUT 120
+)

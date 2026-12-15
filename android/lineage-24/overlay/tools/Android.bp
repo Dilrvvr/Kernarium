@@ -211,6 +211,26 @@ cc_binary {
     ],
 }
 
+// Shows scenes of layers in chosen colour encodings for the composer colour
+// policy's guest test.
+cc_binary {
+    name: "kernarium_colour_layers",
+    srcs: ["kernarium_colour_layers.cpp"],
+    shared_libs: [
+        "libandroid",
+        "libbinder",
+        "libgui",
+        "libnativewindow",
+        "libui",
+        "libutils",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+    ],
+}
+
 cc_binary {
     name: "kernarium_wide_render_targets",
     srcs: [

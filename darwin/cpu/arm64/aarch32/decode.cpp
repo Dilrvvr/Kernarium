@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/aarch32/decode.hpp"
+#if defined(UML_A32_DECODER_TREE_REFERENCE)
+#include "cpu/arm64/aarch32/decode_reference.hpp"
+#endif
 
 #include <bit>
 #include <string_view>
@@ -31,10 +34,9 @@ bool row_matches(const Row &row, std::uint32_t word) noexcept
 	return true;
 }
 
-/* The row of the isa's tree that matches the word, or null. */
-const Row *find_row(Isa isa, std::uint32_t word) noexcept
+/* The row that matches the word in the tree at and below `node`, or null. */
+const Row *walk_tree(const Node *node, std::uint32_t word) noexcept
 {
-	const Node *node = &kNodes[kTreeRoots[static_cast<std::size_t>(isa)]];
 	while (node->bit >= 0)
 		node = &kNodes[word >> node->bit & 1U ? node->second : node->first];
 	for (unsigned index = 0; index < node->second; ++index) {
@@ -43,6 +45,42 @@ const Row *find_row(Isa isa, std::uint32_t word) noexcept
 			return &row;
 	}
 	return nullptr;
+}
+
+/* The row of the isa's tree that matches the word, or null. */
+const Row *find_row(Isa isa, std::uint32_t word) noexcept
+{
+	return walk_tree(
+		&kNodes[kTreeRoots[static_cast<std::size_t>(isa)]], word);
+}
+
+#if defined(UML_A32_DECODER_TREE_REFERENCE)
+std::uint64_t looked_up_by_prefix;
+#endif
+
+/* find_row() for a Thumb word of decode_thumb(), with the prefix tables in
+ * front of the tree: kT16Rows answers for most 16-bit words (a halfword below
+ * 0xE800 in the upper half), and a 32-bit word starts below the tests of its
+ * upper bits. */
+const Row *lookup_row(Isa isa, std::uint32_t word) noexcept
+{
+	if (isa == Isa::t16) {
+		const std::uint16_t row = kT16Rows[word >> kT16PrefixShift];
+		if (row != kNoT16Row) {
+#if defined(UML_A32_DECODER_TREE_REFERENCE)
+			++looked_up_by_prefix;
+#endif
+			return &kRows[row];
+		}
+	} else if (isa == Isa::t32) {
+		const std::uint16_t start =
+			kT32Starts[(word >> kT32PrefixShift) - kT32FirstPrefix];
+#if defined(UML_A32_DECODER_TREE_REFERENCE)
+		++looked_up_by_prefix;
+#endif
+		return walk_tree(&kNodes[start], word);
+	}
+	return find_row(isa, word);
 }
 
 constexpr std::uint32_t field(std::uint32_t word, unsigned low, unsigned width) noexcept
@@ -233,7 +271,9 @@ void decode_form(Instruction &result, const Row &row, std::uint32_t word, ItStat
 	result.reason = Reason::none;
 }
 
-Instruction decode_row(Isa isa, std::uint32_t word, ItState it, const Profile &profile) noexcept
+/* Decodes a word whose row is `row` (null: no encoding owns it). */
+Instruction decode_row(Isa isa, std::uint32_t word, const Row *row, ItState it,
+	const Profile &profile) noexcept
 {
 	Instruction result;
 	result.isa = isa;
@@ -243,7 +283,6 @@ Instruction decode_row(Isa isa, std::uint32_t word, ItState it, const Profile &p
 	result.in_it = thumb && it.active();
 	result.last_in_it = thumb && it.last();
 	result.next_it = result.in_it ? it.advance() : ItState{};
-	const Row *row = find_row(isa, word);
 	if (row == nullptr)
 		return result; /* undefined, unallocated */
 	if (row->kind == RowKind::reserved_hint) {
@@ -279,14 +318,34 @@ Instruction decode_row(Isa isa, std::uint32_t word, ItState it, const Profile &p
 
 Instruction decode_a32(std::uint32_t word, const Profile &profile) noexcept
 {
-	return decode_row(Isa::a32, word, ItState{}, profile);
+	return decode_row(Isa::a32, word, lookup_row(Isa::a32, word), ItState{}, profile);
 }
 
 Instruction decode_thumb(std::uint32_t word, ItState it, const Profile &profile) noexcept
 {
 	const bool wide = thumb_length(static_cast<std::uint16_t>(word >> 16)) == 4;
-	return decode_row(wide ? Isa::t32 : Isa::t16, wide ? word : word & 0xFFFF0000U, it, profile);
+	const Isa isa = wide ? Isa::t32 : Isa::t16;
+	if (!wide)
+		word &= 0xFFFF0000U;
+	return decode_row(isa, word, lookup_row(isa, word), it, profile);
 }
+
+#if defined(UML_A32_DECODER_TREE_REFERENCE)
+Instruction decode_thumb_by_tree(
+	std::uint32_t word, ItState it, const Profile &profile) noexcept
+{
+	const bool wide = thumb_length(static_cast<std::uint16_t>(word >> 16)) == 4;
+	const Isa isa = wide ? Isa::t32 : Isa::t16;
+	if (!wide)
+		word &= 0xFFFF0000U;
+	return decode_row(isa, word, find_row(isa, word), it, profile);
+}
+
+std::uint64_t prefix_table_uses() noexcept
+{
+	return looked_up_by_prefix;
+}
+#endif
 
 Form classify(Isa isa, std::uint32_t word) noexcept
 {

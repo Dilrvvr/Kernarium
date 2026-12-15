@@ -69,6 +69,19 @@ and packed samples and 32 for planar luma, with plane heights unchanged.
 A client that compares TRY_FMT with the format it sets, as Chromium's
 V4L2 decoder does, no longer sees different strides for a width that is
 not a multiple of the pitch.
+
+S_FMT of the coded queue tells the device the size the client asked
+for, which TRY_FMT would have raised to the one the stream last had,
+and reports the size the device answers with. A client that sets a
+larger coded buffer than the device would choose for the picture, as
+Android does for a stream whose frames exceed it, gets that buffer up
+to what the device takes. A format with no plane asks for no size.
+S_FMT of the coded queue fails with EBUSY while that queue has
+buffers, which were allocated for the format the stream had. It holds
+the stream's queue lock, as the encoder's S_FMT does: the queue ioctls
+run under that lock and not under the device's, so without it a
+client's own REQBUFS could allocate between that test and the new
+format.
 ---
  drivers/media/Kconfig                       |    2 +
  drivers/media/Makefile                      |    2 +
@@ -78,13 +91,13 @@ not a multiple of the pitch.
  drivers/media/virtio/virtio_video.h         |  474 +++++++
  drivers/media/virtio/virtio_video_blob.c    |  183 +++
  drivers/media/virtio/virtio_video_caps.c    |  515 +++++++
- drivers/media/virtio/virtio_video_dec.c     |  482 +++++++
- drivers/media/virtio/virtio_video_device.c  | 1329 +++++++++++++++++++
+ drivers/media/virtio/virtio_video_dec.c     |  489 +++++++
+ drivers/media/virtio/virtio_video_device.c  | 1344 +++++++++++++++++++
  drivers/media/virtio/virtio_video_driver.c  |  261 ++++
  drivers/media/virtio/virtio_video_helpers.c |  321 +++++
- drivers/media/virtio/virtio_video_vq.c      | 1188 +++++++++++++++++
+ drivers/media/virtio/virtio_video_vq.c      | 1188 ++++++++++++++++
  include/uapi/linux/virtio_video.h           |  544 ++++++++
- 14 files changed, 5344 insertions(+)
+ 14 files changed, 5366 insertions(+)
  create mode 100644 drivers/media/virtio/Kconfig
  create mode 100644 drivers/media/virtio/Makefile
  create mode 100644 drivers/media/virtio/README
@@ -1374,10 +1387,10 @@ index 0000000000000000000000000000000000000000..25294725f72ecf946a8647f95b10daa8
 +}
 diff --git a/drivers/media/virtio/virtio_video_dec.c b/drivers/media/virtio/virtio_video_dec.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..650d97f9e31b15b06cfdac444b1d17a3e2270105
+index 0000000000000000000000000000000000000000..9edd661cd5763d795127ea1eb2090bcae72305cb
 --- /dev/null
 +++ b/drivers/media/virtio/virtio_video_dec.c
-@@ -0,0 +1,482 @@
+@@ -0,0 +1,489 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/* Decoder for virtio video device.
 + *
@@ -1735,7 +1748,14 @@ index 0000000000000000000000000000000000000000..650d97f9e31b15b06cfdac444b1d17a3
 +	int ret;
 +	struct virtio_video_stream *stream = file2stream(file);
 +
++	/*
++	 * The queue ioctls run under the stream's lock, not the device's:
++	 * without it, buffers could be allocated between the busy test and the
++	 * format the device answers with.
++	 */
++	mutex_lock(&stream->vq_mutex);
 +	ret = virtio_video_s_fmt(file, fh, f);
++	mutex_unlock(&stream->vq_mutex);
 +	if (ret)
 +		return ret;
 +
@@ -1862,10 +1882,10 @@ index 0000000000000000000000000000000000000000..650d97f9e31b15b06cfdac444b1d17a3
 +}
 diff --git a/drivers/media/virtio/virtio_video_device.c b/drivers/media/virtio/virtio_video_device.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..26d13af6e45a172137c5f9104c2bd9258f366657
+index 0000000000000000000000000000000000000000..9cc9ce41f43d150dc0e3a1cc48d4ac05afb057b7
 --- /dev/null
 +++ b/drivers/media/virtio/virtio_video_device.c
-@@ -0,0 +1,1329 @@
+@@ -0,0 +1,1344 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/* Driver for virtio video device.
 + *
@@ -2553,6 +2573,19 @@ index 0000000000000000000000000000000000000000..26d13af6e45a172137c5f9104c2bd925
 +	struct video_format_info info;
 +	struct video_format_info *p_info;
 +	uint32_t queue;
++	/*
++	 * TRY_FMT raises a coded size to the one the stream last had, which is
++	 * the full packet for a stream that has stated none. The device is told
++	 * what the client asked for instead, and answers with the size it will
++	 * take within what it can hold. A format with no plane asks for none.
++	 */
++	u32 coded_request = pix_mp->num_planes ?
++			    pix_mp->plane_fmt[0].sizeimage : 0;
++
++	/* The coded buffers were allocated for the format the stream had. */
++	if (V4L2_TYPE_IS_OUTPUT(f->type) &&
++	    vb2_is_busy(v4l2_m2m_get_vq(stream->fh.m2m_ctx, f->type)))
++		return -EBUSY;
 +
 +	ret = virtio_video_try_fmt(stream, f);
 +	if (ret)
@@ -2577,6 +2610,8 @@ index 0000000000000000000000000000000000000000..26d13af6e45a172137c5f9104c2bd925
 +		info.plane_format[i].plane_size =
 +					 pix_mp->plane_fmt[i].sizeimage;
 +	}
++	if (V4L2_TYPE_IS_OUTPUT(f->type))
++		info.plane_format[0].plane_size = coded_request;
 +
 +	virtio_video_cmd_set_params(vvd, stream, &info, queue);
 +	virtio_video_stream_get_params(vvd, stream);
