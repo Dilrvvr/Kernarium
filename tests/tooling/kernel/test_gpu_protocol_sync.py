@@ -115,6 +115,11 @@ def main() -> int:
                 "VIRTIO_GPU_F_UML_SCANOUT_10BIT",
             ),
             (
+                "fence timeline feature bit",
+                "#define VIRTIO_GPU_F_OTHER 20\n",
+                "VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE",
+            ),
+            (
                 "event bit",
                 "#define VIRTIO_GPU_EVENT_OTHER (1 << 1)\n",
                 "VIRTIO_GPU_EVENT_UML_MEMORY",
