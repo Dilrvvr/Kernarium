@@ -414,6 +414,44 @@ if(TARGET uml_gpu_service)
         TIMEOUT 120
     )
 
+    # A guest's ring asks for its thread's nice value, and on Darwin applying it
+    # would set the whole host process's: the ring thread must leave it alone.
+    uml_add_gpu_unit_test(
+        gpu-venus-ring-priority
+        uml_gpu_venus_ring_priority_tests
+        venus_ring_priority_tests.cpp
+        LIBRARIES UML::ThirdPartyVirglrenderer UML::ThirdPartyEpoxy
+        UNIT_DIRECTORY
+        TIMEOUT 120
+    )
+    set_tests_properties(gpu-venus-ring-priority PROPERTIES SKIP_RETURN_CODE 77)
+
+    # The renderer tells the graphics wait record where each ring thread is in
+    # its commands, so a long command is told from many short ones.
+    uml_add_gpu_unit_test(
+        gpu-venus-ring-figures
+        uml_gpu_venus_ring_figures_tests
+        venus_ring_figures_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory} ${PROJECT_SOURCE_DIR}/darwin
+        UNIT_DIRECTORY
+        TIMEOUT 120
+    )
+
+    # The renderer the device makes lets the graphics wait figures read its
+    # ring threads for as long as it is up.
+    uml_add_gpu_unit_test(
+        gpu-venus-ring-figures-host
+        uml_gpu_venus_ring_figures_host_tests
+        venus_ring_figures_host_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries} UML::HostGpuMemory
+        INCLUDES ${_uml_gpu_device_directory} ${PROJECT_SOURCE_DIR}/darwin
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 120
+    )
+    set_tests_properties(gpu-venus-ring-figures-host PROPERTIES SKIP_RETURN_CODE 77)
+
     # A bind the host driver refused is invisible to the guest, whose binds are
     # asynchronous. The guest's context must end there, and a copy that names
     # an image the driver never bound must be refused, not crash the host in
