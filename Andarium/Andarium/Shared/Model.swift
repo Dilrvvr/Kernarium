@@ -2928,27 +2928,20 @@ final class AppModel {
         )
     }
 
+    /// The record of the boot under way as the Recovery log gives it: one reading of it, bound to
+    /// this boot by `BootRecordBinding`, from the file and else from the runtime's own record, and
+    /// only while it says the guest is running.
     private func currentRecoverySessionRecordText() -> String? {
         guard let bootRecord else { return nil }
-        if let diagnosticsDirectory {
-            let file = diagnosticsDirectory.appendingPathComponent(BugReportAttachments.sessionRecord)
-            if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-               size > 0, size <= SessionRecord.maximumBytes,
-               let data = try? Data(contentsOf: file),
-               data.count <= SessionRecord.maximumBytes,
-               let text = String(data: data, encoding: .utf8),
-               let record = SessionRecord(text: text),
-               bootRecord.current(.present(record)).record != nil {
-                return text
-            }
+        var record = diagnosticsDirectory.flatMap {
+            bootRecord.read(at: $0.appendingPathComponent(BugReportAttachments.sessionRecord)).record
         }
-        guard let record = driver?.currentSessionRecord(),
-              bootRecord.current(.present(record)).record != nil
-        else { return nil }
-        if let kernelOutput = record.kernelOutput, !kernelOutput.isEmpty {
-            return "\(record.summary)\n\n\(kernelOutput)"
+        if record?.running != true {
+            record = driver?.currentSessionRecord().flatMap { bootRecord.current(.present($0)).record }
         }
-        return record.summary
+        guard let record, record.running else { return nil }
+        return RecoveryLogReport.sessionSection(
+            record, containers: diagnosticsContainers, identifiers: driver?.guestIdentifiers() ?? .none)
     }
 
     /// Starts the guest in `mode`. Start on an update that did not finish

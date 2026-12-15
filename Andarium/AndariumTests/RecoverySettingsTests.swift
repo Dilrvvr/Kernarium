@@ -233,62 +233,68 @@ struct RecoverySettingsTests {
         #expect(driver.guestStops == 0)
     }
 
+    /// A record as the runtime writes it, which must parse before it can say anything about the binding.
+    private func recordText(state: String, restarts: Int, output: String) throws -> String {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        var text = "uml-session 7\nstate \(state)\nend \(state == "running" ? "running" : "stopped")\n"
+        text += "status 0\npid \(pid)\nstarted 1700000100\n"
+        if state != "running" { text += "ended 1700000105\n" }
+        text += "boot unfinished\nrestarts \(restarts)\nkernel-output\n\(output)\n"
+        _ = try #require(SessionRecord(text: text))
+        return text
+    }
+
     @Test func saveRecoveryLogOnlyReadsSessionRecordAcceptedForCurrentBoot() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("recovery-log-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let (model, _) = makeModel()
+        let (model, maybeDriver) = makeModel()
+        let driver = try #require(maybeDriver)
         model.diagnosticsDirectory = dir
         let recordURL = dir.appendingPathComponent(BugReportAttachments.sessionRecord)
-        let pid = ProcessInfo.processInfo.processIdentifier
 
-        // Stale ended record on disk must not be attached.
-        let endedText = """
-            pid=\(pid)
-            started=1700000000
-            restarts=0
-            end=0
-            ---
-            stale boot line
-            """
-        try Data(endedText.utf8).write(to: recordURL)
-
-        var firstURL: URL?
-        model.presentShare = { url, finished in
-            firstURL = url
-            let body = try? String(contentsOf: url, encoding: .utf8)
-            #expect(body?.contains("stale boot line") == false)
-            #expect(body?.contains("== Host Session Record ==") == false)
-            finished()
-            return true
+        func savedLog() async throws -> String {
+            var body: String?
+            model.presentShare = { url, finished in
+                body = try? String(contentsOf: url, encoding: .utf8)
+                finished()
+                return true
+            }
+            model.saveRecoveryLog()
+            #expect(await eventually { body != nil })
+            return try #require(body)
         }
-        model.saveRecoveryLog()
-        #expect(await eventually { firstURL != nil })
 
-        // Running record matching this process and boot restarts IS included.
-        let currentText = """
-            pid=\(pid)
-            started=1700000100
-            restarts=0
-            end=running
-            ---
-            current recovery line
-            """
-        try Data(currentText.utf8).write(to: recordURL)
-
-        var secondURL: URL?
-        model.presentShare = { url, finished in
-            secondURL = url
-            let body = try? String(contentsOf: url, encoding: .utf8)
-            #expect(body?.contains("== Host Session Record ==") == true)
-            #expect(body?.contains("current recovery line") == true)
-            finished()
-            return true
+        // An ended record of this boot and a running one of another restart count are not its record.
+        for refused in [
+            try recordText(state: "ended", restarts: 0, output: "stale ended line"),
+            try recordText(state: "running", restarts: 1, output: "other restart line"),
+        ] {
+            try Data(refused.utf8).write(to: recordURL)
+            let body = try await savedLog()
+            #expect(!body.contains("== Host Session Record =="))
+            #expect(!body.contains("stale ended line"))
+            #expect(!body.contains("other restart line"))
         }
-        model.saveRecoveryLog()
-        #expect(await eventually { secondURL != nil })
+
+        // The running record of this boot is, with its current fields.
+        try Data(recordText(state: "running", restarts: 0, output: "current recovery line").utf8)
+            .write(to: recordURL)
+        let fromFile = try await savedLog()
+        #expect(fromFile.contains("== Host Session Record =="))
+        #expect(fromFile.contains("state: running"))
+        #expect(fromFile.contains("current recovery line"))
+        #expect(!fromFile.contains("previous session"))
+
+        // With no file, the runtime's own record is.
+        try FileManager.default.removeItem(at: recordURL)
+        driver.sessionRecord = SessionRecord(
+            text: try recordText(state: "running", restarts: 0, output: "driver record line"))
+        let fromDriver = try await savedLog()
+        #expect(fromDriver.contains("driver record line"))
+        #expect(!fromDriver.contains("previous session"))
     }
 
     @Test func recoverySideKeysLayoutsExposeSettingsWithoutBackOrHome() async throws {

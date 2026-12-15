@@ -343,6 +343,30 @@ struct RecoveryAdbTests {
         }
     }
 
+    /// The Recovery log gives the running record's fields, never the "previous session" words, and
+    /// masks its kernel output even where the output begins in the middle of a key.
+    @Test func recoveryLogGivesTheRunningRecordsFieldsAndMasksItsOutput() throws {
+        let record = try #require(
+            SessionRecord(
+                text: "uml-session 7\nstate running\nend running\nstatus 0\npid 42\nstarted 1700000100\n"
+                    + "boot unfinished\nramdisk recovery\nrestarts 2\n"
+                    + "memory at 1700000100 footprint 536870912 peak 1073741824 available 268435456\n"
+                    + "kernel-output\n_key=QAAAABBBBBCCCCCDDDD== tail\ninit: starting recovery\n"))
+        let system = SystemInfo(
+            version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1.0 (1)")
+        let report = RecoveryLogReport.text(
+            appVersion: "1.0", system: system,
+            sessionRecord: RecoveryLogReport.sessionSection(record), guestLogs: RecoveryGuestLogs())
+        for line in [
+            "state: running", "end: running", "boot: unfinished", "ramdisk: recovery", "restarts: 2",
+            "memory: 512 MiB, peak 1024 MiB, 256 MiB available", "init: starting recovery",
+        ] {
+            #expect(report.contains(line), "\(line)")
+        }
+        #expect(!report.contains("previous session"))
+        #expect(!report.contains("QAAAABBBBBCCCCCDDDD"))
+    }
+
     @Test func recoveryLogReportSharesStartLogMasking() {
         let system = SystemInfo(
             version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1.0 (1)")

@@ -187,6 +187,43 @@ public enum RecoveryLogReport {
         return sections.joined(separator: "\n\n") + "\n"
     }
 
+    /// The fields of the record of the boot under way, from one reading of it, with its kernel
+    /// output masked on its own: the record keeps the last bytes of that output, so its first line
+    /// may begin in the middle of an argument. The record's `summary` is not used, which says how an
+    /// earlier process ended.
+    public static func sessionSection(
+        _ record: SessionRecord, containers: [String] = [], identifiers: GuestIdentifiers = .none
+    ) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+
+        var lines = [
+            "state: \(record.running ? "running" : "ended")",
+            "end: \(record.end)",
+            "process: \(record.processID)",
+        ]
+        if let started = record.started { lines.append("started: \(formatter.string(from: started))") }
+        if let progress = record.bootProgress { lines.append("boot: \(progress.rawValue)") }
+        if let ramdisk = record.ramdisk { lines.append("ramdisk: \(ramdisk.rawValue)") }
+        if let restarts = record.restarts { lines.append("restarts: \(restarts)") }
+        if let memory = record.memory {
+            var line = "memory: \(memory.footprintBytes >> 20) MiB, peak \(memory.peakBytes >> 20) MiB"
+            if let available = memory.availableBytes { line += ", \(available >> 20) MiB available" }
+            lines.append(line)
+        }
+        if let terms = record.terms { lines.append("terms: \(terms)") }
+        if let peak = record.peakTerms { lines.append("peak terms: \(peak)") }
+        if let message = record.message { lines.append("message: \(message)") }
+        if let output = record.kernelOutput, !output.isEmpty {
+            lines.append("")
+            lines.append(
+                GuestLogMasking.masked(output, containers: containers, identifiers: identifiers)
+                    .trimmingCharacters(in: .newlines))
+        }
+        return lines.joined(separator: "\n")
+    }
+
     public static func masked(
         _ text: String, containers: [String] = [], identifiers: GuestIdentifiers = .none
     ) -> String {
