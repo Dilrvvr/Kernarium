@@ -1003,51 +1003,33 @@ private func submitLeave(_ rig: SessionRig) {
     rig.session.update(enabled: true, running: true, booted: false, foreground: false)
 }
 
-/// Whether the thread with this Mach port is blocked in the kernel, as a thread is that waits for a lock.
-private func isBlocked(_ thread: mach_port_t) -> Bool {
-    var info = thread_basic_info()
-    var count = mach_msg_type_number_t(MemoryLayout<thread_basic_info>.size / MemoryLayout<integer_t>.size)
-    let status = withUnsafeMutablePointer(to: &info) { pointer in
-        pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-            thread_info(thread, thread_flavor_t(THREAD_BASIC_INFO), $0, &count)
-        }
-    }
-    return status == KERN_SUCCESS && info.run_state == TH_STATE_WAITING
-}
-
-/// From inside a call of the gate: a thread of the owner's makes its leave, and the call goes on only once that
-/// thread waits for the lock the call holds. A thread that the host starts late, or stops on its way, would
-/// otherwise find the call over, and the scan that the latest state allowed already started. The leave cannot land
-/// before the call that the latest state allowed has returned: `order` says whether it did, and `landed` is
-/// signalled once it has. The wait ends at once when the leave lands, and after ten seconds when it neither lands
-/// nor waits.
+/// From inside a call of the gate: a thread of the owner's makes its leave. The call holds the lock the leave needs,
+/// so the leave cannot land before the call returns. The call goes on as soon as the leave thread has found the lock
+/// held (it waits for the call from then on, whatever the host does with it before it does), or the leave has landed
+/// (which a lock that does not do its job lets it): `order` says which, and `landed` is signalled once the leave has
+/// landed. A leave that does neither is given ten seconds, and the test fails.
 private func leaveInsideTheCall(_ rig: SessionRig, order: SessionLocked<[String]>, landed: DispatchSemaphore) {
-    let thread = SessionLocked<mach_port_t>(mach_port_t(MACH_PORT_NULL))
-    let begun = DispatchSemaphore(value: 0)
-    rig.atNextOwnerClockRead.value = {
-        thread.value = mach_thread_self()
-        begun.signal()
+    let settled = DispatchSemaphore(value: 0)
+    defer { rig.forgetWaitForSubmittedFront() }
+    guard rig.noticeWaitForSubmittedFront({ settled.signal() }) else {
+        Issue.record("the session's lock of the submitted front cannot be taken over to see a wait for it")
+        order.modify { $0.append("lock not found") }
+        landed.signal()
+        return
     }
     Thread.detachNewThread {
         submitLeave(rig)
         order.modify { $0.append("leave submitted") }
         landed.signal()
+        settled.signal()
     }
-    var outcome = "leave did not wait for the call"
-    if begun.wait(timeout: .now() + 10) == .success {
-        let limit = ContinuousClock.now.advanced(by: .seconds(10))
-        while ContinuousClock.now < limit {
-            if order.value.contains("leave submitted") {
-                outcome = "leave landed inside the call"
-                break
-            }
-            if isBlocked(thread.value) {
-                outcome = "call ended"
-                break
-            }
-            sched_yield()
-        }
-        mach_port_deallocate(mach_task_self_, thread.value)
+    let outcome: String
+    if settled.wait(timeout: .now() + 10) == .timedOut {
+        outcome = "leave neither waited for the call nor landed"
+    } else if order.value.contains("leave submitted") {
+        outcome = "leave landed inside the call"
+    } else {
+        outcome = "call ended"
     }
     order.modify { $0.append(outcome) }
 }
