@@ -883,6 +883,21 @@ if(TARGET uml_gpu_service)
         UNIT_DIRECTORY
         TIMEOUT 120
     )
+    # A quiet Venus context's Vulkan command storage is released, and the
+    # runtime's reclaim releases it too.
+    if(TARGET uml_gpu_vulkan_draw_test_support)
+        uml_add_gpu_unit_test(
+            gpu-host-vulkan-idle-release
+            uml_gpu_host_vulkan_idle_release_tests
+            host_gl_vulkan_idle_release_tests.cpp
+            LIBRARIES ${_uml_host_gl_libraries} UML::HostGpuMemory uml_gpu_vulkan_draw_test_support
+            INCLUDES ${_uml_gpu_device_directory}
+            VULKAN
+            UNIT_DIRECTORY
+            TIMEOUT 120
+        )
+        set_tests_properties(gpu-host-vulkan-idle-release PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 
     # A YUV picture a guest keeps in one R8 image samples as its planes: a
     # decoder that plays into a GL or SurfaceView view would show stripes

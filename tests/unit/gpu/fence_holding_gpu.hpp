@@ -4,6 +4,7 @@
 // it: what the tests of a command held behind a fence share.
 #pragma once
 
+#include "context_idle_tracker.hpp"
 #include "gpu_test_support.hpp"
 #include "gpu_vhost_user_server_testing.hpp"
 #include "virtio_gpu_device_testing.hpp"
@@ -226,6 +227,24 @@ public:
         idleTrimDelayMicroseconds_.store(delay.count(), std::memory_order_release);
     }
 
+    /* The idle trim follows a ContextIdleTracker of `interval` in place of
+     * that delay, told of what the production renderer tells its own: each
+     * context as Virgl or Venus, its submissions and fences, and the answering
+     * of its fences without the renderer. Set before the connection starts. */
+    void followIdleContexts(std::chrono::milliseconds interval)
+    {
+        idle_.emplace(interval);
+    }
+    /* How many trims found a Virgl context due, and a Venus one. */
+    [[nodiscard]] unsigned glIdleReports() const
+    {
+        return glIdleReports_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] unsigned vulkanIdleReports() const
+    {
+        return vulkanIdleReports_.load(std::memory_order_acquire);
+    }
+
     [[nodiscard]] unsigned contextsDestroyed() const
     {
         return destroyed_.load(std::memory_order_acquire);
@@ -275,17 +294,25 @@ public:
     }
     [[nodiscard]] int createContext(
         std::uint32_t contextId,
-        std::uint32_t,
+        std::uint32_t flags,
         std::string_view) noexcept override
     {
         touch();
         record("createContext " + std::to_string(contextId));
+        if (idle_) {
+            if ((flags & protocol::contextInitCapsetMask) == protocol::venusCapsetId)
+                idle_->addVulkan(contextId, Clock::now());
+            else
+                idle_->add(contextId, Clock::now());
+        }
         return 0;
     }
     void destroyContext(std::uint32_t contextId) noexcept override
     {
         touch();
         record("destroyContext " + std::to_string(contextId));
+        if (idle_)
+            idle_->remove(contextId);
         destroyed_.fetch_add(1, std::memory_order_acq_rel);
     }
     [[nodiscard]] int submit(
@@ -305,6 +332,8 @@ public:
             submitEnds_.push_back(Clock::now());
         }
         submissions_.fetch_add(1, std::memory_order_acq_rel);
+        if (idle_)
+            idle_->activity(contextId, Clock::now());
         return 0;
     }
     [[nodiscard]] int createResource3d(
@@ -453,10 +482,14 @@ public:
         return 0;
     }
     [[nodiscard]] int createContextFence(
-        std::uint32_t contextId, std::uint32_t, std::uint64_t) noexcept override
+        std::uint32_t contextId,
+        std::uint32_t ringIndex,
+        std::uint64_t cookie) noexcept override
     {
         touch();
         record("fence " + std::to_string(contextId));
+        if (idle_)
+            idle_->fenceCreated(contextId, ringIndex, cookie, Clock::now());
         const std::lock_guard lock {logMutex_};
         lastFenceCreated_ = Clock::now();
         ++fencesCreated_;
@@ -476,6 +509,8 @@ public:
     [[nodiscard]] std::optional<std::chrono::steady_clock::duration>
         nextIdleTrimDelay() const noexcept override
     {
+        if (idle_)
+            return idle_->nextDelay(Clock::now());
         const auto delay = idleTrimDelayMicroseconds_.load(std::memory_order_acquire);
         if (delay < 0)
             return std::nullopt;
@@ -485,9 +520,23 @@ public:
     {
         touch();
         trims_.fetch_add(1, std::memory_order_acq_rel);
+        if (idle_) {
+            const auto now = Clock::now();
+            if (!idle_->takeIdle(now).empty())
+                glIdleReports_.fetch_add(1, std::memory_order_acq_rel);
+            if (idle_->takeVulkanIdle(now))
+                vulkanIdleReports_.fetch_add(1, std::memory_order_acq_rel);
+        }
+    }
+    void noteFencesAnswered() noexcept override
+    {
+        if (idle_)
+            idle_->fencesAnswered(Clock::now());
     }
     [[nodiscard]] int contextFenceStatus(
-        std::uint32_t contextId, std::uint32_t, std::uint64_t) noexcept override
+        std::uint32_t contextId,
+        std::uint32_t ringIndex,
+        std::uint64_t cookie) noexcept override
     {
         touch();
         std::function<void(std::uint32_t, unsigned)> hook;
@@ -501,6 +550,8 @@ public:
                     contextId) != retiredContexts_.end();
             if (retired) {
                 retirementsRead_.fetch_add(1, std::memory_order_acq_rel);
+                if (idle_)
+                    idle_->fenceRetired(contextId, ringIndex, cookie, Clock::now());
                 return 0;
             }
             reads = ++busyReads_[contextId];
@@ -581,6 +632,9 @@ private:
         }
     }
 
+    std::optional<ContextIdleTracker> idle_;
+    std::atomic_uint glIdleReports_ {};
+    std::atomic_uint vulkanIdleReports_ {};
     mutable std::atomic_uint calls_ {};
     mutable std::atomic_uint deviceMemoryReads_ {};
     std::atomic_bool creationsSucceed_ {};

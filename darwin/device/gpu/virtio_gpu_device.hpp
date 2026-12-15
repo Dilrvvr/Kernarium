@@ -295,6 +295,9 @@ public:
     [[nodiscard]] std::optional<std::chrono::steady_clock::duration>
         nextIdleTrimDelay() const noexcept;
     void trimIdleContexts() noexcept;
+    /* Every held fence has been answered without the renderer, so the idle
+     * trim stops waiting for them (VirglRenderer::noteFencesAnswered). */
+    void noteFencesAnswered() noexcept;
     [[nodiscard]] int contextFenceStatus(
         const DeferredFence& fence) noexcept;
     [[nodiscard]] std::optional<SharedMemoryAction>
