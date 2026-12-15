@@ -143,6 +143,12 @@ static void a_left_reset_is_no_input() {
  assert(os_irq_wake_pending()==1 && interrupted_polls==0);
  char request[8]; assert(recv(console,request,sizeof request,0)==3);
  assert(os_irq_wake_pending()==0);
+ // Another descriptor's input still wakes when the console only had a reset.
+ const sockaddr_un beside=socket_name("other");
+ assert(sendto(sender,"req",3,0,reinterpret_cast<const sockaddr*>(&beside),sizeof beside)==3);
+ leave_reset(console);
+ assert(os_irq_wake_pending()==1 && !polls_readable(console));
+ assert(recv(other,request,sizeof request,0)==3 && os_irq_wake_pending()==0);
  assert(os_del_epoll_fd(console)==0 && os_del_epoll_fd(other)==0);
  close(console); close(other); close(sender);
  unlink("console"); unlink("other"); unlink("sender");

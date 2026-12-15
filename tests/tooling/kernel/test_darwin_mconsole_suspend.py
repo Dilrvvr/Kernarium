@@ -11,10 +11,12 @@ mconsole-suspend/; driver.cpp plays the console around them. The handlers
 that call them are not compiled, so this test also checks in the patch that
 the interrupt stamps before it queues, that the suspend claims
 suspend_request before it asks whether a wake overtook it and before it
-enters the PM core, and that the wake records itself through the helper.
+enters the PM core, that the wake records itself through the helper, and that
+mconsole_init() marks the console socket input-only on a Darwin host.
 
 The reply send of mconsole_user.c is cut out the same way and run on real
-Darwin sockets with a reset left on the console (send_driver.cpp).
+Darwin sockets with a reset left on the console, its sends counted
+(send_driver.cpp).
 """
 
 __import__("sys").dont_write_bytecode = True
@@ -36,7 +38,13 @@ FILE = "arch/um/drivers/mconsole_kern.c"
 FIRST = "static struct mc_request *suspend_request;"
 SENDER_FILE = "arch/um/drivers/mconsole_user.c"
 SENDER = "static ssize_t mconsole_send("
-SENDER_HEAD = "#include <errno.h>\n#include <sys/socket.h>\n#include <sys/types.h>\n"
+SENDER_HEAD = """#include <errno.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+ssize_t test_sendto(int, const void *, size_t, int, const struct sockaddr *,
+                    socklen_t);
+#define sendto test_sendto
+"""
 SENDER_TAIL = """
 ssize_t test_send(int fd, const void *reply, size_t len,
                   const struct sockaddr *to, socklen_t to_len)
@@ -45,6 +53,8 @@ ssize_t test_send(int fd, const void *reply, size_t len,
 }
 """
 HELPER = "static bool mconsole_overtaken("
+WAKE_SOURCE = "irq_set_irq_wake(MCONSOLE_IRQ, 1)"
+INPUT_ONLY = "os_irq_wake_on_input_only(sock);"
 
 TAIL = """
 void test_note_wake(void)
@@ -186,11 +196,28 @@ def call_order(found):
         raise SystemExit("a wake must record itself before it wakes the PM core")
 
 
+def input_only_wiring(line):
+    """mconsole_init() marks its socket where it makes it a wake source."""
+    for series in kernel_series.check(kernel_series.load_line(line)):
+        for patch in series.patches:
+            for hunk in hunks(patch):
+                calls = [i for i, text in enumerate(hunk) if text.strip() == INPUT_ONLY]
+                if not calls:
+                    continue
+                before_call = hunk[: calls[0]]
+                guards = [text for text in before_call if text.startswith("#")]
+                wake_source = any(WAKE_SOURCE in text for text in before_call)
+                if wake_source and guards[-1:] == ["#ifdef UML_HOST_DARWIN"]:
+                    return
+    raise SystemExit("mconsole_init() must mark the console socket input-only")
+
+
 def main():
     fixtures = Path(__file__).with_name("mconsole-suspend")
     for line in LINES:
         found = topic(line)
         call_order(found)
+        input_only_wiring(line)
         text = bookkeeping(found)
         sender = reply_sender(line)
         with tempfile.TemporaryDirectory(prefix="uml-mconsole-suspend-") as temporary:
