@@ -138,11 +138,18 @@ public final class SpeechSession {
     private var awaitingVoice: (admission: Admission, retrying: Bool)?
     // Leave time for transport within the wire's 200 ms minimum ACK budget.
     private static let inventoryWait: TimeInterval = 0.150
-    private var prewarm: (token: UInt64, deadline: TimeInterval, tag: String)?
+    /// A hidden render of a voice, asked for by the guest or the host's follow of a voice, or started only because
+    /// a reader runs: it ends with the reader.
+    private struct Prewarm {
+        let tag: String
+        let readerOnly: Bool
+    }
+
+    private var prewarm: (token: UInt64, deadline: TimeInterval, tag: String, readerOnly: Bool)?
     private static let prewarmTimeout: TimeInterval = 2
     private static let firstPrewarmTimeout: TimeInterval = 4
     private static let usedTagLimit = 4
-    private var queuedPrewarm: [String] = []
+    private var queuedPrewarm: [Prewarm] = []
     /// The tags spoken or warmed in this session, the latest first, for the renders that keep their voices warm.
     private var usedTags: [String] = []
     private var firstPrewarm = true
@@ -218,14 +225,14 @@ public final class SpeechSession {
         }
         if let prewarm, now >= prewarm.deadline {
             self.prewarm = nil
-            queuedPrewarm.removeAll { $0 == prewarm.tag }
+            queuedPrewarm.removeAll { $0.tag == prewarm.tag }
             env.renderer.cancelPrewarm(token: prewarm.token)
             startPrewarm()
         }
         if keepWarmIsDue, let at = work.retention.keepWarmAt, now >= at {
             work.counters.record(.keptWarm)
             work.retention.rendered(at: now)
-            queuedPrewarm = Self.bothSlots(usedTags)
+            queuedPrewarm = Self.bothSlots(usedTags).map { Prewarm(tag: $0, readerOnly: true) }
             startPrewarm()
         }
         if active == nil, prewarm == nil, awaitingVoice == nil,
@@ -331,10 +338,12 @@ public final class SpeechSession {
             let permitted = firstPrewarm || work.limits.allowPrewarm(at: env.now)
             firstPrewarm = false
             if permitted, isAvailable {
-                queuedPrewarm = Self.bothSlots(tags)
+                queuedPrewarm = Self.bothSlots(tags).map { Prewarm(tag: $0, readerOnly: false) }
                 startPrewarm()
             }
-        case .reader(let on): work.retention.reader = on
+        case .reader(let on):
+            work.retention.reader = on
+            if !on { endReaderWork() }
         case .unknown: break
         default: throw Wire.Failure.phase
         }
@@ -405,11 +414,14 @@ public final class SpeechSession {
     private func startPrewarm() {
         guard prewarm == nil, active == nil, awaitingVoice == nil, isAvailable else { return }
         while !queuedPrewarm.isEmpty {
-            let tag = queuedPrewarm.removeFirst()
-            guard let voice = work.select(tag) else { continue }
+            let next = queuedPrewarm.removeFirst()
+            guard let voice = work.select(next.tag) else { continue }
             let token = work.nextToken()
             guard env.renderer.prepare(voice: voice, token: token, prewarm: true) != nil else { continue }
-            prewarm = (token, env.now + (work.engineLoaded ? Self.prewarmTimeout : Self.firstPrewarmTimeout), tag)
+            prewarm = (
+                token, env.now + (work.engineLoaded ? Self.prewarmTimeout : Self.firstPrewarmTimeout), next.tag,
+                next.readerOnly
+            )
             env.renderer.render("1.", rate: SpeechRate(rate: 100, pitch: 100), token: token, room: nil,
                                 submitted: { [weak self] in
                 guard let self else { return }
@@ -431,8 +443,18 @@ public final class SpeechSession {
     /// The voice for a language changed under the guest, so the new voice warms before a request needs it.
     public func voiceFollowChanged(tag: String) {
         guard prewarm == nil, active == nil, awaitingVoice == nil, isAvailable else { return }
-        queuedPrewarm = Self.bothSlots([tag])
+        queuedPrewarm = Self.bothSlots([tag]).map { Prewarm(tag: $0, readerOnly: false) }
         startPrewarm()
+    }
+
+    /// The reader went off: the renders kept for it end, and the guest's own pre-warms go on.
+    private func endReaderWork() {
+        queuedPrewarm.removeAll { $0.readerOnly }
+        if let warming = prewarm, warming.readerOnly {
+            prewarm = nil
+            env.renderer.cancelPrewarm(token: warming.token)
+            startPrewarm()
+        }
     }
 
     private func cancelPrewarm() {
@@ -456,7 +478,7 @@ public final class SpeechSession {
                 prewarm = nil
                 startPrewarm()
             case .failed, .truncated:
-                queuedPrewarm.removeAll { $0 == warming.tag }
+                queuedPrewarm.removeAll { $0.tag == warming.tag }
                 prewarm = nil
                 startPrewarm()
             default: break

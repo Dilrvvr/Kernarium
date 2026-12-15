@@ -756,6 +756,41 @@ struct SpeechSessionTests {
         #expect(work.counters.counts[.keptWarm, default: 0] == 1)
     }
 
+    /// The reader goes off while the first render of a keep-warm batch runs: that render and the rest of the batch
+    /// end, and a pre-warm the guest asked for meanwhile goes on.
+    @Test(arguments: [false, true])
+    func theKeepWarmBatchEndsWithTheReaderAndTheGuestsOwnPrewarmDoesNot(guestAsks: Bool) throws {
+        let rig = Environment()
+        rig.voiceList = [FakeSpeechVoices.english, FakeSpeechVoices.chinese]
+        let work = SpeechHostResources()
+        let session = try paired(rig, work: work)
+        try input(.reader(true), session)
+        try input(.prewarm(["en-US", "zh-CN"]), session)
+        #expect(rig.fake.tokens == [1, 2, 3, 4])
+        // The batch of four renders starts at 120 s, and its first render has not ended.
+        rig.stallPrewarm = true
+        rig.now = 120
+        session.poll()
+        #expect(rig.fake.tokens == [1, 2, 3, 4, 5])
+        #expect(work.counters.counts[.keptWarm, default: 0] == 1)
+        if guestAsks { try input(.prewarm(["en-US"]), session) }
+        // Touch exploration turns off.
+        rig.stallPrewarm = false
+        try input(.reader(false), session)
+        #expect(rig.fake.prewarmsCancelled == [5])
+        // A render of the cancelled batch that ends late starts nothing.
+        rig.fake.emit(.finished, token: 5)
+        session.poll()
+        if guestAsks {
+            #expect(rig.fake.tokens == [1, 2, 3, 4, 5, 6, 7] && rig.fake.selected.suffix(2).map(\.tag) == ["en-US", "en-US"])
+        } else {
+            #expect(rig.fake.tokens == [1, 2, 3, 4, 5])
+        }
+        rig.now = 500
+        session.poll()
+        #expect(rig.fake.tokens.count == (guestAsks ? 7 : 5) && work.counters.counts[.keptWarm, default: 0] == 1)
+    }
+
     @Test func silentPrewarmExpiresAndLetsIdleReleaseRun() throws {
         let rig = Environment()
         rig.stallPrewarm = true
