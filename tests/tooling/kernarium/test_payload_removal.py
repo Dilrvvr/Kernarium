@@ -19,6 +19,7 @@ import contextlib
 import io
 import json
 import pathlib
+import plistlib  # noqa: E402
 import re
 import subprocess
 import sys
@@ -211,6 +212,8 @@ def automation_app(directory: pathlib.Path) -> pathlib.Path:
         bundle = app / "Frameworks" / f"{framework}.framework"
         bundle.mkdir(parents=True)
         (bundle / framework).write_bytes(b"x\0KERNARIUM_BOOT_PAYLOAD\0y")
+    with (app / "Info.plist").open("wb") as stream:
+        plistlib.dump({"CFBundleIdentifier": kernarium.BUNDLE_ID}, stream)
     return app
 
 
