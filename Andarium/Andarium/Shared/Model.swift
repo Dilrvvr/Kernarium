@@ -50,6 +50,9 @@ struct SessionPreset: Equatable {
     var portForwardPage = false
     var portForwardOpen: Int?
     var portForwardAdd = false
+    /// Settings opens with the confirmation of a Recovery control up (the preview):
+    /// "reboot", "reboot-recovery", "power-off" or "force-stop".
+    var recoveryConfirm: String?
     var powerMenu = false
     var leftEdge = false
     var guestScreen: GuestScreen = .home

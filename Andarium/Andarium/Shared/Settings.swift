@@ -23,8 +23,11 @@ struct SessionSettingsSheet: View {
     /// The command whose copy button was pressed last, until its feedback ends.
     @State private var copied: String?
     @State private var copyReset: Task<Void, Never>?
-    private enum RecoveryAction: Equatable {
-        case rebootSystem, rebootRecovery, powerOff, forceStop
+    private enum RecoveryAction: String, Equatable {
+        case rebootSystem = "reboot"
+        case rebootRecovery = "reboot-recovery"
+        case powerOff = "power-off"
+        case forceStop = "force-stop"
 
         var dialogTitle: String {
             switch self {
@@ -118,6 +121,13 @@ struct SessionSettingsSheet: View {
                     guard model.sessionPreset.portForwardPage, model.offersPortForwarding else { return }
                     try? await Task.sleep(for: .milliseconds(400))
                     portForwardingOpen = true
+                }
+                .task {
+                    // The preview shows a Recovery control's confirmation as a tap would.
+                    guard let action = model.sessionPreset.recoveryConfirm.flatMap(RecoveryAction.init(rawValue:))
+                    else { return }
+                    try? await Task.sleep(for: .milliseconds(700))
+                    confirmingRecoveryAction = action
                 }
                 .task {
                     guard model.sessionPreset.addToHomePage, model.hostOffersAddToHomeScreen else { return }
