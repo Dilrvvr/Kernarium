@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -45,7 +46,7 @@ std::chrono::milliseconds since(Clock::time_point began)
 }
 
 /* The in-process GPU service as the gate uses it, over the real request gate. `beforeClosing` lets a row decide when the
- * call that closes the gate gets to do it. */
+ * call that closes the gate gets to do it, and `beforeOpening` when the call that gives the requests back opens it. */
 class FakeGpu final {
 public:
     bool holdRequests(std::chrono::milliseconds budget) noexcept
@@ -61,13 +62,22 @@ public:
         if (beforeClosing) beforeClosing();
         std::int64_t unset = -1;
         closedAt.compare_exchange_strong(unset, Clock::now().time_since_epoch().count());
-        return gate.holdWhenQuiet(quiet, deadline, drain);
+        const auto hold = gate.holdWhenQuiet(quiet, deadline, drain);
+        quietClosedAt = hold.closedAt;
+        return hold;
     }
-    void releaseRequests() noexcept { gate.release(); }
+    void releaseRequests() noexcept
+    {
+        if (beforeOpening) beforeOpening();
+        gate.release();
+    }
     [[nodiscard]] bool requestsHeld() const noexcept { return gate.held(); }
 
     uml::gpu::RequestGate gate;
     std::function<void()> beforeClosing;
+    std::function<void()> beforeOpening;
+    /* When the gate closed, or was found closed, in the last call that holds it when the requests are quiet. */
+    Clock::time_point quietClosedAt;
     /* When the first call that closes the gate began, in the clock's own count; -1 before. */
     std::atomic<std::int64_t> closedAt {-1};
 
@@ -81,7 +91,14 @@ public:
 
 /* What the runtime keeps and the gate works on. */
 struct Runtime final {
-    explicit Runtime(Timing timing = {}) : gate(mutex, active, lifecycle, timing) { active = &gpu; }
+    explicit Runtime(Timing timing = {}) : gate(mutex, active, lifecycle, timing)
+    {
+        active = &gpu;
+        /* As the runtime's registration of a guest's GPU service does (ActiveGpuRegistration): the run loop reads the
+         * gate itself, so a restarted guest keeps waiting after the application's request is cleared and until the gate
+         * opens. */
+        lifecycle.setGpuHeld([this] { return gpu.requestsHeld(); });
+    }
     std::mutex mutex;
     FakeGpu gpu;
     FakeGpu* active {};
@@ -270,23 +287,29 @@ void aGuestThatGoesQuietIsHeldAfterTheQuietTime()
     require(report.outcome == IdleOutcome::idle && report.waited < 100ms && since(stillBegan) < 100ms, "with no wait");
 }
 
-/* Busy, then quiet; and a request inside the quiet window starts it again. */
+/* Busy, then quiet; and a request inside the quiet window starts it again. The request is the thread's, after a pause: a
+ * host that holds the thread past the window finds it refused at the closed gate, which says nothing of the restart, and
+ * the row then asks only that the gate closed a quiet time after the last event it saw. The events are timed by the thread
+ * and the gate's closing by the gate, so that no figure counts from the call that waits. */
 void aRequestInTheQuietWindowStartsItAgainAtTheGate()
 {
     Runtime runtime {halfTiming};
     auto running = std::make_unique<uml::gpu::RequestGate::Entry>(runtime.gpu.gate.enter());
+    /* No later than the gate's own note of the last event. */
+    Clock::time_point lastEvent;
     std::thread ends([&] {
         std::this_thread::sleep_for(120ms);
+        lastEvent = Clock::now();
         running.reset();
         std::this_thread::sleep_for(60ms);
-        aGuestRequest(runtime);
+        auto request = runtime.gpu.gate.enter();
+        if (request) lastEvent = Clock::now();
     });
     IdleReport report;
     const int result = runtime.gate.setWhenIdle(150ms, 5000ms, nullptr, saysNothing, report);
     ends.join();
     require(result == 1 && report.outcome == IdleOutcome::idle, "the guest went quiet in the end");
-    /* 120 ms running, 60 ms to the request that restarted the window, then the whole 150 ms. */
-    require(report.waited >= 320ms && report.waited < 2000ms, "the quiet time counts from the last request");
+    require(runtime.gpu.quietClosedAt >= lastEvent + 150ms, "the quiet time counts from the last request");
 }
 
 /* A guest that is never quiet is held at the limit, and the call says so. */
@@ -603,6 +626,15 @@ public:
             const auto until = Clock::now() + 5s;
             while (!letTheGateClose_.load() && Clock::now() < until) std::this_thread::sleep_for(1ms);
         };
+        /* The release clears the application's request and, after it, opens the gate. The gate opens here only once the loop
+         * has looked at the cleared request twice since: it found the gate still closed and went on waiting, or it ran the
+         * guest behind the closed gate. What a loop that wakes between the two steps does is then the same on every run, and
+         * not what the scheduler leaves of the window. */
+        runtime.gpu.beforeOpening = [this] {
+            const auto looked = waits.load();
+            const bool progressed = waitForProgress([&] { return waits.load() >= looked + 2 || entered.load() >= 2; });
+            require(progressed, "the loop did not look at the cleared request");
+        };
     }
     ~RestartingGuest() override
     {
@@ -639,6 +671,7 @@ public:
     int enter() override
     {
         entered.fetch_add(1);
+        progressed();
         if (started.load() == 1 && when_ == When::whileTheNextBootIsBuilt) return 0;
         if (started.load() == 1) {
             video.attach([] {});
@@ -671,6 +704,7 @@ public:
     void waitWhileHeld(std::chrono::milliseconds slice) override
     {
         waits.fetch_add(1);
+        progressed();
         runtime.lifecycle.waitWhileHeld(slice);
     }
     void pause(std::chrono::milliseconds delay) override { std::this_thread::sleep_for(delay); }
@@ -690,6 +724,24 @@ public:
     bool enteredAdmitted {};
 
 private:
+    /* The loop has counted a wait or an entry. */
+    void progressed()
+    {
+        {
+            std::lock_guard lock(progress_);
+        }
+        progressedCondition_.notify_all();
+    }
+    /* Whether `done` holds before the row's usual 5 s end. */
+    template <class Done>
+    bool waitForProgress(Done done)
+    {
+        std::unique_lock lock(progress_);
+        return progressedCondition_.wait_for(lock, 5s, done);
+    }
+
+    std::mutex progress_;
+    std::condition_variable progressedCondition_;
     const When when_;
     const bool gateClosesBeforeAdmission_;
     std::thread hold_;
