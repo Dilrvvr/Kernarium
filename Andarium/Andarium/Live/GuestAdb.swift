@@ -491,7 +491,7 @@ nonisolated struct AdbGuestOperations: Sendable {
                 }
             }
         } catch {
-            return RecoveryGuestLogs()
+            return RecoveryGuestLogs(unavailable: .noAnswer)
         }
     }
 }

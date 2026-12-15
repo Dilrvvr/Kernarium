@@ -367,6 +367,20 @@ struct RecoveryAdbTests {
         #expect(!report.contains("QAAAABBBBBCCCCCDDDD"))
     }
 
+    /// A file that lacks Recovery's part says why it does, and names Apply from ADB only when that is so.
+    @Test func recoveryLogSaysWhyItLacksTheGuestsPart() {
+        let system = SystemInfo(
+            version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1.0 (1)")
+        func report(_ logs: RecoveryGuestLogs) -> String {
+            RecoveryLogReport.text(appVersion: "1.0", system: system, sessionRecord: nil, guestLogs: logs)
+        }
+        #expect(report(RecoveryGuestLogs(unavailable: .sideload)).contains("Recovery is in Apply from ADB mode"))
+        let silent = report(RecoveryGuestLogs(unavailable: .noAnswer))
+        #expect(silent.contains("could not be read over adb") && !silent.contains("Apply from ADB"))
+        let empty = report(RecoveryGuestLogs(commandLine: "console=ttyAMA0"))
+        #expect(empty.contains("(empty or missing in Recovery)") && !empty.contains("Apply from ADB"))
+    }
+
     @Test func recoveryLogReportSharesStartLogMasking() {
         let system = SystemInfo(
             version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1.0 (1)")

@@ -91,14 +91,27 @@ public struct RecoveryGuestLogs: Equatable, Sendable {
         + "printf '\\n=== RECOVERY_LOG ===\\n'; tail -c 262144 /tmp/recovery.log 2>/dev/null || true"
     public static let maxOutputBytes = 300_000
 
+    /// Why none of the logs could be read, when none was.
+    public enum Unavailable: Equatable, Sendable {
+        /// Recovery is in `Apply from ADB` mode, whose adbd has no shell.
+        case sideload
+        /// Recovery did not answer, or the command failed.
+        case noAnswer
+    }
+
     public var commandLine: String?
     public var lastInstall: String?
     public var recoveryLog: String?
+    public var unavailable: Unavailable?
 
-    public init(commandLine: String? = nil, lastInstall: String? = nil, recoveryLog: String? = nil) {
+    public init(
+        commandLine: String? = nil, lastInstall: String? = nil, recoveryLog: String? = nil,
+        unavailable: Unavailable? = nil
+    ) {
         self.commandLine = commandLine
         self.lastInstall = lastInstall
         self.recoveryLog = recoveryLog
+        self.unavailable = unavailable
     }
 
     public static func parse(_ output: String) -> RecoveryGuestLogs {
@@ -118,9 +131,9 @@ public struct RecoveryGuestLogs: Equatable, Sendable {
     }
 
     public static func collect(on connection: AdbConnection) -> RecoveryGuestLogs {
-        guard !connection.banner.text.hasPrefix("sideload") else { return RecoveryGuestLogs() }
+        guard !connection.banner.text.hasPrefix("sideload") else { return RecoveryGuestLogs(unavailable: .sideload) }
         guard let result = try? connection.runShell(shellCommand, limit: maxOutputBytes) else {
-            return RecoveryGuestLogs()
+            return RecoveryGuestLogs(unavailable: .noAnswer)
         }
         return parse(result.text)
     }
@@ -160,9 +173,16 @@ public enum RecoveryLogReport {
                 $0.trimmingCharacters(in: .newlines), containers: containers, identifiers: identifiers)
         }
 
+        // What a missing part says: the cause known, or that Recovery had nothing there.
+        let missing = switch guestLogs.unavailable {
+        case .sideload: "(unavailable: Recovery is in Apply from ADB mode)"
+        case .noAnswer: "(unavailable: Recovery's logs could not be read over adb)"
+        case nil: "(empty or missing in Recovery)"
+        }
+
         sections.append("""
             == Kernel Command Line ==
-            \(commandLine ?? "(unavailable over adb shell)")
+            \(commandLine ?? missing)
             """)
 
         if let lastInstall {
@@ -174,7 +194,7 @@ public enum RecoveryLogReport {
 
         sections.append("""
             == /tmp/recovery.log ==
-            \(recoveryLog ?? "(unavailable — Recovery may be in Apply from ADB mode)")
+            \(recoveryLog ?? missing)
             """)
 
         if let maskedRecord, !maskedRecord.isEmpty {
