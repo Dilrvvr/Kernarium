@@ -6,20 +6,26 @@ import Foundation
 import UIKit
 
 /// Whether Android's speech engine paired with the app in an earlier run of this guest's data, which is what
-/// lets the engine load while the guest boots. A run takes the hint once at its start, and a pairing writes it
-/// again (`InstanceFiles.speechUsedMarker`).
+/// lets the engine load while the guest boots. A run takes the hint once at its start, a pairing writes it again,
+/// and the loss of the engine's connection takes it back (`InstanceFiles.speechUsedMarker`).
 struct SpeechUseHint {
     var take: @MainActor () -> Bool
     var note: @MainActor () -> Void
+    var forget: @MainActor () -> Void
 
-    init(take: @escaping @MainActor () -> Bool, note: @escaping @MainActor () -> Void) {
+    init(
+        take: @escaping @MainActor () -> Bool, note: @escaping @MainActor () -> Void,
+        forget: @escaping @MainActor () -> Void = {}
+    ) {
         self.take = take
         self.note = note
+        self.forget = forget
     }
 
     init(files: InstanceFiles) {
         take = { files.takeSpeechUsed() }
         note = { files.noteSpeechUsed() }
+        forget = { files.forgetSpeechUsed() }
     }
 }
 
@@ -48,6 +54,7 @@ final class SpeechBridge {
     /// bridge that has no hint attached renders nothing before the guest asks.
     private var pairedBefore = false
     private var noteUse: (@MainActor () -> Void)?
+    private var forgetUse: (@MainActor () -> Void)?
     private var pairingNoted = false
 
     private lazy var connection = SpeechConnection(opener: opener) { [weak self] in self?.received($0) }
@@ -61,9 +68,10 @@ final class SpeechBridge {
          work: SpeechHostResources? = nil, center: NotificationCenter = .default,
          now: @escaping @MainActor () -> TimeInterval = SpeechClock.now,
          recording: @escaping @MainActor () -> Bool = { AVAudioSession.sharedInstance().category == .playAndRecord },
-         voiceList: @escaping @Sendable () -> [SpeechVoice] = SpeechRenderer.availableVoices,
-         startupTags: @escaping @MainActor () -> [String] = { [] },
-         follow: SpeechVoiceFollower.Environment? = nil) {
+        voiceList: @escaping @Sendable () -> [SpeechVoice] = SpeechRenderer.availableVoices,
+        startupTags: @escaping @MainActor () -> [String] = { [] },
+        follow: SpeechVoiceFollower.Environment? = nil
+    ) {
         self.opener = opener
         let renderer = renderer ?? SpeechRenderer()
         let work = work ?? SpeechHostResources()
@@ -87,10 +95,12 @@ final class SpeechBridge {
         watch.onRelease = { [weak self] in self?.follower?.drop() }
     }
 
-    /// Takes the run's hint once; a pairing in this run writes it again.
+    /// Takes the run's hint once; a pairing in this run writes it again, and the loss of the connection takes it
+    /// back.
     func attach(hint: SpeechUseHint) {
         pairedBefore = hint.take()
         noteUse = hint.note
+        forgetUse = hint.forget
     }
 
     /// The phone's language and English: the voices a guest's first sentences most likely need.
@@ -188,6 +198,11 @@ final class SpeechBridge {
             if connection.epoch == epoch { session?.receive(bytes) }
         case .attemptFailed:
             work.counters.record(.connectFailed)
+        case .lost:
+            // Android's engine may be gone, as when a person moves Android to another speech engine: the next run
+            // has no reason to load it. A pairing, in this run or later, writes the hint again.
+            forgetUse?()
+            pairingNoted = false
         case .closed:
             session?.close()
             session = nil

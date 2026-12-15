@@ -87,7 +87,8 @@ final class SpeechBridgeTests {
 
     /// One run of a guest's data: its bridge takes the hint from the files at its start, as the runtime makes it.
     private func warmedRun(
-        _ files: InstanceFiles, askable: Bool, _ body: (SpeechBridge, FakeSpeechRenderer, FakeSpeechGuest) async throws -> Void
+        _ files: InstanceFiles, askable: Bool,
+        _ body: (SpeechBridge, FakeSpeechRenderer, FakeSpeechGuest) async throws -> Void
     ) async throws {
         let guest = FakeSpeechGuest()
         let renderer = FakeSpeechRenderer()
@@ -107,7 +108,9 @@ final class SpeechBridgeTests {
         try await body(bridge, renderer, guest)
     }
 
-    @Test func theEngineWarmsAtTheGuestsStartOnlyWhereAndroidsSpeechEnginePairedInAnEarlierRun() async throws {
+    @Test func theEngineWarmsAtTheGuestsStartOnceAfterAnEarlierPairingAndAnEngineThatNeverPairedRendersNothing()
+        async throws
+    {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -148,8 +151,70 @@ final class SpeechBridgeTests {
             try await until { renderer.tokens.count == 2 }
             #expect(renderer.selected.map(\.tag) == ["zh-CN", "en-US"])
         }
-        // It paired in no run since: the hint is gone, and the run after it renders nothing.
+        // Android's engine was changed since and paired in no run: that start loaded it once for nothing, the hint
+        // is gone, and the run after it renders nothing.
         #expect(!files.speechUsedBefore)
+        try await warmedRun(files, askable: false) { _, renderer, _ in
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(renderer.tokens.isEmpty)
+        }
+    }
+
+    @Test func aHintThatCannotBeTakenIsNeverUsedSoTheEngineDoesNotLoadAtEveryStart() async throws {
+        for run in 0..<3 {
+            let guest = FakeSpeechGuest()
+            let renderer = FakeSpeechRenderer()
+            let bridge = SpeechBridge(
+                opener: guest, renderer: renderer, recording: { false },
+                voiceList: { FakeSpeechVoices.all }, startupTags: { ["zh-CN", "en-US"] })
+            // The file stays where it is and its removal fails, which `InstanceFiles.takeSpeechUsed` reports as no hint.
+            bridge.attach(hint: SpeechUseHint(take: { false }, note: {}))
+            bridge.guestWillStart()
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(renderer.tokens.isEmpty && renderer.preparedVoiceIDs.isEmpty, "start \(run)")
+            bridge.end()
+        }
+    }
+
+    @Test func theConnectionsLossTakesTheHintBackAndTheNextPairingWritesItAgainButTheAppsOwnCloseDoesNot() async throws
+    {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let files = InstanceFiles(directory: directory)
+        try await warmedRun(files, askable: true) { bridge, _, guest in
+            let first = try await connect(guest)
+            _ = try await pair(first)
+            #expect(files.speechUsedBefore)
+            // The app stops asking, as when it is not in front: the engine is still there, and the hint stays.
+            bridge.setAskable(false)
+            try await until { !bridge.connected }
+            #expect(files.speechUsedBefore)
+            bridge.setAskable(true)
+            let second = try await connect(guest)
+            _ = try await pair(second)
+            #expect(files.speechUsedBefore)
+            // Android's end of the connection ends, as when the engine is changed: the hint goes at once.
+            second.close()
+            try await until { !files.speechUsedBefore }
+            // The app connects again; a pairing writes the hint again.
+            let third = try await connect(guest)
+            _ = try await pair(third)
+            #expect(files.speechUsedBefore)
+            withExtendedLifetime(first) {}
+        }
+        // The run after one that ended with a pairing loads the engine, and when the engine is lost in that run the
+        // run after it starts without the hint.
+        try await warmedRun(files, askable: false) { bridge, renderer, guest in
+            try await until { renderer.tokens.count == 2 }
+            #expect(!files.speechUsedBefore)
+            bridge.setAskable(true)
+            let peer = try await connect(guest)
+            _ = try await pair(peer)
+            #expect(files.speechUsedBefore)
+            peer.close()
+            try await until { !files.speechUsedBefore }
+        }
         try await warmedRun(files, askable: false) { _, renderer, _ in
             try await Task.sleep(for: .milliseconds(150))
             #expect(renderer.tokens.isEmpty)
@@ -1073,8 +1138,17 @@ final class SpeechBridgeTests {
         private let descriptor: Int32
         private var pending = Data()
 
+        private var open = true
+
         init(_ descriptor: Int32) { self.descriptor = descriptor }
-        deinit { Darwin.close(descriptor) }
+        deinit { if open { Darwin.close(descriptor) } }
+
+        /// The guest's end of the connection ends, as when Android stops the service that holds it.
+        func close() {
+            guard open else { return }
+            open = false
+            Darwin.close(descriptor)
+        }
 
         func speak(_ generation: UInt32, request: UInt32, text: String = "Synthetic.") throws {
             try send(Frame(generation: generation, request: request, chunk: 1,

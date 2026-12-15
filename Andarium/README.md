@@ -440,8 +440,12 @@ show the end screen and require reopening the app.
   then by quality; the system's choice for a language decides between voices
   that tie. The engine loads while the guest boots only for a machine whose
   Android engine paired in an earlier run, which a marker beside the machine's
-  own files records (read at start, renewed by a pairing, gone after a
-  restore); an install on eSpeak renders nothing before the guest asks.
+  own files records: a start takes it, a pairing writes it again, and a lost
+  connection or a restore removes it; a marker that cannot be removed counts
+  for nothing. Where Android was moved to another engine without the app seeing
+  the connection end, the first start after that loads the engine once for
+  nothing and no later one does. An install on eSpeak that never paired renders
+  nothing before the guest asks, and every start lists the installed voices.
 - **Heat and 120 Hz.** Reports only iOS `critical` thermal state over vsock
   5559 (`ThermalProtocol`, hysteresis in `ThermalPolicy`) to cap guest frame
   rate unless Settings' "When hot" is set to Full frame rate

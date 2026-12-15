@@ -1089,7 +1089,7 @@ struct SpeechUsedMarkerTests {
         #expect(try Data(contentsOf: files.speechUsed).isEmpty)
     }
 
-    @Test func aHintThatCannotBeRemovedStillCountsForTheRunThatReadItAndNoteIsBestEffort() throws {
+    @Test func aHintThatCannotBeRemovedCountsForNothingSoItNeverRepeatsAndNoteIsBestEffort() throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         InstanceFiles(directory: root).noteSpeechUsed()
@@ -1097,11 +1097,27 @@ struct SpeechUsedMarkerTests {
         refusing.remove = { _ in throw Refused() }
         refusing.write = { _, _ in throw Refused() }
         let files = InstanceFiles(directory: root, io: refusing)
-        #expect(files.takeSpeechUsed())
-        // A write that fails leaves the next run to start cold: nothing is thrown.
+        // The file stays, and no start counts it, so none loads the engine for it however often it comes back.
+        for _ in 0..<3 { #expect(!files.takeSpeechUsed()) }
+        #expect(files.speechUsedBefore)
+        // Forgetting is best effort too, and so is a write that fails: nothing is thrown.
+        files.forgetSpeechUsed()
+        #expect(files.speechUsedBefore)
         try FileManager.default.removeItem(at: files.speechUsed)
         files.noteSpeechUsed()
         #expect(!files.speechUsedBefore)
+    }
+
+    @Test func forgettingTheHintLeavesNoneUntilAPairingWritesItAgain() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root)
+        files.noteSpeechUsed()
+        files.forgetSpeechUsed()
+        #expect(!files.speechUsedBefore && !files.takeSpeechUsed())
+        files.forgetSpeechUsed()
+        files.noteSpeechUsed()
+        #expect(files.takeSpeechUsed())
     }
 
     @Test func anEraseAndANewDataDiskTakeTheHintAndAnUpdateKeepsIt() throws {

@@ -22,6 +22,7 @@ struct SpeechHostComponentsTests {
             case .attemptFailed: Issue.record("unexpected failed connection")
             case .opened(let epoch): opened.append(epoch)
             case .closed(let epoch): closed.append(epoch)
+            case .lost: Issue.record("the app closed the connection, the guest did not")
             case .frame(let epoch, let data): frames.append((epoch, data))
             }
         }
@@ -403,7 +404,6 @@ struct SpeechHostComponentsTests {
         #expect(renderer.keepWarmDue(for: voice) == [])
     }
 
-    private func installedVoices(count: Int) throws -> [SpeechVoice] {
     @Test func aSynthesizerThatSpeechReplacedIsDueToRepairAtAFixedTimeHoweverOftenTheOtherOneSpeaks() async throws {
         let voice = try installedVoices(count: 1)[0]
         let clock = Mutex<TimeInterval>(0)
@@ -462,6 +462,7 @@ struct SpeechHostComponentsTests {
         #expect(renderer.keepWarmDue(for: voice) == [300 + SpeechWarmth.refresh, 305 + SpeechWarmth.refresh])
     }
 
+    private func installedVoices(count: Int) throws -> [SpeechVoice] {
         var seen = Set<String>()
         var voices: [SpeechVoice] = []
         for voice in SpeechRenderer.availableVoices() where voice.eligible {

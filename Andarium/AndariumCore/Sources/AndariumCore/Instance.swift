@@ -546,8 +546,8 @@ public struct InstanceFiles: Sendable {
     public static let speechDefaultMarker = "identity.json.speech-default-pending"
     /// An empty file that says Android's speech engine paired with the app in a run of this guest's data: a hint
     /// that lets the next run load the speech engine while the guest boots (`SpeechBridge`). A run reads it once
-    /// and removes it, and a pairing writes it again, so a guest that stops using the engine loses it after one
-    /// run. Named like the identity's files, so that an erase and a new data disk take it with them; a restore of
+    /// and removes it, a pairing writes it again, and the loss of the engine's connection removes it. A guest that
+    /// no longer uses the engine therefore costs one start that loads it for nothing. Named like the identity's files, so that an erase and a new data disk take it with them; a restore of
     /// the data removes it, as the data it describes is gone.
     public static let speechUsedMarker = "identity.json.speech-used"
     /// The installation's serial number and eth0 address, which the runtime
@@ -603,21 +603,22 @@ public struct InstanceFiles: Sendable {
     public var speechUsed: URL { directory.appendingPathComponent(Self.speechUsedMarker) }
     /// Whether Android's speech engine paired in an earlier run of this guest's data. A hint, not a promise.
     public var speechUsedBefore: Bool { FileManager.default.fileExists(atPath: speechUsed.path) }
-    /// Reads the hint and removes it, once per run. Where it cannot be removed it still counts for this run and
-    /// stays for the next, which at worst warms the engine once more.
+    /// Reads the hint and removes it, once per run. It counts only if it was removed: a hint that cannot be removed
+    /// would come back at every start, so it counts for nothing.
     @discardableResult
     public func takeSpeechUsed() -> Bool {
-        let was = speechUsedBefore
-        if was { try? io.remove(speechUsed) }
-        return was
+        guard speechUsedBefore else { return false }
+        do { try io.remove(speechUsed) } catch { return false }
+        return true
     }
     /// Writes the hint: the engine paired in this run. Best effort; without it the next run starts cold, which the
     /// guest's wait for a cold start covers.
     public func noteSpeechUsed() {
         try? io.write(Data(), speechUsed)
     }
-    /// The data was replaced by an older copy: what a pairing in it said no longer holds.
-    func forgetSpeechUsed() {
+    /// Removes the hint: what it said no longer holds, because the data was replaced by an older copy or the
+    /// engine's connection ended.
+    public func forgetSpeechUsed() {
         try? io.remove(speechUsed)
     }
     public var identity: URL { directory.appendingPathComponent(Self.identityFile) }
