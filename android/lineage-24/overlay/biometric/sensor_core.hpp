@@ -218,6 +218,14 @@ public:
                 end_operation();
                 return;
             }
+            // The penalty is over and its timer has not run yet: clear it on the disk, as the timer would.
+            cancel_lockout_timer(data);
+            lockout_timer_fired(session->user);
+            if (data.record.lockout == LockoutKind::timed) {
+                session->events->lockout_timed(lockout_retry_ms);
+                end_operation();
+                return;
+            }
         }
         if (!env_.host.ready()) {
             fail(Err::unable_to_process);

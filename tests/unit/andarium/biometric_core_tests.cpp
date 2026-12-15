@@ -562,6 +562,25 @@ void test_no_host_and_no_enrolment() {
     require(silent.tokens.mints.empty(), "and its late answer mints nothing");
 }
 
+void test_lockout_ended_before_its_timer() {
+    Rig rig;
+    rig.enrol_fully();
+    for (uint32_t i = 1; i <= 5; i++) {
+        rig.miss();
+        if (i < 5)
+            rig.sensor->cancel(session_id, rig.seq);
+    }
+    require(rig.disk().record.lockout == LockoutKind::timed, "the fifth miss locks out");
+    rig.events->clear();
+    // The clock is past the end of the penalty but the timer has not run.
+    rig.clock.now += timed_lockout_ms + 1;
+    const std::size_t asked = rig.host.requests.size();
+    rig.sensor->authenticate(session_id, 60, 1);
+    require(rig.disk().record.lockout == LockoutKind::none, "the clear is on the disk");
+    require(rig.events->count("lockout_cleared") == 1, "the framework hears of the clear once");
+    require(rig.host.requests.size() == asked + 1, "the scan goes on to the host");
+}
+
 void test_lockout_ladder() {
     Rig rig;
     rig.enrol_fully();
@@ -801,6 +820,7 @@ int main() {
     test_authentication();
     test_no_host_and_no_enrolment();
     test_lockout_ladder();
+    test_lockout_ended_before_its_timer();
     test_success_clears_failures();
     test_restart_keeps_the_penalty();
     test_unreadable_and_unwritable_disk();

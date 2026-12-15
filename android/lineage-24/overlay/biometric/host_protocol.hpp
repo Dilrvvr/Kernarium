@@ -5,8 +5,9 @@
 // host has answered the HELLO, the one outstanding request and the numbers of
 // requests that were withdrawn, and judges every frame the host sends: a frame
 // that the wire does not allow now returns false, and the link then ends for
-// the rest of the boot. A RESULT for a withdrawn request is ignored, which is
-// what a host that answers just before it sees the CANCEL does.
+// the rest of the boot. A RESULT for a withdrawn request is ignored once, if it
+// is shaped for what the request was, which is what a host that answers just
+// before it sees the CANCEL does; a second one is an error.
 #pragma once
 
 #include <deque>
@@ -42,17 +43,19 @@ public:
             return true;
         }
         if (frame.kind != Kind::result || !ready_) return false;
+        const bool with_tag = frame.payload.size() == 1 + secret_size;
+        const auto outcome = Outcome(frame.payload[0]);
         if (frame.number != outstanding_ || outstanding_ == 0) {
-            // A late answer to a request that was withdrawn is ignored; any other number is an error.
-            for (uint64_t number : withdrawn_) {
-                if (number == frame.number) return true;
+            // A late answer to a request that was withdrawn is ignored, once; any other number is an error.
+            for (auto late = withdrawn_.begin(); late != withdrawn_.end(); ++late) {
+                if (late->number != frame.number) continue;
+                const bool fits = tag_fits(late->kind, outcome, with_tag);
+                withdrawn_.erase(late);
+                return fits;
             }
             return false;
         }
-        const bool with_tag = frame.payload.size() == 1 + secret_size;
-        const auto outcome = Outcome(frame.payload[0]);
-        // The tag goes only with the match of an enrolment, and an enrolment's match has one.
-        if (with_tag != (outstanding_kind_ == Kind::enrol && outcome == Outcome::match)) return false;
+        if (!tag_fits(outstanding_kind_, outcome, with_tag)) return false;
         event.kind = Event::Kind::result;
         event.number = outstanding_;
         event.outcome = outcome;
@@ -79,13 +82,23 @@ public:
     bool cancel(uint64_t number, std::vector<uint8_t>& frame) {
         if (number == 0 || number != outstanding_) return false;
         outstanding_ = 0;
-        withdrawn_.push_back(number);
+        withdrawn_.push_back({number, outstanding_kind_});
         if (withdrawn_.size() > 32) withdrawn_.pop_front();
         frame = encode(Frame{Kind::cancel, nonce_, number, {}});
         return true;
     }
 
 private:
+    // The tag goes only with the match of an enrolment, and an enrolment's match has one.
+    static bool tag_fits(Kind request, Outcome outcome, bool with_tag) {
+        return with_tag == (request == Kind::enrol && outcome == Outcome::match);
+    }
+
+    struct Withdrawn {
+        uint64_t number;
+        Kind kind;
+    };
+
     uint64_t begin(Kind kind, std::vector<uint8_t> payload, std::vector<uint8_t>& frame) {
         if (!ready_ || outstanding_ != 0) return 0;
         outstanding_ = next_++;
@@ -99,6 +112,6 @@ private:
     uint64_t next_ = 1;
     uint64_t outstanding_ = 0;
     Kind outstanding_kind_ = Kind::enrol;
-    std::deque<uint64_t> withdrawn_;
+    std::deque<Withdrawn> withdrawn_;
 };
 }  // namespace andarium::biometric

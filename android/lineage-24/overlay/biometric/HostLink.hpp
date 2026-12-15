@@ -58,6 +58,7 @@ private:
     int stream_fd_ = -1;
     bool dead_ = false;
     bool accepted_once_ = false;
+    uint64_t frames_in_ = 0;  // the serve thread's count of whole frames
     FrameReader reader_{Direction::from_host};
     OnResult on_result_;
     OnLost on_lost_;

@@ -53,6 +53,7 @@ private:
     void enqueue(Job job);
     void loop();
     std::shared_ptr<Service> lookup();
+    std::shared_ptr<Service> find_service();
 
     Worker& worker_;
     std::mutex mutex_;
@@ -60,6 +61,7 @@ private:
     std::deque<Job> jobs_;
     std::shared_ptr<Service> service_;
     bool quit_ = false;
+    bool dead_ = false;  // KeyMint died: the sensor takes no more token calls until the reboot
     std::thread thread_;
 };
 }  // namespace andarium::biometric

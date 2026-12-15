@@ -100,7 +100,7 @@ bool HostLink::send(const std::vector<uint8_t>& frame) {
         },
         monotonic_ms);
     if (!whole) {
-        ALOGW("a frame did not go whole to the host: %s", strerror(errno));
+        ALOGW("a frame did not go whole to the host");
         shutdown(fd, SHUT_RDWR);
     }
     return whole;
@@ -191,6 +191,7 @@ bool HostLink::read_stream(unique_fd& stream) {
         std::lock_guard lock(mutex_);
         const bool whole = reader_.feed(std::span(buffer).first(std::size_t(count)), [&](const Frame& frame) {
             HostProtocol::Event event;
+            ++frames_in_;
             if (!allowed || !protocol_.on_frame(frame, event)) {
                 allowed = false;
             } else if (event.kind != HostProtocol::Event::Kind::none) {
@@ -213,6 +214,7 @@ void HostLink::serve(unique_fd listener) {
     unique_fd stream;
     int64_t ready_deadline = 0;
     int64_t frame_deadline = 0;
+    uint64_t frames_seen = 0;
     for (;;) {
         const int64_t now = monotonic_ms();
         int timeout = -1;
@@ -252,6 +254,11 @@ void HostLink::serve(unique_fd listener) {
         }
         if (stream >= 0 && descriptors[2].revents != 0 && !read_stream(stream)) {
             ready_deadline = frame_deadline = 0;
+        }
+        if (frames_in_ != frames_seen) {
+            // A frame ended: the one that may now have begun has its own deadline.
+            frames_seen = frames_in_;
+            frame_deadline = 0;
         }
         if (descriptors[1].revents & POLLIN) {
             const bool had_stream = stream >= 0;

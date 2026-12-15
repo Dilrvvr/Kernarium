@@ -172,6 +172,8 @@ void test_reader_edges() {
     header[3] = 0x00;
     require(!early.feed(std::span<const uint8_t>(header.data(), header_size), count),
         "an oversize length ends at the header");
+    // The stream stays ended: the refused length is not kept, whatever follows.
+    require(!early.feed(Bytes(300, 0), count), "a refused header leaves the reader ended");
     // The encoder refuses a payload that is too long.
     require(encode(Frame{Kind::result, fixture_nonce, 1, Bytes(max_payload + 1, 0)}).empty(),
         "no frame is longer than 128");
@@ -293,11 +295,27 @@ void test_withdrawn_requests() {
             event.kind == HostProtocol::Event::Kind::none,
         "a late RESULT for a withdrawn request is ignored");
     require(protocol.outstanding() == 2, "request 2 is still outstanding");
+    require(!deliver(protocol, event, result_frame(fixture_nonce, 1, Outcome::match)),
+        "a second late RESULT for the same request is refused");
     require(deliver(protocol, event, result_frame(fixture_nonce, 2, Outcome::miss)) &&
             event.kind == HostProtocol::Event::Kind::result && event.number == 2,
         "the answer to request 2 is taken");
+
+    // A late answer to a withdrawn enrolment has the shape of an enrolment's: a match carries its tag.
+    HostProtocol enrolling(fixture_nonce);
+    require(deliver(enrolling, event, encode(Frame{Kind::ready, fixture_nonce, 0, {}})), "READY");
+    require(enrolling.enrol(10, 1, nonce, frame) == 1, "enrolment 1");
+    require(enrolling.cancel(1, cancel), "withdrawn");
+    require(!deliver(enrolling, event, result_frame(fixture_nonce, 1, Outcome::match)),
+        "a late match of an enrolment without its tag is refused");
+    HostProtocol enrolled(fixture_nonce);
+    require(deliver(enrolled, event, encode(Frame{Kind::ready, fixture_nonce, 0, {}})), "READY");
+    require(enrolled.enrol(10, 1, nonce, frame) == 1 && enrolled.cancel(1, cancel), "withdrawn");
+    require(deliver(enrolled, event, result_frame(fixture_nonce, 1, Outcome::match, true)) &&
+            event.kind == HostProtocol::Event::Kind::none,
+        "a late match of an enrolment with its tag is ignored");
 }
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
     require(argc == 2, "usage: biometric_wire_tests <biometric-golden-frames.txt>");

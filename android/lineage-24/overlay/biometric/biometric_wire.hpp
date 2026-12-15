@@ -160,12 +160,16 @@ public:
 
 private:
     bool parse_header() {
-        header_done_ = true;
-        length_ = std::size_t(buffer_[2]) << 8 | buffer_[3];
-        if (buffer_[0] != wire_version || length_ > max_payload) return false;
+        const std::size_t length = std::size_t(buffer_[2]) << 8 | buffer_[3];
+        if (buffer_[0] != wire_version || length > max_payload) return false;
         const auto kind = Kind(buffer_[1]);
-        if (direction_ == Direction::from_host) return kind == Kind::ready || kind == Kind::result;
-        return kind == Kind::hello || kind == Kind::enrol || kind == Kind::auth || kind == Kind::cancel;
+        const bool fits = direction_ == Direction::from_host
+                              ? kind == Kind::ready || kind == Kind::result
+                              : kind == Kind::hello || kind == Kind::enrol || kind == Kind::auth || kind == Kind::cancel;
+        if (!fits) return false;
+        length_ = length;
+        header_done_ = true;
+        return true;
     }
 
     Direction direction_;

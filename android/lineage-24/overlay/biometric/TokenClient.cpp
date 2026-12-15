@@ -78,6 +78,7 @@ void TokenClient::start() {
 
 void TokenClient::service_died() {
     std::lock_guard lock(mutex_);
+    dead_ = true;
     service_.reset();
     wake_.notify_all();
 }
@@ -102,24 +103,31 @@ std::shared_ptr<IFingerprintTokens> TokenClient::lookup() {
     return service;
 }
 
+// The service, looked up unless it is in hand or KeyMint has died; null when there is none.
+std::shared_ptr<TokenClient::Service> TokenClient::find_service() {
+    {
+        std::lock_guard lock(mutex_);
+        if (service_ || dead_) return service_;
+    }
+    auto service = lookup();
+    std::lock_guard lock(mutex_);
+    if (dead_ || !service) return nullptr;
+    service_ = service;
+    return service;
+}
+
 void TokenClient::loop() {
     for (;;) {
-        std::shared_ptr<Service> service;
-        {
-            std::lock_guard lock(mutex_);
-            service = service_;
-        }
-        if (!service) {
-            service = lookup();
-            std::lock_guard lock(mutex_);
-            if (service) service_ = service;
-        }
+        find_service();  // after KeyMint's death it finds none until the reboot: jobs end unavailable
         std::unique_lock lock(mutex_);
         if (quit_) return;
         if (jobs_.empty()) {
-            // With the service in hand the thread sleeps until a job or its death; without, it looks again soon.
+            // With the service in hand the thread sleeps until a job or its death; without, it looks again soon;
+            // after its death it only waits for jobs.
             if (service_) {
                 wake_.wait(lock, [this] { return quit_ || !jobs_.empty() || !service_; });
+            } else if (dead_) {
+                wake_.wait(lock, [this] { return quit_ || !jobs_.empty(); });
             } else {
                 wake_.wait_for(lock, lookup_retry, [this] { return quit_ || !jobs_.empty(); });
             }
@@ -128,8 +136,9 @@ void TokenClient::loop() {
         }
         Job job = std::move(jobs_.front());
         jobs_.pop_front();
-        service = service_;
+        std::shared_ptr<Service> service = service_;
         lock.unlock();
+        if (!service) service = find_service();
         if (std::chrono::steady_clock::now() > job.deadline) {
             job.skip();
         } else {
