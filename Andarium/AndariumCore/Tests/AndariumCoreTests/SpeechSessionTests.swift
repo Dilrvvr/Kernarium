@@ -27,6 +27,7 @@ struct SpeechSessionTests {
         var stallPrewarm = false
 
         init() {
+            fake.now = { [weak self] in self?.now ?? 0 }
             fake.onRender = { [weak self] text, voice, token in
                 guard text == "1.", let self, !self.stallPrewarm else { return }
                 if !self.warmed.contains(voice.tag) { self.warmed.append(voice.tag) }
@@ -754,6 +755,70 @@ struct SpeechSessionTests {
         session.poll()
         #expect(rig.fake.selected.map(\.identifier) == ["chinese", "chinese", "chinese"])
         #expect(work.counters.counts[.keptWarm, default: 0] == 1)
+    }
+
+    /// Speaking one language every minute keeps that voice warm and no other. Each voice is rendered again on each
+    /// synthesizer when its own warmth reaches the refresh age, not when the last render of any voice did.
+    @Test func keepWarmFollowsEachVoiceAndSynthesizerNotTheLastRenderOfAny() throws {
+        let rig = Environment()
+        rig.voiceList = [FakeSpeechVoices.english, FakeSpeechVoices.chinese]
+        let work = SpeechHostResources()
+        let session = try paired(rig, work: work)
+        try input(.reader(true), session)
+        try input(.prewarm(["zh-CN", "en-US"]), session)
+        #expect(rig.fake.tokens == [1, 2, 3, 4])
+        // English is spoken a minute later: that warms it on the first synthesizer only.
+        rig.now = 60
+        try speak(1, session)
+        rig.fake.emit(.pcm(Data([1, 0]), nonSilent: true))
+        rig.fake.emit(.finished)
+        #expect(rig.fake.tokens == [1, 2, 3, 4, 5])
+        rig.now = 119.999
+        session.poll()
+        #expect(rig.fake.tokens.count == 5)
+        // At 120 s Chinese is due on both synthesizers and English on the one speech did not use.
+        rig.now = 120
+        session.poll()
+        #expect(rig.fake.selected.suffix(3).map(\.tag).sorted() == ["en-US", "zh-CN", "zh-CN"])
+        #expect(work.counters.counts[.keptWarm, default: 0] == 1)
+        // English on the first synthesizer is due at 180 s, and the rest renewed at 120 s are not due until 240 s.
+        rig.now = 179.999
+        session.poll()
+        #expect(rig.fake.tokens.count == 8)
+        rig.now = 180
+        session.poll()
+        #expect(rig.fake.tokens.count == 9 && rig.fake.selected.last?.tag == "en-US")
+        rig.now = 239.999
+        session.poll()
+        #expect(rig.fake.tokens.count == 9)
+        rig.now = 240
+        session.poll()
+        #expect(rig.fake.tokens.count == 12)
+    }
+
+    /// A batch whose renders fail is not tried again at once, and not after the usual two minutes either.
+    @Test func aKeepWarmBatchThatFailsWaitsBeforeItTriesAgain() throws {
+        let rig = Environment()
+        let work = SpeechHostResources()
+        let session = try paired(rig, work: work)
+        try input(.reader(true), session)
+        try input(.prewarm(["en-US"]), session)
+        rig.stallPrewarm = true
+        rig.now = 120
+        session.poll()
+        #expect(rig.fake.tokens == [1, 2, 3])
+        rig.now = 122
+        session.poll()
+        #expect(rig.fake.prewarmsCancelled == [3])
+        // Nothing renewed the voice, so it is still due, but not for 30 s after the batch began.
+        #expect(try #require(session.deadline) == 150)
+        rig.now = 149.999
+        session.poll()
+        #expect(rig.fake.tokens == [1, 2, 3])
+        rig.stallPrewarm = false
+        rig.now = 150
+        session.poll()
+        #expect(rig.fake.tokens.count > 3 && work.counters.counts[.keptWarm, default: 0] == 2)
     }
 
     /// The reader goes off while the first render of a keep-warm batch runs: that render and the rest of the batch

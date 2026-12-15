@@ -37,8 +37,11 @@ final class SpeechRenderer: SpeechRendering {
 
     private struct RetainedVoice {
         let voice: AVSpeechSynthesisVoice
-        var warmedBy: Set<ObjectIdentifier> = []
     }
+
+    /// When each synthesizer last rendered each voice to its end: a voice is warm on a synthesizer only for a while
+    /// after that, so a start on one that has cooled counts as cold.
+    private var warmth = SpeechWarmth()
 
     private struct PreparedRender {
         let token: UInt64
@@ -135,14 +138,20 @@ final class SpeechRenderer: SpeechRendering {
               resolved.voiceTraits.intersection([.isPersonalVoice, .isNoveltyVoice]).isEmpty
         else { return nil }
         let retained = voices.first { $0.voice.identifier == voice.identifier }
+        let time = now()
         func isWarm(_ slot: Int) -> Bool {
-            synthesizers[slot].map { retained?.warmedBy.contains(ObjectIdentifier($0)) == true } ?? false
+            synthesizers[slot] != nil && warmth.isWarm(voice.identifier, slot: slot, at: time)
         }
         // Speech alternates between the two synthesizers after a stop, so a pre-warm warms the voice on both: first
-        // on the one that is cold for it, and on repeated requests on the one it did not warm last.
+        // on the one whose warmth is gone or due for renewal, and on repeated requests on the one it did not warm
+        // last.
         let renderSlot: Int
         if prewarm, alternate {
-            renderSlot = [slot, 1 - slot].first { !isWarm($0) } ?? 1 - (lastPrewarmSlot ?? 1 - slot)
+            renderSlot =
+                [slot, 1 - slot].first {
+                    synthesizers[$0] == nil || warmth.needsRefresh(voice.identifier, slot: $0, at: time)
+                }
+                ?? 1 - (lastPrewarmSlot ?? 1 - slot)
         } else {
             renderSlot = !prewarm && afterStop && alternate ? 1 - slot : slot
         }
@@ -184,9 +193,10 @@ final class SpeechRenderer: SpeechRendering {
             case .pcm: self.current?.produced = true
             case .finished:
                 self.current = nil
-                if current.produced, self.synthesizers.contains(where: { $0 === current.synthesizer }),
-                   let index = self.voices.firstIndex(where: { $0.voice.identifier == current.voice }) {
-                    self.voices[index].warmedBy.insert(ObjectIdentifier(current.synthesizer))
+                if current.produced, let slot = self.synthesizers.firstIndex(where: { $0 === current.synthesizer }),
+                    self.voices.contains(where: { $0.voice.identifier == current.voice })
+                {
+                    self.warmth.warmed(current.voice, slot: slot, at: self.now())
                 }
             case .failed, .truncated:
                 if current.isPrewarm { self.cancelPrewarm(token: token) }
@@ -229,13 +239,17 @@ final class SpeechRenderer: SpeechRendering {
 
     func retainVoices(_ identifiers: Set<String>) {
         voices.removeAll { !identifiers.contains($0.voice.identifier) }
+        warmth.keepOnly(identifiers)
     }
+
+    func keepWarmDue(for voice: SpeechVoice) -> [TimeInterval] { warmth.due(voice.identifier) }
 
     func release() {
         prepared = nil
         if let current { stop(token: current.token) }
         synthesizers = [nil, nil]
         voices.removeAll()
+        warmth.removeAll()
         afterStop = false
         lastPrewarmSlot = nil
         lastToken = nil
@@ -245,8 +259,7 @@ final class SpeechRenderer: SpeechRendering {
     private func retire(_ synthesizer: any SpeechSynthesizing) -> Bool {
         guard let slot = synthesizers.firstIndex(where: { $0 === synthesizer }) else { return false }
         synthesizers[slot] = nil
-        let identity = ObjectIdentifier(synthesizer)
-        for index in voices.indices { voices[index].warmedBy.remove(identity) }
+        warmth.retire(slot: slot)
         return true
     }
 
@@ -254,7 +267,7 @@ final class SpeechRenderer: SpeechRendering {
         let existing = voices.firstIndex { $0.voice.identifier == voice.identifier }
         let retained = existing.map { voices.remove(at: $0) } ?? RetainedVoice(voice: voice)
         voices.insert(retained, at: 0)
-        if voices.count > 4 { voices.removeLast() }
+        if voices.count > 4 { warmth.forget(voices.removeLast().voice.identifier) }
     }
 }
 

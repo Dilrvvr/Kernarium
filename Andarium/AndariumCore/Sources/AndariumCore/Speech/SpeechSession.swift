@@ -171,7 +171,7 @@ public final class SpeechSession {
     public var deadline: TimeInterval? {
         let onDue = lastAvailability != .some(nil) && work.unavailable == nil ? lastOn.map { $0 + 1 } : nil
         let idle = active == nil && prewarm == nil && awaitingVoice == nil ? work.retention.releaseAt : nil
-        let keepWarm = keepWarmIsDue ? work.retention.keepWarmAt : nil
+        let keepWarm = keepWarmIsDue ? keepWarmAt : nil
         return [pairingAt, phase == .paired ? voices.dueAt : nil, phase == .paired ? onDue : nil,
             work.memoryUntil, prewarm?.deadline, awaitingVoice?.admission.deadline, idle, keepWarm,
         ]
@@ -180,6 +180,26 @@ public final class SpeechSession {
 
     private var keepWarmIsDue: Bool {
         isAvailable && active == nil && prewarm == nil && awaitingVoice == nil && !usedTags.isEmpty
+    }
+
+    /// A batch that renders nothing, or whose renders fail, is tried again no sooner than this.
+    private static let keepWarmRetry: TimeInterval = 30
+    private var keepWarmNotBefore: TimeInterval = 0
+
+    /// While a screen reader runs, each voice in use renders again on each synthesizer before it goes cold: the
+    /// renderer says when each one is due, so a voice that speech keeps warm on one does not put off the other.
+    private var keepWarmAt: TimeInterval? {
+        guard work.retention.reader else { return nil }
+        let due = usedTags.compactMap { work.select($0) }.flatMap { env.renderer.keepWarmDue(for: $0) }.min()
+        return due.map { max($0, keepWarmNotBefore) }
+    }
+
+    private func keepWarmBatch(at now: TimeInterval) -> [Prewarm] {
+        usedTags.flatMap { tag -> [Prewarm] in
+            guard let voice = work.select(tag) else { return [] }
+            let due = env.renderer.keepWarmDue(for: voice).filter { $0 <= now }.count
+            return Array(repeating: Prewarm(tag: tag, readerOnly: true), count: due)
+        }
     }
 
     public func receive(_ bytes: Data) {
@@ -229,10 +249,10 @@ public final class SpeechSession {
             env.renderer.cancelPrewarm(token: prewarm.token)
             startPrewarm()
         }
-        if keepWarmIsDue, let at = work.retention.keepWarmAt, now >= at {
+        if keepWarmIsDue, let at = keepWarmAt, now >= at {
             work.counters.record(.keptWarm)
-            work.retention.rendered(at: now)
-            queuedPrewarm = Self.bothSlots(usedTags).map { Prewarm(tag: $0, readerOnly: true) }
+            keepWarmNotBefore = now + Self.keepWarmRetry
+            queuedPrewarm = keepWarmBatch(at: now)
             startPrewarm()
         }
         if active == nil, prewarm == nil, awaitingVoice == nil,

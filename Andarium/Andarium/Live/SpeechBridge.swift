@@ -317,5 +317,6 @@ private final class SpeechRequestWatch: SpeechRendering {
     func cancelPrewarm(token: UInt64) { renderer.cancelPrewarm(token: token) }
     func replaceAfterStopTimeout(token: UInt64) { renderer.replaceAfterStopTimeout(token: token) }
     func retainVoices(_ identifiers: Set<String>) { renderer.retainVoices(identifiers) }
+    func keepWarmDue(for voice: SpeechVoice) -> [TimeInterval] { renderer.keepWarmDue(for: voice) }
     func release() { renderer.release() }
 }

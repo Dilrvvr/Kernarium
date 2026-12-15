@@ -299,6 +299,110 @@ struct SpeechHostComponentsTests {
         #expect(renderer.prepare(voice: voice, token: 6, prewarm: false) == .afterStop)
     }
 
+    @Test func aVoiceIsWarmOnlyForAWhileAfterTheSynthesizerRenderedIt() async throws {
+        let voice = try installedVoices(count: 1)[0]
+        let clock = Mutex<TimeInterval>(0)
+        var synths: [ControlledSpeechSynthesizer] = []
+        let renderer = SpeechRenderer(
+            now: { clock.withLock { $0 } },
+            makeSynthesizer: {
+                let synth = ControlledSpeechSynthesizer()
+                synths.append(synth)
+                return synth
+            })
+        defer { renderer.release() }
+        var finished = 0
+        func render(_ token: UInt64, write: Int) async throws {
+            renderer.render(
+                "Test.", rate: SpeechRate(rate: 100, pitch: 100), token: token, room: nil,
+                submitted: {}
+            ) { _, event in
+                if case .finished = event { finished += 1 }
+            }
+            try synths[0].emit(write: write, frames: 64)
+            try synths[0].emit(write: write, frames: 0)
+            try await until { finished == Int(token) }
+        }
+
+        #expect(renderer.prepare(voice: voice, token: 1, prewarm: false) == .cold)
+        try await render(1, write: 0)
+        clock.withLock { $0 = SpeechWarmth.lifetime }
+        #expect(renderer.prepare(voice: voice, token: 2, prewarm: false) == .warm)
+        try await render(2, write: 1)
+        // A render renews the warmth, and one more second than its lifetime after the last render it is gone.
+        clock.withLock { $0 = 2 * SpeechWarmth.lifetime + 1 }
+        #expect(renderer.prepare(voice: voice, token: 3, prewarm: false) == .cold)
+    }
+
+    @Test func eachSynthesizerAgesAVoiceOnItsOwnAndAPrewarmRenewsTheOneThatIsDue() async throws {
+        let voices = try installedVoices(count: 2)
+        let voice = voices[0]
+        let clock = Mutex<TimeInterval>(0)
+        var synths: [ControlledSpeechSynthesizer] = []
+        let renderer = SpeechRenderer(
+            now: { clock.withLock { $0 } },
+            makeSynthesizer: {
+                let synth = ControlledSpeechSynthesizer()
+                synths.append(synth)
+                return synth
+            })
+        defer { renderer.release() }
+        var finished = 0
+        func render(_ token: UInt64, text: String = "1.") {
+            renderer.render(
+                text, rate: SpeechRate(rate: 100, pitch: 100), token: token, room: nil,
+                submitted: {}
+            ) { _, event in
+                if case .finished = event { finished += 1 }
+            }
+        }
+        func complete(slot: Int, write: Int, count: Int) async throws {
+            try #require(synths.indices.contains(slot) && synths[slot].writes.indices.contains(write))
+            try synths[slot].emit(write: write, frames: 64)
+            try synths[slot].emit(write: write, frames: 0)
+            try await until { finished == count }
+        }
+        func at(_ time: TimeInterval) { clock.withLock { $0 = time } }
+
+        #expect(renderer.keepWarmDue(for: voice) == [])
+        #expect(renderer.prepare(voice: voice, token: 1, prewarm: true) == .cold)
+        render(1)
+        try await complete(slot: 0, write: 0, count: 1)
+        #expect(renderer.prepare(voice: voice, token: 2, prewarm: true) == .cold)
+        render(2)
+        try await complete(slot: 1, write: 0, count: 2)
+        #expect(renderer.keepWarmDue(for: voice) == [SpeechWarmth.refresh, SpeechWarmth.refresh])
+
+        // Nothing is due at 100 s, so the pre-warm alternates and renews the synthesizer it did not use last.
+        at(100)
+        #expect(renderer.prepare(voice: voice, token: 3, prewarm: true) == .warm)
+        render(3)
+        try await complete(slot: 0, write: 1, count: 3)
+        #expect(renderer.keepWarmDue(for: voice) == [100 + SpeechWarmth.refresh, SpeechWarmth.refresh])
+
+        // At 125 s only the other synthesizer is due, and the pre-warm goes to it.
+        at(125)
+        #expect(renderer.prepare(voice: voice, token: 4, prewarm: true) == .warm)
+        render(4)
+        try await complete(slot: 1, write: 1, count: 4)
+        #expect(renderer.keepWarmDue(for: voice) == [100 + SpeechWarmth.refresh, 125 + SpeechWarmth.refresh])
+
+        // At 300 s the first synthesizer last rendered the voice 200 s ago, and the second 175 s ago.
+        at(300)
+        #expect(renderer.prepare(voice: voice, token: 5, prewarm: false) == .cold)
+        render(5, text: "Test.")
+        renderer.stop(token: 5)
+        #expect(renderer.prepare(voice: voice, token: 6, prewarm: false) == .afterStop)
+        renderer.stop(token: 6)
+        at(306)
+        #expect(renderer.prepare(voice: voice, token: 7, prewarm: false) == .coldAfterStop)
+
+        // A voice the renderer no longer retains keeps no time, and a voice it never rendered has none.
+        #expect(renderer.keepWarmDue(for: voices[1]) == [])
+        renderer.retainVoices([])
+        #expect(renderer.keepWarmDue(for: voice) == [])
+    }
+
     private func installedVoices(count: Int) throws -> [SpeechVoice] {
         var seen = Set<String>()
         var voices: [SpeechVoice] = []
