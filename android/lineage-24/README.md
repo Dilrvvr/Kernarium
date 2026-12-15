@@ -264,7 +264,7 @@ Bluetooth is active only when the launch passes
 `androidboot.kernarium.bluetooth=1` (manifest boot option `bluetooth`), exposing
 Bluetooth LE central mode (GATT only; no pairing, classic Bluetooth, audio,
 SCO, or ISO). Without it no Bluetooth features, service, HAL, or Settings pages
-are active.
+are active. The application does not pass it.
 
 The stock `com.android.bt` APEX runs over vendor AIDL
 `IBluetoothHci/default` (`overlay/bluetooth/`, vsock port 5561, CID 2; wire in
@@ -722,7 +722,6 @@ OS partitions without retail capacity rounding.
 
 A guest instance directory holds `data.img`
 ([`darwin/device/block`](../../darwin/device/block/README.md)), `identity.json`
-and `identity.json.bluetooth`
 ([installation identity](../../darwin/device/block/README.md#installation-identity)),
 and `instance.json` (never the system disk). Every launcher implements the
 update rules in [`tools/android_instance.py`](../../tools/android_instance.py)

@@ -95,7 +95,6 @@ struct HomeView: View {
         .microphoneAccessAlert()
         .locationAccessAlert()
         .cameraAccessAlert()
-        .bluetoothAccessAlert()
         .rootWarningAlert()
         .rootSafeStartAlert()
         .virtualMachineAlerts()

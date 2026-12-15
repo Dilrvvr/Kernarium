@@ -13,11 +13,6 @@ public struct ReleaseBootOptions: Equatable, Sendable {
     /// "Start in safe mode" only then.
     public var safeMode: Bool
 
-    /// The release carries the guest's Bluetooth Low Energy support
-    /// (`androidboot.kernarium.bluetooth=1` starts it): the application offers
-    /// the Bluetooth switch only then.
-    public var bluetooth: Bool
-
     /// The release's framework takes the shape of the screen's edges at boot
     /// (`androidboot.kernarium.edges`, runtime API 53), so that the guest lays
     /// itself out in its final area from the first frame: the application
@@ -30,7 +25,6 @@ public struct ReleaseBootOptions: Equatable, Sendable {
 
     /// The names in android.boot_options.
     public static let safeModeName = "safe_mode"
-    public static let bluetoothName = "bluetooth"
     public static let edgesName = "edges"
     public static let clipboardName = "clipboard"
 
@@ -38,10 +32,9 @@ public struct ReleaseBootOptions: Equatable, Sendable {
     static let limit = 8
 
     public init(
-        safeMode: Bool = false, bluetooth: Bool = false, edges: Bool = false, clipboard: Bool = false
+        safeMode: Bool = false, edges: Bool = false, clipboard: Bool = false
     ) {
         self.safeMode = safeMode
-        self.bluetooth = bluetooth
         self.edges = edges
         self.clipboard = clipboard
     }
@@ -67,7 +60,7 @@ public struct ReleaseBootOptions: Equatable, Sendable {
             }
         }
         self.init(
-            safeMode: seen.contains(Self.safeModeName), bluetooth: seen.contains(Self.bluetoothName),
+            safeMode: seen.contains(Self.safeModeName),
             edges: seen.contains(Self.edgesName), clipboard: seen.contains(Self.clipboardName))
     }
 }

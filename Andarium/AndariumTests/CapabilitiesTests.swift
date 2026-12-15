@@ -227,26 +227,23 @@ struct CapabilitiesFlowTests {
 
     // MARK: The order of the rows
 
-    /// Location sits above Microphone, Camera follows Microphone, Bluetooth
-    /// follows Camera, Clipboard follows Bluetooth and Haptics comes last; the
-    /// section draws its rows in this order, which VoiceOver reads.
-    @Test func capabilitiesAreListedLocationMicrophoneCameraBluetoothClipboardHaptics() {
-        #expect(CapabilitiesSection.Row.allCases == [.location, .microphone, .camera, .bluetooth, .clipboard, .haptics])
+    /// Location sits above Microphone, Camera follows Microphone, Clipboard
+    /// follows Camera and Haptics comes last; the section draws its rows in
+    /// this order, which VoiceOver reads.
+    @Test func capabilitiesAreListedLocationMicrophoneCameraClipboardHaptics() {
+        #expect(CapabilitiesSection.Row.allCases == [.location, .microphone, .camera, .clipboard, .haptics])
         #expect(
-            CapabilitiesSection.rows(hapticsAvailable: true, bluetoothOffered: true)
-                == [.location, .microphone, .camera, .bluetooth, .haptics])
+            CapabilitiesSection.rows(hapticsAvailable: true)
+                == [.location, .microphone, .camera, .haptics])
         #expect(
-            CapabilitiesSection.rows(hapticsAvailable: true, bluetoothOffered: true, clipboardOffered: true)
-                == [.location, .microphone, .camera, .bluetooth, .clipboard, .haptics])
+            CapabilitiesSection.rows(hapticsAvailable: true, clipboardOffered: true)
+                == [.location, .microphone, .camera, .clipboard, .haptics])
     }
 
     /// An iPad, a Mac and the Simulator have no Taptic Engine: nothing to
     /// switch, so no row (and no disabled one).
     @Test func hapticsHasNoRowWithoutADeviceThatHasThem() {
-        #expect(CapabilitiesSection.rows(hapticsAvailable: false, bluetoothOffered: false) == [.location, .microphone, .camera])
-        #expect(
-            CapabilitiesSection.rows(hapticsAvailable: false, bluetoothOffered: true)
-                == [.location, .microphone, .camera, .bluetooth])
+        #expect(CapabilitiesSection.rows(hapticsAvailable: false) == [.location, .microphone, .camera])
         #expect(!setup().model.hapticsAvailable)
     }
 

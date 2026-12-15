@@ -1145,20 +1145,6 @@ final class AppModel {
     /// mode" only then. The device application reads it from the staged
     /// release; nothing else sets it.
     var rootSafeModeAvailable = false
-    /// Whether the launch offers Bluetooth LE for the guest
-    /// (`BluetoothLEAvailability`): off in every shipped build, on only where a
-    /// harness launch says so. Without it nothing shows the row or makes a
-    /// session, iOS is never asked, and the guest's stored switch is neither
-    /// read into behaviour nor changed.
-    var bluetoothLE = BluetoothLEAvailability.off
-    /// The build has Bluetooth for the guest and the release this copy carries
-    /// names it (`ReleaseBootOptions.bluetooth`). The device application reads
-    /// it from the staged release; a preview screen sets it.
-    var bluetoothReleaseOffers = false
-    /// Whether Bluetooth LE is offered here: the launch makes it available and
-    /// the build and release have it. Home shows the Bluetooth row, and the
-    /// feedback says where it stands, only then.
-    var bluetoothOffered: Bool { bluetoothLE.isOn && bluetoothReleaseOffers }
     /// The release this copy carries names the clipboard
     /// (`ReleaseBootOptions.clipboard`): only then has a run the bridge, and
     /// Home a Clipboard row. The device application reads it from the staged
@@ -1302,20 +1288,6 @@ final class AppModel {
     /// preview's system mode have one; a preview without it takes the access
     /// as given.
     @ObservationIgnored var camera: CameraController?
-    /// How far iOS lets Andarium use the device's Bluetooth, and `unavailable`
-    /// for a device that has none (the Simulator).
-    var bluetoothAccess = BluetoothAccess.unavailable
-    /// The person went to Settings to allow Bluetooth: when Andarium is active
-    /// again with access, the switch they tapped on turns on.
-    var bluetoothAwaitsSettings = false
-    /// The Bluetooth switch is on and iOS's question about it is on screen, or
-    /// about to be. A switch that is on while iOS has not been asked and no
-    /// question is under way is a choice made under access that has ended, and
-    /// it goes off.
-    private var bluetoothAsking = false
-    /// Asks iOS about Bluetooth. The device application has one; a preview
-    /// takes the access as given.
-    @ObservationIgnored var bluetooth: BluetoothController?
     /// Asks the runtime what a live camera session of this host holds out of
     /// the GPU's budget, for every budget the memory policy has
     /// (`MemoryPolicy.withCameraReserve`). The device application has one, and
@@ -2442,7 +2414,6 @@ final class AppModel {
     func bugReportWork() -> @MainActor (@escaping @Sendable (BusyUpdate) -> Void) async throws -> URL {
         let root = rootReportEntry()
         let location = locationReportEntry()
-        let bluetooth = driver?.bluetoothReportEntry()
         let entitlements = EntitlementReport.entry(host.memoryEntitlements)
         return { [driver, diagnosticsDirectory, metricKitDirectory, diagnosticsContainers, plays = playsBugReport] update in
             let file = if let driver, !plays {
@@ -2454,7 +2425,7 @@ final class AppModel {
             // Android's own report.
             if let diagnosticsDirectory {
                 let stalls = await driver?.guestStallFiles() ?? []
-                let guest = stalls + [root, location, bluetooth, entitlements].compactMap { $0 }
+                let guest = stalls + [root, location, entitlements].compactMap { $0 }
                 let earlierRun = driver?.retiredAnEarlierRun ?? false
                 _ = await Task.detached(priority: .userInitiated) {
                     BugReportAttachments.attach(
@@ -3606,100 +3577,6 @@ final class AppModel {
     /// turns on when Andarium is active again with access.
     func openCameraSettings() {
         cameraAwaitsSettings = cameraAccess.refuses
-        openSettings()
-    }
-
-    // MARK: Bluetooth
-
-    /// The Bluetooth switch as the screens show it: the guest's choice is on and
-    /// iOS lets Andarium use the radio, or has not been asked yet and the
-    /// question is under way. Access that was refused or taken away, or a
-    /// device without Bluetooth, shows it off.
-    var bluetoothShownOn: Bool {
-        guard bluetoothLE.isOn, guest?.bluetooth == true else { return false }
-        switch bluetoothAccess {
-        case .allowed: return true
-        case .notDetermined: return bluetoothAsking
-        case .unavailable, .restricted, .denied: return false
-        }
-    }
-
-    /// The Bluetooth switch. It exists on Home, so it can only change between
-    /// runs, and the start reads it. Turning it on asks iOS for access at once,
-    /// the first time. After a refusal there is nothing to ask: the person is
-    /// told why and, where Settings has the way out, offered Andarium's page
-    /// there.
-    func setBluetooth(_ on: Bool) {
-        // With Bluetooth LE not available nothing draws the row, and what the
-        // guest stored stays as it is for the version that offers it.
-        guard bluetoothLE.isOn, guest != nil else { return }
-        guard on else {
-            bluetoothAwaitsSettings = false
-            bluetoothAsking = false
-            guest?.bluetooth = false
-            persistNow()
-            return
-        }
-        switch bluetoothAccess {
-        case .unavailable:
-            return
-        case .restricted, .denied:
-            permissionPrompt = .bluetooth
-        case .notDetermined:
-            guest?.bluetooth = true
-            bluetoothAsking = true
-            persistNow()
-            // The controller asks iOS and reports the answer to
-            // `bluetoothAccessChanged`. A preview without one has no system
-            // prompt to show and takes it as given.
-            if let bluetooth { bluetooth.setOn(true) } else { bluetoothAccessChanged(.allowed) }
-        case .allowed:
-            guest?.bluetooth = true
-            persistNow()
-        }
-    }
-
-    /// iOS answered the Bluetooth question, or the person changed Andarium's
-    /// access in Settings. A refusal takes the choice back with it, and a
-    /// device without Bluetooth keeps it; access the person went to Settings to
-    /// give turns the switch they tapped on.
-    func bluetoothAccessChanged(_ access: BluetoothAccess) {
-        // Nothing reads iOS's access without the launch's value, and a stored
-        // switch is not taken back by an access nobody asked about.
-        guard bluetoothLE.isOn else { return }
-        bluetoothAccess = access
-        switch access {
-        case .unavailable:
-            // No Bluetooth to share is not a choice taken back: the row shows
-            // the switch off and disabled, and a start asks for nothing
-            // (`BluetoothStart`).
-            break
-        case .restricted, .denied:
-            if guest?.bluetooth == true {
-                guest?.bluetooth = false
-                persistNow()
-            }
-        case .allowed:
-            if bluetoothAwaitsSettings, guest != nil, guest?.bluetooth != true {
-                guest?.bluetooth = true
-                persistNow()
-            }
-        case .notDetermined:
-            if !bluetoothAsking, guest?.bluetooth == true {
-                guest?.bluetooth = false
-                persistNow()
-            }
-        }
-        if access != .notDetermined {
-            bluetoothAwaitsSettings = false
-            bluetoothAsking = false
-        }
-    }
-
-    /// The alert's Open Settings: for a refusal, the switch the person tapped
-    /// turns on when Andarium is active again with access.
-    func openBluetoothSettings() {
-        bluetoothAwaitsSettings = bluetoothAccess.refuses
         openSettings()
     }
 

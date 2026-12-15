@@ -472,15 +472,14 @@ class Fixture:
 
     @staticmethod
     def write_info(app: Path, **info: object) -> None:
-        """The application's Info.plist, as the build writes it: no profile link, the usage text of Bluetooth LE
-        and an executable that loads CoreBluetooth, which every archive carries. A test that names its own
-        executable writes it, and the Info.plist then names it."""
+        """The application's Info.plist, as the build writes it: no profile link and no Bluetooth usage text, and
+        an executable that loads nothing of Bluetooth. A test that names its own executable writes it, and the
+        Info.plist then names it."""
         with (app / "Info.plist").open("wb") as handle:
             plistlib.dump(
                 {
                     "CFBundleName": "Andarium",
                     "CFBundleExecutable": "Andarium",
-                    "NSBluetoothAlwaysUsageDescription": "Fixture text.",
                     **info,
                 },
                 handle,

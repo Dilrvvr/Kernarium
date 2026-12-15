@@ -48,10 +48,8 @@ if(UML_ANDROID_ADB_DEBUGGING_RELEASE AND TARGET uml-darwin-android17)
 endif()
 
 # Every installation's serial number and eth0 address (identity.json beside the
-# data disk, with the Bluetooth values in identity.json.bluetooth): the guest
-# reports the file's values, a reboot and a new launch keep them, an
-# installation of an earlier build gets its Bluetooth file and keeps its
-# identity file, and a second instance gets its own. It boots Android four times
+# data disk): the guest reports the file's values, a reboot and a new launch
+# keep them, and a second instance gets its own. It boots Android three times
 # with the macOS launcher, so it is opt-in: name the release under test.
 set(UML_ANDROID_INSTALLATION_IDENTITY_RELEASE
     ""
@@ -918,54 +916,6 @@ if(UML_ANDROID_GAMEPAD_RELEASE AND UML_ANDROID_GAMEPAD_PROBE_APK AND TARGET uml-
         PROCESSORS 4
         RESOURCE_GROUPS cpus:4
     )
-endif()
-
-# Bluetooth Low Energy in the guest (android/lineage-24/overlay/bluetooth and the
-# package's Bluetooth bridge): the runner starts andarium-bluetooth-probe, the
-# package's HCI controller and bridge over scripted peripherals, on the vsock
-# forward to the guest HAL's stream, and judges what the platform's own scanner
-# and GATT client see (scan records, the attribute tree, reads, writes, bursts,
-# notifications, indications, service changes, bonding, reconnects, Bluetooth
-# off and on, the Settings surfaces). android-bluetooth-absent boots the same
-# release without the boot argument and checks that no Bluetooth exists. Both
-# boot Android with the macOS launcher, so they are opt-in: name the release
-# under test and the probe application's APK
-# (tests/integration/android/bluetooth/build-apk.sh). The runner's memory mode
-# and the rows that need a debuggable image are run by hand.
-set(UML_ANDROID_BLUETOOTH_RELEASE
-    ""
-    CACHE PATH
-    "Installed Android release directory that the android-bluetooth tests boot"
-)
-set(UML_ANDROID_BLUETOOTH_PROBE_APK
-    ""
-    CACHE FILEPATH
-    "AndariumBluetoothProbe.apk that the android-bluetooth tests install"
-)
-if(
-    UML_ANDROID_BLUETOOTH_RELEASE
-    AND UML_ANDROID_BLUETOOTH_PROBE_APK
-    AND TARGET uml-darwin-android17
-)
-    foreach(mode IN ITEMS on absent)
-        set(test_name android-bluetooth)
-        if(mode STREQUAL "absent")
-            set(test_name android-bluetooth-absent)
-        endif()
-        uml_add_integration_test(
-            NAME ${test_name}
-            COMMAND ${Python3_EXECUTABLE}
-                ${CMAKE_CURRENT_SOURCE_DIR}/run_android_bluetooth.py
-                --release ${UML_ANDROID_BLUETOOTH_RELEASE}
-                --emulator $<TARGET_FILE:uml-darwin-android17>
-                --probe-apk ${UML_ANDROID_BLUETOOTH_PROBE_APK}
-                --mode ${mode}
-            LABELS guest;boot;android
-            TIMEOUT 3600
-            PROCESSORS 4
-            RESOURCE_GROUPS cpus:4
-        )
-    endforeach()
 endif()
 
 # What an NMEA listener is given when the host takes an approximate position back

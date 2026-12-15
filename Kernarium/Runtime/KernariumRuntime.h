@@ -18,8 +18,9 @@
  * 60 adds the x86-64 guest flavour; 61 adds the image boot request's
  * fields to the boot request; 62 adds set_memory_planning_limit at the
  * end of the table; 63 adds port forwarding; 64 adds the image data layout
- * to the boot request; 65 adds the image data layout mismatch result. */
-#define KERNARIUM_RUNTIME_API_VERSION 65U
+ * to the boot request; 65 adds the image data layout mismatch result;
+ * 66 takes the Bluetooth host option and the Bluetooth identity file away. */
+#define KERNARIUM_RUNTIME_API_VERSION 66U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -102,12 +103,6 @@ enum {
      * the display and the guest are what they have always been. The
      * statistics' display_refresh_hz says what the run was granted. */
     KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH = 1u << 3,
-    /* The application serves the guest a Bluetooth Low Energy controller
-     * (runtime API 48): it is the application's own, which the runtime neither
-     * starts nor reaches. The guest then declares Bluetooth Low Energy and runs
-     * its Bluetooth stack against that controller; without the bit it declares
-     * neither and starts no Bluetooth at all, as an image that has none does. */
-    KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH = 1u << 4,
     /* The application copies text between the guest's clipboard and the
      * device's (runtime API 59): it is the application's own, which the runtime
      * neither starts nor reaches. The guest's image then starts its clipboard
@@ -252,11 +247,9 @@ enum {
  * or a measurement wants. An Android guest otherwise has an identity of its
  * own: the runtime keeps a random serial number and a random eth0 address in
  * identity.json beside the data disk, made at the first start of a data disk
- * (and of an installation that has none), and gives them to the guest; the
- * file beside it, identity.json.bluetooth, keeps the Bluetooth address and salt
- * that the application's controller reads (runtime API 48), which no request
- * states and no guest argument carries. A request that states either value gets that one value, and the
- * file is neither read nor written. The other stays what the release and the
+ * (and of an installation that has none), and gives them to the guest. A
+ * request that states either value gets that one value, and the file is
+ * neither read nor written. The other stays what the release and the
  * user network have without an identity: a request that states only the address
  * gets the release's own fallback serial number, and one that states only the
  * serial number gets the user network's default eth0 address. The serial is 6 through 20 characters of A-Z a-z

@@ -456,16 +456,13 @@ class InstanceFiles(unittest.TestCase):
     def test_the_installation_identity_follows_the_data_disk(self) -> None:
         # What the emulator keeps beside the data disk (synthetic here): an update,
         # a retry, a restore and a start leave it, and a reset or a new data disk
-        # ends it, with what a cut-short write of it left. The Bluetooth values it
-        # keeps in the file beside it (its name starts with the identity file's)
-        # go the same way.
+        # ends it, with what a cut-short write of it left. A file an earlier app
+        # kept beside it (its name starts with the identity file's) goes the same
+        # way.
         content = (
             '{"ethernet_mac": "02:aa:bb:cc:dd:ee", "schema": 1, "serialno": "0123456789abcdef"}\n'
         )
-        bluetooth_content = (
-            '{"bluetooth_address": "0a:51:62:73:84:95", "bluetooth_salt": "' + "ab" * 32 + '", '
-            '"schema": 1, "serialno": "0123456789abcdef"}\n'
-        )
+        beside_content = '{"schema": 1, "serialno": "0123456789abcdef"}\n'
         with tempfile.TemporaryDirectory() as temporary:
             instance = Path(temporary) / "instance"
             first = release("rel-a", build=100, sha="a" * 64)
@@ -475,13 +472,13 @@ class InstanceFiles(unittest.TestCase):
             )
             (instance / "data.img").write_bytes(b"android data")
             identity = instance / android_instance.IDENTITY_FILE
-            bluetooth = instance / (android_instance.IDENTITY_FILE + ".bluetooth")
+            beside = instance / (android_instance.IDENTITY_FILE + ".earlier")
             identity.write_text(content, encoding="utf-8")
-            bluetooth.write_text(bluetooth_content, encoding="utf-8")
+            beside.write_text(beside_content, encoding="utf-8")
 
             def unchanged(step: str) -> None:
                 self.assertEqual(identity.read_text(encoding="utf-8"), content, step)
-                self.assertEqual(bluetooth.read_text(encoding="utf-8"), bluetooth_content, step)
+                self.assertEqual(beside.read_text(encoding="utf-8"), beside_content, step)
 
             def decide(rel, **flags):
                 state = android_instance.read_state(instance)
@@ -508,25 +505,25 @@ class InstanceFiles(unittest.TestCase):
 
             leftovers = [
                 instance / (android_instance.IDENTITY_FILE + ".tmp-123"),
-                instance / (android_instance.IDENTITY_FILE + ".bluetooth.tmp-124-0a1b2c3d"),
+                instance / (android_instance.IDENTITY_FILE + ".earlier.tmp-124-0a1b2c3d"),
             ]
             for leftover in leftovers:
                 leftover.write_text("half", encoding="utf-8")
             android_instance.apply(instance, second, decide(second, reset=True), now=lambda: NOW)
             self.assertFalse(
-                any(path.exists() for path in [identity, bluetooth, *leftovers]), "a reset"
+                any(path.exists() for path in [identity, beside, *leftovers]), "a reset"
             )
 
             (instance / "data.img").write_bytes(b"android data")
             identity.write_text(content, encoding="utf-8")
-            bluetooth.write_text(bluetooth_content, encoding="utf-8")
+            beside.write_text(beside_content, encoding="utf-8")
             leftovers[1].write_text("half", encoding="utf-8")
             (instance / "data.img").unlink()
             decision = decide(second)
             self.assertEqual(decision.action, "create")
             android_instance.apply(instance, second, decision, now=lambda: NOW)
             self.assertFalse(
-                any(path.exists() for path in [identity, bluetooth, leftovers[1]]),
+                any(path.exists() for path in [identity, beside, leftovers[1]]),
                 "a data disk that is gone",
             )
 

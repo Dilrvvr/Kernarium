@@ -32,11 +32,6 @@ public struct Guest: Equatable, Codable, Sendable {
     /// GNSS receiver. Off for a new guest and for one stored before the
     /// switch existed.
     public var location: Bool
-    /// The person's choice to share this device's Bluetooth Low Energy radio
-    /// with the guest (central role only), read when the guest starts and
-    /// never during a run. Off for a new guest and for one stored before the
-    /// switch existed.
-    public var bluetooth: Bool
     /// The person's choice to copy text between the guest's clipboard and this
     /// device's, read when the guest starts and never during a run, and only
     /// where automatic sync is offered (`ClipboardFeature`). Off for a new guest and for one stored before the
@@ -76,7 +71,7 @@ public struct Guest: Equatable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case cores, memoryMiB, capacityGiB, pendingCapacityGiB, microphone
-        case includeInBackups, location, haptics, camera, root, background, bluetooth, clipboard
+        case includeInBackups, location, haptics, camera, root, background, clipboard
         case portForwards, portForwardingOn, screenReader
     }
 
@@ -84,7 +79,7 @@ public struct Guest: Equatable, Codable, Sendable {
         cores: Int, memoryMiB: Int, capacityGiB: Int, pendingCapacityGiB: Int? = nil,
         microphone: Bool = false, includeInBackups: Bool = false,
         location: Bool = false, haptics: Bool = true, camera: Bool = false, root: RootState = RootState(),
-        background: BackgroundMode = .default, bluetooth: Bool = false, clipboard: Bool = false,
+        background: BackgroundMode = .default, clipboard: Bool = false,
         portForwards: [PortForward] = [], portForwardingOn: Bool = true, screenReader: ScreenReaderChoices = ScreenReaderChoices(),
         usedBytes: UInt64 = 0
     ) {
@@ -94,7 +89,6 @@ public struct Guest: Equatable, Codable, Sendable {
         self.pendingCapacityGiB = pendingCapacityGiB
         self.microphone = microphone
         self.location = location
-        self.bluetooth = bluetooth
         self.clipboard = clipboard
         self.haptics = haptics
         self.camera = camera
@@ -115,7 +109,6 @@ public struct Guest: Equatable, Codable, Sendable {
         pendingCapacityGiB = try values.decodeIfPresent(Int.self, forKey: .pendingCapacityGiB)
         microphone = try values.decode(Bool.self, forKey: .microphone)
         location = try values.decodeIfPresent(Bool.self, forKey: .location) ?? false
-        bluetooth = try values.decodeIfPresent(Bool.self, forKey: .bluetooth) ?? false
         clipboard = try values.decodeIfPresent(Bool.self, forKey: .clipboard) ?? false
         includeInBackups = try values.decode(Bool.self, forKey: .includeInBackups)
         haptics = try values.decodeIfPresent(Bool.self, forKey: .haptics) ?? true

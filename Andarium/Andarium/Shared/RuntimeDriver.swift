@@ -109,9 +109,6 @@ enum PermissionPrompt: Identifiable, Equatable {
     /// The location is refused, restricted, off or approximate; the words
     /// follow the access (`LocationWords.alert`).
     case location
-    /// Bluetooth is refused or restricted; the words follow the access
-    /// (`BluetoothWords.alert`).
-    case bluetooth
 
     var id: Self { self }
 }
@@ -203,9 +200,6 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     /// The guest kernel's counters that bear on a stall (`GuestProcFiles`), as
     /// entries for the bug report; empty when the guest cannot be read now.
     func guestStallFiles() async -> [BugReportArchive.Entry]
-    /// The bug report's words about Bluetooth (`BluetoothReport`); nil for a driver with no Bluetooth session in
-    /// this build, and for a run that made none.
-    func bluetoothReportEntry() -> BugReportArchive.Entry?
     /// Installs the app at `url`, which the caller can read, into the guest:
     /// an .apk, or a file that holds an app in parts (.apks, .xapk, .apkm).
     /// Its size is read once the file is in hand, since an iCloud file has
@@ -363,8 +357,6 @@ extension RuntimeDriver {
     func awaitAndroidReady(homeReached: Bool) async -> AndroidAppReadiness.Outcome { .timedOut }
     /// A driver with no guest to read adds nothing.
     func guestStallFiles() async -> [BugReportArchive.Entry] { [] }
-    /// A driver with no Bluetooth session, and a build that has none, says nothing of it.
-    func bluetoothReportEntry() -> BugReportArchive.Entry? { nil }
     /// A driver with no session record has nothing to tell.
     func setNetworkNotice(_ denial: NetworkDenial?) {}
     /// A driver with no thermal session tells Android nothing either way.
