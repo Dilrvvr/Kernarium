@@ -6,8 +6,9 @@ the first javac on PATH, and it is MINIMUM or newer. A test that finds no such
 JDK fails: a JAVA_HOME that does not hold one is not replaced by the PATH's, and
 nothing skips.
 
-A JDK chosen through JAVA_HOME also goes first on this process's PATH, so that
-code under test which runs keytool or jarsigner by name gets the same JDK.
+All of its tools come from one directory, the one that holds the compiler after
+following its links. That directory also goes first on this process's PATH, so
+that code under test which runs keytool or jarsigner by name gets the same JDK.
 """
 
 from __future__ import annotations
@@ -72,19 +73,19 @@ def locate() -> tuple[dict[str, str], str]:
         javac = shutil.which("javac")
         if javac is None:
             raise JdkUnavailable("JAVA_HOME is not set and there is no javac on PATH")
-        directory = os.path.dirname(os.path.abspath(javac))
         source = "the first javac on PATH"
     version = version_of(javac)
     if major_of(version) < MINIMUM:
         raise JdkUnavailable(f"found JDK {version} at {javac} ({source})")
+    # A directory of links may gather tools of several JDKs: the compiler's own siblings are one JDK's.
+    directory = os.path.dirname(os.path.realpath(javac))
     tools = {name: shutil.which(name, path=directory) for name in TOOLS}
     missing = [name for name, path in tools.items() if path is None]
     if missing:
         raise JdkUnavailable(f"the JDK at {directory} ({source}) has no {' or '.join(missing)}")
-    if home:
-        path = os.environ.get("PATH", os.defpath)
-        if path.split(os.pathsep)[0] != directory:
-            os.environ["PATH"] = directory + os.pathsep + path
+    path = os.environ.get("PATH", os.defpath)
+    if path.split(os.pathsep)[0] != directory:
+        os.environ["PATH"] = directory + os.pathsep + path
     return tools, version
 
 

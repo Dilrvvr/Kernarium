@@ -88,8 +88,8 @@ def jdk(
     return directory
 
 
-def run(command: list[str], path: Path, java_home: str | None) -> subprocess.CompletedProcess:
-    # PATH holds one fake JDK's bin, so the host's own JDK cannot reach the run.
+def run(command: list[str], path: Path | str, java_home: str | None) -> subprocess.CompletedProcess:
+    # PATH holds only fake directories, so the host's own JDK cannot reach the run.
     environment = {
         "PATH": str(path),
         "PYTHONDONTWRITEBYTECODE": "1",
@@ -177,25 +177,62 @@ def check_choice(base: Path) -> None:
     for label, (path, java_home, line) in accepted.items():
         expect(label, run([str(PREREQUISITE)], path, java_home), 0, line)
 
-    # Code under test calls keytool by name: it gets JAVA_HOME's, not the PATH's.
+
+def check_one_jdk(base: Path) -> None:
+    """Every tool is the chosen compiler's sibling, both as returned and as a bare name then resolves."""
+    chosen = jdk(base / "one/jdk/bin", 'echo "javac 21"')
+    other = jdk(base / "one/other/bin", 'echo "javac 11.0.32"')
+    # The signing tools of another JDK, earlier on PATH than the compiler's directory.
+    signers = jdk(base / "one/signers/bin", None, ("keytool", "jarsigner"))
+    # A directory of links that gathers the compiler of one JDK and the other tools of another.
+    links = base / "one/links/bin"
+    links.mkdir(parents=True)
+    for name in ("javac", "java", "keytool", "jarsigner"):
+        (links / name).symlink_to((chosen if name == "javac" else other) / name)
+    # For each tool: what find_jdk returns, and what code under test runs by its bare name.
     probe = (
         f"import sys; sys.path.insert(0, {str(HERE)!r}); import shutil, jdk_requirement; "
-        "jdk_requirement.find_jdk(); print(shutil.which('keytool'))"
+        "tools = jdk_requirement.find_jdk(); "
+        "[print(name, tools[name], shutil.which(name)) for name in jdk_requirement.TOOLS]"
     )
-    expect("keytool under JAVA_HOME", run(["-c", probe], old, str(new.parent)), 0, f"{new}/keytool")
-    expect("keytool without JAVA_HOME", run(["-c", probe], new, None), 0, f"{new}/keytool")
+    lines = tuple(
+        f"{name} {chosen}/{name} {chosen}/{name}\n"
+        for name in ("javac", "java", "keytool", "jarsigner")
+    )
+    cases = {
+        "signers earlier on PATH": (f"{signers}{os.pathsep}{chosen}", None),
+        "links to two JDKs on PATH": (str(links), None),
+        "JAVA_HOME of links to two JDKs": (str(other), str(links.parent)),
+        "JAVA_HOME before the PATH's signers": (str(signers), str(chosen.parent)),
+    }
+    for label, (path, java_home) in cases.items():
+        expect(label, run(["-c", probe], path, java_home), 0, *lines)
 
 
 def check_runners(base: Path) -> None:
-    """Every runner and row that needs a JDK fails on an old one: none skips, and none compiles."""
-    old = jdk(base / "runners/bin", 'echo "javac 11.0.32"')
+    """Every runner and row that needs a JDK fails where there is none it can use: none skips, and none compiles."""
+    hosts = {
+        "an old JDK": (
+            jdk(base / "runners/old/bin", 'echo "javac 11.0.32"'),
+            "found JDK 11.0.32",
+        ),
+        "no compiler": (
+            jdk(base / "runners/no-compiler/bin", None),
+            "there is no javac on PATH",
+        ),
+        "a JDK 17 without a signer": (
+            jdk(base / "runners/no-signer/bin", 'echo "javac 17"', ("java",)),
+            "has no keytool or jarsigner",
+        ),
+    }
     for test, (script, rows) in RUNNERS.items():
         for row in rows or (None,):
-            label = f"{test} {row or ''}".rstrip()
-            result = run([str(HERE / script), *((row,) if row else ())], old, None)
-            expect(label, result, 1, "need a JDK 17 or newer", "found JDK 11.0.32")
-            if (old / "ran").exists():
-                raise SystemExit(f"{label}: went on to run a tool of the refused JDK")
+            for host, (path, line) in hosts.items():
+                label = f"{test} {row or ''}".rstrip() + f" on {host}"
+                result = run([str(HERE / script), *((row,) if row else ())], path, None)
+                expect(label, result, 1, "need a JDK 17 or newer", line)
+                if (path / "ran").exists():
+                    raise SystemExit(f"{label}: went on to run a tool of the refused JDK")
 
 
 def check_registrations(ctest: str, build: Path) -> None:
@@ -226,6 +263,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="jdk-requirement-") as directory:
         base = Path(directory).resolve()
         check_choice(base)
+        check_one_jdk(base)
         check_runners(base)
     check_registrations(args.ctest, args.build_dir)
     print(

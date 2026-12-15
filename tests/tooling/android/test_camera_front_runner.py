@@ -7,8 +7,7 @@ run_android_camera_front.py boots a release with the synthetic phone whose front
 around, opens each camera through Camera API 1 with a probe application, and judges the orientation the
 framework states and the preview frame the application receives. The frames are drawn here as the synthetic
 camera draws its chart (marker row, ramp, slanted edge) and turned and mirrored by an independent rotation, so the
-chart reading is held to the eight views a frame can have. The package test skips where the host has no keytool
-and jarsigner.
+chart reading is held to the eight views a frame can have.
 """
 
 from __future__ import annotations
