@@ -58,8 +58,10 @@ whatever the other contexts have pending, and the requests behind it in the
 queue do not wait for it. A fence without the flag (a transfer, resource
 creation, an older kernel) is on the device timeline: it is held behind every
 earlier device-timeline fence that is still busy, and a request that carries
-one is not answered ahead of them. A Venus fence keeps the queue gate either
-way.
+one is not answered ahead of them. A request that fails after an older fence
+on its timeline is still pending is held the same way, so an answer never
+passes an older one; an answer held this way never asks the renderer. A Venus
+fence keeps the queue gate either way.
 
 ## Colour description
 

@@ -4029,9 +4029,12 @@ void aDestroyedContextsHeldFencesComplete()
     }
     require(!fences.takeCompletion(completion));
 
-    /* The surviving context's fence is still the renderer's to retire. */
+    /* The surviving context's fence is still the renderer's to retire. The
+     * fence that released the queue's order left with its context, and the
+     * surviving one had not spent a window of its own behind it: the
+     * commands behind it are ordered again. */
     require(!fences.empty());
-    require(fences.orderingRelaxed());
+    require(!fences.orderingRelaxed());
     dependencies.retireContextFence(surviving.header.contextId, 0, 42);
     fences.retire(now, status);
     require(fences.empty());

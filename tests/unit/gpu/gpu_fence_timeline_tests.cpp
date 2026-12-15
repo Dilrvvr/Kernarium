@@ -351,6 +351,199 @@ void ownTimelineFencesRetireOnTheirOwn()
     });
 }
 
+/* A submission whose command size runs past what was sent: the device refuses
+ * it before it takes a fence, and answers it, fence flag and all, at once. */
+[[nodiscard]] std::vector<std::uint8_t> refusedOwnTimelineSubmit(
+    std::uint32_t contextId,
+    std::uint64_t fenceId)
+{
+    auto bytes = ownTimelineSubmit(contextId, fenceId);
+    protocol::GpuSubmit3d submit {};
+    std::memcpy(&submit, bytes.data(), sizeof(submit));
+    submit.size = 4096;
+    std::memcpy(bytes.data(), &submit, sizeof(submit));
+    return bytes;
+}
+
+/* A fenced command that fails has no renderer fence to hold, and its answer
+ * would complete the older fences of its timeline for the guest. It is held
+ * behind them and delivered after them. A command of another timeline is not
+ * held: the ring of another context, or the device's timeline against a held
+ * fence on a ring of its own.
+ * Mutant: the server answers a fenced command that failed at once whatever
+ * it holds, or holds it behind every fence. */
+void aFailedFencedCommandAnswersBehindTheOlderFencesOfItsTimeline()
+{
+    const std::array<std::uint32_t, 2> virgl {3, 4};
+    /* The device's timeline: a submission for a context that is not there. */
+    withContexts(virgl, {}, [](auto& renderer, auto& guest, auto created) {
+        const auto held = guest.post(fencedSubmit(3, 7));
+        guest.kickControl();
+        awaitCondition([&] { return renderer.fencesCreated() == 1; });
+        const auto refused = guest.post(fencedSubmit(9, 8));
+        guest.kickControl();
+        letTheDeviceLookAtTheFences(renderer);
+        require(guest.controlUsed() == created,
+                "the answer to a failed fenced command reached the guest "
+                "ahead of an older fence on the device's timeline");
+        renderer.retireFences();
+        awaitCondition([&] { return guest.controlUsed() == created + 2; });
+        require(guest.controlUsedHead(created) == 2U * held &&
+                    guest.controlUsedHead(created + 1U) == 2U * refused,
+                "the failed command was not answered after the older fence");
+    });
+    /* The context's own ring. */
+    withContexts(virgl, {}, [](auto& renderer, auto& guest, auto created) {
+        const auto held = guest.post(ownTimelineSubmit(3, 7));
+        guest.kickControl();
+        awaitCondition([&] { return renderer.fencesCreated() == 1; });
+        const auto refused = guest.post(refusedOwnTimelineSubmit(3, 8));
+        guest.kickControl();
+        letTheDeviceLookAtTheFences(renderer);
+        require(guest.controlUsed() == created,
+                "the answer to a failed fenced command reached the guest "
+                "ahead of an older fence on its ring");
+        renderer.retireFences();
+        awaitCondition([&] { return guest.controlUsed() == created + 2; });
+        require(guest.controlUsedHead(created) == 2U * held &&
+                    guest.controlUsedHead(created + 1U) == 2U * refused,
+                "the failed command was not answered after the older fence");
+    });
+    /* Another ring: nothing on it is older. */
+    withContexts(virgl, {}, [](auto& renderer, auto& guest, auto created) {
+        const auto held = guest.post(ownTimelineSubmit(3, 7));
+        guest.kickControl();
+        awaitCondition([&] { return renderer.fencesCreated() == 1; });
+        const auto refused = guest.post(refusedOwnTimelineSubmit(4, 8));
+        guest.kickControl();
+        awaitCondition([&] { return guest.controlUsed() == created + 1; });
+        require(guest.controlUsedHead(created) == 2U * refused,
+                "a failed command waited for a fence of another ring");
+        renderer.retireFences();
+        awaitCondition([&] { return guest.controlUsed() == created + 2; });
+        require(guest.controlUsedHead(created + 1U) == 2U * held);
+    });
+}
+
+/* The held answer of a failed command waits for the fences before it on its
+ * timeline and for nothing else: it does not ask the renderer, leaves with
+ * the last of them, whether they retire or are given up on, and leaves with its
+ * context.
+ * Mutant: retire() lets an answered entry go at once, or asks the renderer
+ * about it. */
+void anAnsweredCommandLeavesWithTheFencesBeforeIt()
+{
+    DeferredFences fences;
+    auto now = DeferredFences::Clock::now();
+    protocol::GpuControlHeader header {};
+    header.type = static_cast<std::uint32_t>(GpuCommand::submit3d);
+    const DeferredFence device {.contextId = 3, .ringIndex = 0, .cookie = 1};
+    const DeferredFence deviceAnswer {.contextId = 9, .ringIndex = 0};
+    const DeferredFence ring {
+        .contextId = 4, .ringIndex = 1, .cookie = 1, .ownTimeline = true};
+    const DeferredFence ringAnswer {
+        .contextId = 4, .ringIndex = 1, .ownTimeline = true};
+    const DeferredFence otherRing {
+        .contextId = 4, .ringIndex = 2, .ownTimeline = true};
+
+    require(!fences.holdsFenceOn(deviceAnswer) && !fences.holdsFenceOn(ringAnswer));
+    fences.defer(1, header, {}, device, now);
+    fences.defer(2, header, {}, ring, now);
+    require(fences.holdsFenceOn(deviceAnswer) && fences.holdsFenceOn(ringAnswer));
+    require(!fences.holdsFenceOn(otherRing),
+            "a ring with no fence of its own was taken for held");
+    fences.deferAnswered(3, header, {}, deviceAnswer, now);
+    fences.deferAnswered(4, header, {}, ringAnswer, now);
+
+    std::vector<std::uint64_t> asked;
+    bool ringBusy = true;
+    bool deviceBusy = true;
+    const auto status = [&](const DeferredFence& fence) {
+        asked.push_back(fence.cookie);
+        require(fence.cookie != 0, "the renderer was asked about an answered command");
+        return (fence.contextId == 3 ? deviceBusy : ringBusy) ? EBUSY : 0;
+    };
+    DeferredFences::Completion completion;
+    fences.retire(now, status);
+    require(!fences.takeCompletion(completion),
+            "an answer was delivered while a fence before it was held");
+
+    ringBusy = false;
+    fences.retire(now, status);
+    require(fences.takeCompletion(completion) && completion.requestId == 2 &&
+                fences.takeCompletion(completion) && completion.requestId == 4,
+            "the ring's answer did not leave with the ring's fence");
+    require(!fences.takeCompletion(completion),
+            "the device timeline's answer left ahead of its fence");
+
+    deviceBusy = false;
+    fences.retire(now, status);
+    require(fences.takeCompletion(completion) && completion.requestId == 1 &&
+                fences.takeCompletion(completion) && completion.requestId == 3,
+            "the device timeline's answer did not follow its fence");
+    require(fences.empty() && !fences.gatesQueue() && !fences.holdsDeviceTimeline());
+
+    /* A fence that is given up on lets its answer go with it. */
+    const auto busy = [](const DeferredFence&) { return EBUSY; };
+    fences.defer(5, header, {}, device, now);
+    fences.deferAnswered(6, header, {}, deviceAnswer, now);
+    now += DeferredFences::maximumFenceWait;
+    fences.retire(now, busy);
+    require(!fences.takeCompletion(completion));
+    now += DeferredFences::maximumFenceWait;
+    fences.retire(now, busy);
+    require(fences.takeCompletion(completion) && completion.requestId == 5 &&
+                fences.takeCompletion(completion) && completion.requestId == 6,
+            "the answer did not leave with the fence that was given up on");
+
+    /* The context's end takes both. */
+    fences.defer(7, header, {}, ring, now);
+    fences.deferAnswered(8, header, {}, ringAnswer, now);
+    fences.forgetContext(4);
+    require(fences.takeCompletion(completion) && completion.requestId == 7 &&
+                fences.takeCompletion(completion) && completion.requestId == 8);
+    require(fences.empty() && !fences.holdsFenceOn(ringAnswer));
+}
+
+/* A fence that released the queue's order did so for as long as it is held:
+ * once it has left, fences that never spent a window of their own order the
+ * queue again.
+ * Mutant: the relaxation lasts until the last held command has completed. */
+void theQueueIsOrderedAgainOnceTheOverdueFenceHasLeft()
+{
+    using std::chrono::milliseconds;
+    DeferredFences fences;
+    auto now = DeferredFences::Clock::now();
+    protocol::GpuControlHeader header {};
+    header.type = static_cast<std::uint32_t>(GpuCommand::submit3d);
+    const DeferredFence stuck {
+        .contextId = 3, .ringIndex = 1, .cookie = 1, .ownTimeline = true};
+    const DeferredFence later {
+        .contextId = 4, .ringIndex = 1, .cookie = 1, .ownTimeline = true};
+    const auto busy = [](const DeferredFence&) { return EBUSY; };
+    fences.defer(1, header, {}, stuck, now);
+    now += DeferredFences::maximumFenceWait;
+    fences.retire(now, busy);
+    require(fences.orderingRelaxed());
+
+    /* A fence that comes later, which has its own windows ahead of it. */
+    const auto half =
+        std::chrono::duration_cast<milliseconds>(DeferredFences::maximumFenceWait) / 2;
+    now += half;
+    fences.defer(2, header, {}, later, now);
+    fences.retire(now, busy);
+    require(fences.orderingRelaxed(), "the overdue fence's release ended while it was held");
+
+    now += half + milliseconds {1};
+    fences.retire(now, busy);
+    DeferredFences::Completion completion;
+    require(fences.takeCompletion(completion) && completion.requestId == 1,
+            "the overdue fence did not leave after its second window");
+    require(!fences.empty());
+    require(!fences.orderingRelaxed(),
+            "the queue stayed unordered for a fence that spent no window");
+}
+
 } // namespace
 } // namespace uml::gpu::testing
 
@@ -370,6 +563,9 @@ int main(int argc, char** argv)
         {"own-timeline-not-held-behind-device", aFenceOnItsOwnTimelineIsNotHeldBehindTheDeviceTimeline},
         {"fenced-answer-waits-behind-device-timeline", aFencedAnswerWaitsBehindDeviceTimelineFences},
         {"own-timeline-fences-retire-on-their-own", ownTimelineFencesRetireOnTheirOwn},
+        {"failed-fenced-answer-waits", aFailedFencedCommandAnswersBehindTheOlderFencesOfItsTimeline},
+        {"answered-leaves-with-fences-before", anAnsweredCommandLeavesWithTheFencesBeforeIt},
+        {"queue-ordered-again", theQueueIsOrderedAgainOnceTheOverdueFenceHasLeft},
     };
     try {
         for (const auto& test : cases) {

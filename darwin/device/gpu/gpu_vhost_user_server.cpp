@@ -341,7 +341,15 @@ public:
             fencesDeviceTimeline(cursorQueue, request)) {
             return {.action = uml::virtio::VhostUserQueueAction::retry};
         }
-        if (mayDefer && fences_.full())
+        /* A fenced command answers on its timeline whether or not the
+         * renderer takes its fence, and an answer that goes ahead of an
+         * older held fence on the timeline completes that fence for the
+         * guest. A command that fails has no fence to hold, so its answer is
+         * held in the fence's place. */
+        const auto timeline = fenceTimelineOf(cursorQueue, request);
+        const bool answerOrdered =
+            timeline && fences_.holdsFenceOn(*timeline);
+        if ((mayDefer || answerOrdered) && fences_.full())
             return {.action = uml::virtio::VhostUserQueueAction::retry};
         /* Holding the command once the device has run it must not fail. */
         if (mayDefer)
@@ -383,6 +391,16 @@ public:
                 *result.fence,
                 DeferredFences::Clock::now());
         }
+        bool answerHeld = false;
+        if (!result.fence && answerOrdered && fences_.holdsFenceOn(*timeline)) {
+            fences_.deferAnswered(
+                requestId,
+                loadUnaligned<protocol::GpuControlHeader>(request.data()),
+                std::move(result.response),
+                *timeline,
+                DeferredFences::Clock::now());
+            answerHeld = true;
+        }
         if (handedWork && !fences_.empty()) {
             /* The poll starts once the fence is held: a timer armed before
              * the device ran the command would spend its first interval on
@@ -397,7 +415,7 @@ public:
             else
                 armPoll(fences_.nextPollMicroseconds());
         }
-        if (result.fence) {
+        if (result.fence || answerHeld) {
             armIdleTrimTimer();
             return {.action = uml::virtio::VhostUserQueueAction::defer};
         }
@@ -1235,6 +1253,27 @@ private:
             loadUnaligned<protocol::GpuControlHeader>(request.data());
         return (header.flags & protocol::gpuFlagFence) != 0 &&
             (header.flags & protocol::gpuFlagInfoRingIndex) == 0;
+    }
+
+    /* The timeline the request's fence completes on, from its header: the
+     * device's, or the ring of its context. Empty for a command with no
+     * fence. */
+    [[nodiscard]] static std::optional<DeferredFence> fenceTimelineOf(
+        bool cursorQueue,
+        std::span<const std::uint8_t> request) noexcept
+    {
+        if (cursorQueue || request.size() < sizeof(protocol::GpuControlHeader))
+            return std::nullopt;
+        const auto header =
+            loadUnaligned<protocol::GpuControlHeader>(request.data());
+        if ((header.flags & protocol::gpuFlagFence) == 0)
+            return std::nullopt;
+        const bool own = (header.flags & protocol::gpuFlagInfoRingIndex) != 0;
+        return DeferredFence {
+            .contextId = header.contextId,
+            .ringIndex = own ? static_cast<std::uint32_t>(header.ringIndex) : 0U,
+            .ownTimeline = own,
+        };
     }
 
     [[nodiscard]] bool canDeferFence(
