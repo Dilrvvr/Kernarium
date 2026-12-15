@@ -206,7 +206,7 @@ struct SpeechPolicyTests {
         #expect(SpeechVoices.language(of: "zh-HK") == "yue")
         #expect(SpeechVoices.language(of: "yue_HK") == "yue")
         #expect(SpeechVoices.language(of: "en-US") == "en")
-        #expect(SpeechVoices.language(of: "") == "")
+        #expect(SpeechVoices.language(of: "").isEmpty)
     }
 
     @Test func advertisedTagsAreReducedAndBounded() {

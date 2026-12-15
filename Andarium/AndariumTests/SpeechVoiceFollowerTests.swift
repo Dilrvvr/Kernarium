@@ -63,10 +63,10 @@ final class FollowerRig {
     init(chosen: String, timeout: Duration = .seconds(3)) {
         synth = VoiceOverSynthesizer(chosen: chosen)
         follower = SpeechVoiceFollower(environment: .init(
-            makeSynthesizer: { [synth] in synth }, voiceOverRunning: { [unowned self] in self.running },
-            phoneLanguage: { [unowned self] in self.phoneLanguage }, sleep: { _ in }, renderTimeout: timeout,
+            makeSynthesizer: { [synth] in synth }, voiceOverRunning: { [weak self] in self?.running ?? false },
+            phoneLanguage: { [weak self] in self?.phoneLanguage ?? "" }, sleep: { _ in }, renderTimeout: timeout,
             utterance: VoiceOverSynthesizer.utterance))
-        follower.onChange = { [unowned self] in self.changes.append($0) }
+        follower.onChange = { [weak self] in self?.changes.append($0) }
     }
 }
 
