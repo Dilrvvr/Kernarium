@@ -11,17 +11,26 @@ public enum AdbBindScope: Equatable, Hashable, Sendable, CaseIterable {
     case allInterfaces
 }
 
-/// ADB over the network: a listener on the device's network addresses whose
-/// every accepted connection is joined to a fresh stream to the guest's adbd.
-/// The bridge copies bytes both ways and understands none of them, so the
-/// guest's adbd does the authentication, and a client whose key the guest
-/// does not know gets the guest's own prompt.
+/// ADB over the network: a listener on the device's network addresses, or on
+/// the loopback address alone (`setBindScope`), whose every accepted
+/// connection is joined to a fresh stream to the guest's adbd.
+///
+/// Without a signer, as in a normal session, the bridge copies bytes both ways
+/// and understands none of them, so the guest's adbd does the authentication,
+/// and a client whose key the guest does not know gets the guest's own prompt.
+/// With one (`setGuestSigner`), as in Recovery, which shows no prompt, it
+/// completes the handshake with the guest first, reading whole ADB messages of
+/// at most `AdbWire.maxData` bytes of payload and answering the guest's
+/// challenge with that key, and copies bytes from then on. It asks no client
+/// who it is, so whatever reaches the listener is served; the scope chooses
+/// what can reach it.
 ///
 /// Every connection has two threads, one for each direction. A thread waits
 /// until its source can be read, reads one block, and writes it, waiting
 /// until the sink can take the rest. A slow side therefore holds back its
 /// sender through the socket buffers (TCP's window; the vsock device's
-/// credit), and nothing is buffered beyond one 64 KiB block per direction.
+/// credit), and, while copying, nothing is buffered beyond one 64 KiB block
+/// per direction.
 /// Every wait also watches a pipe of the connection's own, which is how a
 /// stop or a failure ends both threads at once: on Darwin, `shutdown` does
 /// nothing to a TCP socket whose peer has already closed its end, so it
@@ -157,7 +166,8 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     /// active) must not do it before the report, which paces the reopens.
     public var isListening: Bool { lock.withLock { running && (listening || reportPending) } }
 
-    /// Binds the listener on every IPv4 address and starts accepting. Returns
+    /// Binds the listener as `setBindScope` chose (every IPv4 address unless it
+    /// chose the loopback one) and starts accepting. Returns
     /// the port bound. Throws `AdbError.io(EADDRINUSE)` when another
     /// listener holds the port. Starting a listening bridge changes nothing;
     /// starting one whose listener ended on its own opens a new listener on

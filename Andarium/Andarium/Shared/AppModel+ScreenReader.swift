@@ -22,7 +22,7 @@ protocol ScreenReaderStandIn: AnyObject {
 /// action: the switch in Settings or Turn On on the card.
 extension AppModel {
     /// Whether the session offers the screen reader: a normal run, whose
-    /// Android the runtime's adb channel reaches. Recovery has none.
+    /// Android the runtime's adb channel reaches. Recovery runs no Android.
     var offersScreenReader: Bool {
         guard capabilities.screenReader, case .running(.normal) = phase else { return false }
         return true

@@ -585,7 +585,8 @@ authorized via `android_adb_public_key`.
   to fresh vsock streams while foregrounded. In a normal session the bytes are
   relayed raw and guest `adbd` handles authentication; in Recovery, which shows
   no prompt, the listener is on the loopback address unless the local network
-  is chosen, and the bridge authenticates to the guest with the app's key.
+  is chosen, and the bridge authenticates to the guest with the app's key, so it
+  serves any client that reaches it.
 - **Port forwarding.** Settings > Developer > Port forwarding keeps up to 16
   forwards from a TCP, UDP or TCP and UDP port on this device to a port in
   Android, each optionally open to other devices. The guest record's

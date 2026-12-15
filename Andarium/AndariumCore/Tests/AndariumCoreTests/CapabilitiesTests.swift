@@ -24,7 +24,7 @@ struct CapabilitiesTests {
     @Test func installApkIsOfferedInANormalSessionOfARuntimeThatInstalls() {
         let installs = Capabilities.device
         #expect(installs.offersApkInstall(in: .normal))
-        // Recovery runs no adb.
+        // Recovery installs no apps.
         #expect(!installs.offersApkInstall(in: .recovery))
         var without = installs
         without.apkInstall = false

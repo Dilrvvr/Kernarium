@@ -11,7 +11,8 @@ import UniformTypeIdentifiers
 /// points), watch the stats, set how far the closed side keys fade when left
 /// alone, connect a computer with adb, make a bug report,
 /// turn Android's screen reader on and off and, last, choose what
-/// Android does when they leave (its own Background section). An operation on
+/// Android does when they leave (its own Background section). In Recovery it
+/// offers its own controls and log, the stats and adb. An operation on
 /// the guest dismisses Settings and shows the full-screen progress, and then how
 /// it ended. It opens at half height, or at the full height, and while
 /// VoiceOver runs it has the full height alone.
