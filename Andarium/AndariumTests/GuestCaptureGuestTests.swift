@@ -26,9 +26,53 @@ import UIKit
 /// Send feedback made before the runtime made the picture) and, where the
 /// view and the guest are the same size, the guest's own codes. The guest
 /// keeps moving between captures, so the codes are compared outside the pixels
-/// that changed in any of the run's pictures.
+/// that changed in any of the run's pictures. The main thread keeps running
+/// while a capture is made: a 2 ms timer on the main queue is read over each
+/// capture's wait, and its longest gap is printed beside an idle one.
 @MainActor
 struct GuestCaptureGuestTests {
+    /// The longest time the main queue goes without running a 2 ms timer, over a stretch of awaits.
+    private final class MainQueueHeartbeat {
+        private var timer: DispatchSourceTimer?
+        private var last = ContinuousClock.now
+        private var armed = false
+        private var longest = Duration.zero
+
+        init() {
+            let timer = DispatchSource.makeTimerSource(queue: .main)
+            timer.schedule(deadline: .now(), repeating: .milliseconds(2), leeway: .microseconds(200))
+            timer.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.tick() } }
+            timer.resume()
+            self.timer = timer
+        }
+
+        func stop() {
+            timer?.cancel()
+            timer = nil
+        }
+
+        private func tick() {
+            let now = ContinuousClock.now
+            if armed { longest = max(longest, now - last) }
+            last = now
+        }
+
+        /// What `body` gave, and the longest gap between the timer's runs while it awaited.
+        func during<T>(_ body: () async -> T) async -> (T, Duration) {
+            last = .now
+            longest = .zero
+            armed = true
+            let result = await body()
+            longest = max(longest, ContinuousClock.now - last)
+            armed = false
+            return (result, longest)
+        }
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Double {
+        Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15
+    }
+
     /// Two pictures' pixels as 8-bit sRGB RGBA, however each file is tagged.
     private struct Pixels {
         let width: Int
@@ -117,6 +161,10 @@ struct GuestCaptureGuestTests {
             // The home screen has drawn and settled.
             try await Task.sleep(for: .seconds(20))
             let drawable = view.drawableSize
+            let heartbeat = MainQueueHeartbeat()
+            defer { heartbeat.stop() }
+            let (_, idle) = await heartbeat.during { try? await Task.sleep(for: .seconds(2)) }
+            var longestGap = Duration.zero
 
             // The guest keeps moving between two captures, however still its screen looks. Each round makes the
             // runtime's two pictures and the view's render, then the first picture again. The pixels that changed
@@ -127,12 +175,16 @@ struct GuestCaptureGuestTests {
             var againstScanout = [[Bool]]()
             var againstView = [[Bool]]()
             for round in 0..<10 {
-                let made = try #require(await runtime.captureGuestDisplay(), "the runtime made no picture")
-                let guest = try #require(
-                    await GuestFrameCapture.picture(geometry: UInt32(KERNARIUM_RUNTIME_CAPTURE_SCANOUT)),
-                    "the runtime made no scanout picture")
+                let (madePicture, firstGap) = await heartbeat.during { await runtime.captureGuestDisplay() }
+                let made = try #require(madePicture, "the runtime made no picture")
+                let (guestPicture, secondGap) = await heartbeat.during {
+                    await GuestFrameCapture.picture(geometry: UInt32(KERNARIUM_RUNTIME_CAPTURE_SCANOUT))
+                }
+                let guest = try #require(guestPicture, "the runtime made no scanout picture")
                 let rendered = viewHierarchyRender(of: view, drawable: drawable)
-                let again = try #require(await runtime.captureGuestDisplay(), "the runtime made no second picture")
+                let (againPicture, thirdGap) = await heartbeat.during { await runtime.captureGuestDisplay() }
+                let again = try #require(againPicture, "the runtime made no second picture")
+                longestGap = max(longestGap, firstGap, secondGap, thirdGap)
 
                 let (image, presented) = try decode(made)
                 let (_, scanout) = try decode(guest)
@@ -166,6 +218,8 @@ struct GuestCaptureGuestTests {
             let scanouts = againstScanout.map(outside)
             let views = againstView.map(outside)
             print("CAPTURE: \(movingPixels) of \(moving.count) pixels moved; outside them, per round, differ from the scanout \(scanouts) and from the view's render \(views)")
+            print("CAPTURE: main queue's longest gap while a capture awaited \(Self.milliseconds(longestGap)) ms, idle \(Self.milliseconds(idle)) ms (a 2 ms timer on the main queue)")
+            #expect(longestGap < .milliseconds(500), "a capture held the main thread")
             #expect(movingPixels < moving.count / 100, "the guest's screen moved too much to compare")
             #expect(scanouts.min() == 0, "the picture never held the guest's own codes outside the moving pixels")
             #expect(views.min() == 0, "the picture never held the view's codes outside the moving pixels")

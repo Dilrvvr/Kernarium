@@ -33,12 +33,18 @@ nonisolated enum GuestFrameCapture {
         await picture(geometry: UInt32(KERNARIUM_RUNTIME_CAPTURE_PRESENTED))
     }
 
-    /// The picture of `geometry` (`KERNARIUM_RUNTIME_CAPTURE_*`). The runtime calls back exactly once, and ends a
-    /// capture it cannot finish itself, so this does not wait for ever.
-    static func picture(geometry: UInt32) async -> Data? {
+    /// The runtime's entry, which a test replaces.
+    typealias Start = (UInt32, kernarium_runtime_capture_callback?, UnsafeMutableRawPointer?) -> Int32
+
+    /// The picture of `geometry` (`KERNARIUM_RUNTIME_CAPTURE_*`). The runtime calls back exactly once, on a thread
+    /// of its own, and ends a capture it cannot finish itself, so this does not wait for ever. The callback may
+    /// run before the entry has returned here, so its context is ready before the entry is called.
+    static func picture(
+        geometry: UInt32, start: Start = kernarium_runtime_loader_capture_guest_frame
+    ) async -> Data? {
         await withCheckedContinuation { continuation in
             let pending = Unmanaged.passRetained(Pending(continuation))
-            let started = kernarium_runtime_loader_capture_guest_frame(
+            let started = start(
                 geometry,
                 { context, capture in
                     // A C function pointer captures nothing, so the file's reader is named in full.
