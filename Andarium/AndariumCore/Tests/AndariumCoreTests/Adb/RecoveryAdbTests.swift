@@ -353,7 +353,8 @@ struct RecoveryAdbTests {
                     + "memory at 1700000100 footprint 536870912 peak 1073741824 available 268435456\n"
                     + "kernel-output\n_key=QAAAABBBBBCCCCCDDDD== tail\ninit: starting recovery\n"))
         let system = SystemInfo(
-            version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1.0 (1)")
+            version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages",
+            appVersion: "1.0 (1)")
         let report = RecoveryLogReport.text(
             appVersion: "1.0", system: system,
             sessionRecord: RecoveryLogReport.sessionSection(record), guestLogs: RecoveryGuestLogs())
@@ -370,7 +371,8 @@ struct RecoveryAdbTests {
     /// A file that lacks Recovery's part says why it does, and names Apply from ADB only when that is so.
     @Test func recoveryLogSaysWhyItLacksTheGuestsPart() {
         let system = SystemInfo(
-            version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1.0 (1)")
+            version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages",
+            appVersion: "1.0 (1)")
         func report(_ logs: RecoveryGuestLogs) -> String {
             RecoveryLogReport.text(appVersion: "1.0", system: system, sessionRecord: nil, guestLogs: logs)
         }

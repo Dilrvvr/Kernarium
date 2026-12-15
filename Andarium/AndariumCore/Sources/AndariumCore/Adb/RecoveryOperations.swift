@@ -174,11 +174,12 @@ public enum RecoveryLogReport {
         }
 
         // What a missing part says: the cause known, or that Recovery had nothing there.
-        let missing = switch guestLogs.unavailable {
-        case .sideload: "(unavailable: Recovery is in Apply from ADB mode)"
-        case .noAnswer: "(unavailable: Recovery's logs could not be read over adb)"
-        case nil: "(empty or missing in Recovery)"
-        }
+        let missing =
+            switch guestLogs.unavailable {
+            case .sideload: "(unavailable: Recovery is in Apply from ADB mode)"
+            case .noAnswer: "(unavailable: Recovery's logs could not be read over adb)"
+            case nil: "(empty or missing in Recovery)"
+            }
 
         sections.append("""
             == Kernel Command Line ==
