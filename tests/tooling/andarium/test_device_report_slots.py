@@ -29,6 +29,7 @@ import io
 import json
 import os
 import pathlib
+import plistlib  # noqa: E402
 import re
 import stat
 import subprocess
@@ -480,10 +481,10 @@ class SlotTests(Scratch):
         store = FakeStore(names)
         slots = self.ensure(store)
         self.assertEqual(store.held, [])
-        self.assertEqual(slots.moved, 54)
+        self.assertEqual(slots.remaining, 0)
         self.assertEqual(slots.short, ["JetsamEvent"])
         self.assertIn("JetsamEvent 25 -> 0, Kernarium crash 4 -> 0", self.lines[0])
-        self.assertIn(f"moved the whole store (54 reports) to {self.root / 'moved'}", self.lines[0])
+        self.assertIn(f"moved the whole store (54 files) to {self.root / 'moved'}", self.lines[0])
 
     def test_a_short_crash_kind_alone_also_moves_the_whole_store(self) -> None:
         store = FakeStore(invent("JetsamEvent", 2) + invent("Andarium", 23))
@@ -660,7 +661,83 @@ class SlotTests(Scratch):
         slots = self.ensure(store, dry_run=True)
         self.assertEqual(store.calls, ["listing"])
         self.assertEqual(sorted(slots.short), ["JetsamEvent", "Kernarium"])
-        self.assertIn("would move the whole store (46 reports)", self.lines[0])
+        self.assertIn("would move the whole store (46 files)", self.lines[0])
+
+    SPIN = RepeatedPathTests.SPIN
+
+    def test_leaving_flags_a_count_that_leaves_files_out(self) -> None:
+        # Twenty reports and two files that name the kind and cannot be
+        # counted: the count is a minimum, and the line says so.
+        store = FakeStore(invent("JetsamEvent", 20) + ["JetsamEvent-2026-01-01.ips"] * 2)
+        slots = self.ensure(store, leave=True)
+        self.assertEqual(store.calls, ["listing"])
+        self.assertEqual(slots.unparsed, 2)
+        self.assertEqual(slots.short, [])
+        self.assertIn("JetsamEvent 20 -> 20", self.lines[0])
+        self.assertIn("2 files named for these kinds cannot be counted", self.lines[0])
+        self.assertIn("each count is a minimum", self.lines[0])
+        self.assertNotIn("nothing to move", self.lines[0])
+        # A kind that is known to be short stays short beside the warning.
+        self.lines.clear()
+        store = FakeStore(invent("JetsamEvent", 25) + ["JetsamEvent-2026-01-01.ips"])
+        slots = self.ensure(store, leave=True)
+        self.assertEqual(slots.short, ["JetsamEvent"])
+        self.assertIn("left in place, short: JetsamEvent", self.lines[0])
+        self.assertIn("1 files named for these kinds cannot be counted", self.lines[0])
+        # Without the opt-out the same listing is still refused.
+        with self.assertRaisesRegex(ios_device.DeviceError, "cannot be counted"):
+            self.ensure(FakeStore(invent("JetsamEvent", 20) + ["JetsamEvent-2026-01-01.ips"]))
+
+    def test_a_dry_run_does_not_predict_a_move_that_files_sharing_a_path_refuse(self) -> None:
+        store = FakeStore(invent("JetsamEvent", 21) + [self.SPIN, self.SPIN])
+        slots = self.ensure(store, dry_run=True)
+        self.assertEqual(store.calls, ["listing"])
+        self.assertTrue(slots.collides)
+        self.assertIn("would not move the store: two files would share a path", self.lines[0])
+        self.assertNotIn("would move the whole store", self.lines[0])
+        # A name that differs by case or normalization only is the same path here.
+        self.lines.clear()
+        store = FakeStore(invent("JetsamEvent", 21) + ["A/x.txt", "a/X.txt"])
+        self.ensure(store, dry_run=True)
+        self.assertIn("would not move the store: two files would share a path", self.lines[0])
+        # With no collision the total counts files, not reports.
+        self.lines.clear()
+        self.ensure(FakeStore(invent("JetsamEvent", 21) + [self.SPIN]), dry_run=True)
+        self.assertIn("would move the whole store (22 files)", self.lines[0])
+
+    def test_a_move_the_files_sharing_a_path_refuse_prepares_nothing(self) -> None:
+        store = FakeStore(invent("JetsamEvent", 21) + [self.SPIN, self.SPIN])
+        with self.assertRaisesRegex(ios_device.DeviceError, "two files would share a path"):
+            self.ensure(store)
+        self.assertEqual(store.calls, ["listing"])
+        self.assertFalse((self.root / "moved").exists())
+        self.assertIn("could not move them", self.lines[0])
+
+    def test_the_refusal_does_not_advise_a_move_that_would_refuse(self) -> None:
+        store = FakeStore(invent("JetsamEvent", 21) + [self.SPIN, self.SPIN])
+        with self.assertRaises(reports.ReportsShort) as caught:
+            self.ensure(store, move=False)
+        message = str(caught.exception)
+        self.assertIn("--move-device-reports would refuse: two files would share a path", message)
+        self.assertNotIn("empties it first", message)
+        self.assertEqual(store.calls, ["listing"])
+        # With none sharing a path it is the advice it was.
+        with self.assertRaises(reports.ReportsShort) as caught:
+            self.ensure(FakeStore(invent("JetsamEvent", 21) + [self.SPIN]), move=False)
+        self.assertIn("--move-device-reports empties it first", str(caught.exception))
+
+    def test_files_that_remain_are_not_called_a_whole_store_moved(self) -> None:
+        # Two files are listed after the removal, so the number moved is not
+        # the difference of the two lists (a file may have arrived).
+        store = FakeStore(invent("JetsamEvent", 21), leftovers=[self.SPIN, self.SPIN])
+        slots = self.ensure(store)
+        self.assertEqual(slots.remaining, 2)
+        self.assertEqual(slots.after["JetsamEvent"], 0)
+        self.assertIn(
+            f"moved the store to {self.root / 'moved'}: 21 files before, 2 after", self.lines[0]
+        )
+        self.assertNotIn("whole store", self.lines[0])
+        self.assertNotIn("19", self.lines[0])
 
     def test_no_report_name_is_ever_printed(self) -> None:
         names = invent("JetsamEvent", 25) + invent("Kernarium", 6)
@@ -737,7 +814,7 @@ class CountOnlyTests(Scratch):
         self.assertFalse(slots.refused)
         self.assertEqual(store.calls, ["listing"])
         slots = self.ensure(store, move=True)
-        self.assertEqual(slots.moved, 25)
+        self.assertEqual(slots.remaining, 0)
         self.assertEqual(store.held, [])
         self.assertIn("moved the whole store", self.lines[-1])
 
@@ -1023,7 +1100,7 @@ class DeviceStoreTests(Scratch):
         )
         self.assertEqual(copied, sorted(names))
         self.assertEqual(tools.held(), [])
-        self.assertIn("moved the whole store (26 reports)", self.lines[0])
+        self.assertIn("moved the whole store (26 files)", self.lines[0])
 
     def test_no_command_follows_one_the_caller_refuses(self) -> None:
         class Refused(Exception):
@@ -1353,6 +1430,24 @@ class CommandLineTests(Scratch):
         self.assertEqual(status, 1)
         self.assertIn("not counted", text)
 
+    def test_an_incomplete_count_under_leave_does_not_exit_0(self) -> None:
+        odd = ["JetsamEvent-2026-01-01.ips"] * 2
+        status, text = self.run_main(
+            FakeStore(invent("JetsamEvent", 20) + odd), "--leave-device-reports"
+        )
+        self.assertEqual(status, 1)
+        self.assertIn("2 files named for these kinds cannot be counted", text)
+        self.assertNotIn("nothing to move", text)
+        # A kind known to be short is still reported as short.
+        status, text = self.run_main(
+            FakeStore(invent("JetsamEvent", 25) + odd), "--leave-device-reports"
+        )
+        self.assertEqual(status, reports.EXIT_REPORTS_SHORT)
+        self.assertIn("cannot be counted", text)
+        # A complete count under the same option is still 0.
+        status, _ = self.run_main(FakeStore(invent("JetsamEvent", 20)), "--leave-device-reports")
+        self.assertEqual(status, 0)
+
     def test_a_failure_exits_1_and_repeats_no_name(self) -> None:
         status, text = self.run_main(
             FakeStore(invent("JetsamEvent", 25), removes=False), "--move-device-reports"
@@ -1447,6 +1542,7 @@ class ToolBoundaryTests(Scratch):
                     *extra,
                 ),
                 mock.patch.object(discard_bench.kernarium, "require_automation_app"),
+                mock.patch.object(discard_bench.kernarium, "require_launched_identifier"),
             ):
                 return discard_bench.main()
 
@@ -1596,6 +1692,118 @@ class ToolBoundaryTests(Scratch):
                     with self.assertRaises(Reached):
                         function([])
                 self.assertEqual(len(counts), 2)
+
+
+class LaunchedIdentifierTests(Scratch):
+    """A Kernarium runner that installs a supplied application checks that
+    the bundle's identifier is the one it launches, before it touches the
+    device: another identifier installs beside Kernarium and the run would
+    measure that one."""
+
+    OTHER = "org.example.Other"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.script = self.root / "script.sh"
+        self.script.write_text("#!/bin/sh\n")
+        self.artifacts = self.root / "artifacts"
+        self.app = self.root / "Kernarium.app"
+        self.app.mkdir()
+        self.campaign = next(iter(vk_cts.vulkan.apple_campaigns()))
+
+    def identify(self, identifier: str) -> None:
+        with (self.app / "Info.plist").open("wb") as stream:
+            plistlib.dump({"CFBundleIdentifier": identifier}, stream)
+
+    def runners(self) -> dict:
+        common = [
+            "--device",
+            DEVICE,
+            "--artifact-root",
+            str(self.artifacts),
+            "--app",
+            str(self.app),
+        ]
+
+        def run_workload():
+            return workload.main([*common, "--script", str(self.script)])
+
+        def bench():
+            with (
+                mock.patch.object(sys, "argv", ["tool", *common]),
+                mock.patch.object(discard_bench.kernarium, "require_automation_app"),
+            ):
+                return discard_bench.main()
+
+        def vulkan():
+            with mock.patch.object(vk_cts.sys, "platform", "darwin"):
+                return vk_cts.main([*common, "--campaign", self.campaign])
+
+        return {
+            "run_ios_device_workload.py": run_workload,
+            "run_ios_device_discard_bench.py": bench,
+            "run_ios_device_vk_cts.py": vulkan,
+        }
+
+    def test_an_app_of_another_identifier_is_refused_before_the_device_is_touched(self) -> None:
+        self.identify(self.OTHER)
+        for name, run in self.runners().items():
+            with (
+                self.subTest(tool=name),
+                mock.patch.object(reports, "preflight") as count,
+                mock.patch.object(ios_device, "device_redactor") as redactor,
+                mock.patch.object(subprocess, "run") as command,
+                mock.patch.object(subprocess, "Popen") as popen,
+                self.assertRaises(workload.kernarium.KernariumError) as caught,
+            ):
+                run()
+            self.assertIn(repr(self.OTHER), str(caught.exception))
+            self.assertIn(repr(workload.kernarium.BUNDLE_ID), str(caught.exception))
+            for touched in (count, redactor, command, popen):
+                touched.assert_not_called()
+            self.assertFalse(self.artifacts.exists())
+
+    def test_an_app_without_a_readable_identifier_is_refused_too(self) -> None:
+        (self.app / "Info.plist").write_text("not a property list")
+        for name, run in self.runners().items():
+            with (
+                self.subTest(tool=name),
+                mock.patch.object(reports, "preflight") as count,
+                self.assertRaisesRegex(workload.kernarium.KernariumError, "cannot read the Info"),
+            ):
+                run()
+            count.assert_not_called()
+
+    def test_the_app_the_runner_launches_goes_on_to_the_count(self) -> None:
+        self.identify(workload.kernarium.BUNDLE_ID)
+        for name, run in self.runners().items():
+            with (
+                self.subTest(tool=name),
+                mock.patch.object(ios_device, "device_redactor", return_value=None),
+                mock.patch.object(reports, "preflight", side_effect=Reached) as count,
+                self.assertRaises(Reached),
+            ):
+                run()
+            count.assert_called_once()
+
+    def test_a_run_without_an_app_checks_none(self) -> None:
+        # The application already on the device is the one launched.
+        (self.app / "Info.plist").write_text("not a property list")
+        with (
+            mock.patch.object(ios_device, "device_redactor", return_value=None),
+            mock.patch.object(reports, "preflight", side_effect=Reached),
+            self.assertRaises(Reached),
+        ):
+            workload.main(
+                [
+                    "--device",
+                    DEVICE,
+                    "--artifact-root",
+                    str(self.artifacts),
+                    "--script",
+                    str(self.script),
+                ]
+            )
 
 
 # --- every device runner calls the preflight ------------------------------
