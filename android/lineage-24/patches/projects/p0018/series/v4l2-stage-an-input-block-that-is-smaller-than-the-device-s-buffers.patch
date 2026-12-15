@@ -13,10 +13,18 @@ DecoderBlockModelTest uses blocks of 1 MiB, so the first QBUF failed, the
 decoder went into the error state and MediaCodec.stop() threw. Copy a
 block smaller than the maximum input size into a block of a pooled linear
 allocator, once per input, and queue the copy. A secure block is left alone.
+
+The device reads a queued buffer after VIDIOC_QBUF has returned, and the
+decode request was the copy's only owner, so the pool handed the block
+to the next input while the device had yet to read it: the next packet
+overwrote the first bytes of the queued one. Hold every queued input
+block until its buffer is dequeued or the input queue stops.
 ---
  components/DecodeComponent.cpp                | 53 ++++++++++++++++++-
  .../v4l2_codec2/components/DecodeComponent.h  |  4 ++
- 2 files changed, 56 insertions(+), 1 deletion(-)
+ v4l2/V4L2Decoder.cpp                          | 12 ++++-
+ v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h   |  6 +++
+ 4 files changed, 72 insertions(+), 3 deletions(-)
 
 diff --git a/components/DecodeComponent.cpp b/components/DecodeComponent.cpp
 index a428ce80628236b58204302899967be38c4eb758..85db1e782a4e654af59138316a738a6ed399533c 100644
@@ -121,3 +129,64 @@ index 23dd78cf4526a396ec80cfd662475d63892987a8..911128efd067e9930d5c4e3bb045a046
      // The queue of works that haven't processed and sent to |mDecoder|.
      std::queue<std::unique_ptr<C2Work>> mPendingWorks;
      // The works whose input buffers are sent to |mDecoder|. The key is the
+diff --git a/v4l2/V4L2Decoder.cpp b/v4l2/V4L2Decoder.cpp
+index 83fad685e1cd020046159a7ee54f6605c593c0e4..1361108c504645239766ac5ccb08fa7b0727d525 100644
+--- a/v4l2/V4L2Decoder.cpp
++++ b/v4l2/V4L2Decoder.cpp
+@@ -511,7 +511,8 @@ void V4L2Decoder::pumpDecodeRequest() {
+             return;
+         }
+ 
+-        mLastDmaBufferId[inputBuffer->bufferId()] = *dma_buf_id;
++        const size_t v4l2Id = inputBuffer->bufferId();
++        mLastDmaBufferId[v4l2Id] = *dma_buf_id;
+ 
+         auto request = std::move(mDecodeRequests.front());
+         mDecodeRequests.pop();
+@@ -539,6 +540,7 @@ void V4L2Decoder::pumpDecodeRequest() {
+             return;
+         }
+ 
++        mInputAtDevice[v4l2Id] = std::move(request.buffer);
+         mPendingDecodeCbs.insert(std::make_pair(bitstreamId, std::move(request.decodeCb)));
+     }
+ }
+@@ -586,7 +588,10 @@ void V4L2Decoder::flush() {
+     }
+     mFrameAtDevice.clear();
+ 
+-    mInputQueue->streamoff();
++    // The device may read an input until its queue has stopped.
++    if (mInputQueue->streamoff()) {
++        mInputAtDevice.clear();
++    }
+ 
+     // Streamon both V4L2 queues.
+     mInputQueue->streamon();
+@@ -641,6 +646,9 @@ void V4L2Decoder::serviceDeviceTask(bool event) {
+ 
+         inputDequeued = true;
+ 
++        // The device has read the input, so its block may be used again.
++        mInputAtDevice.erase(dequeuedBuffer->bufferId());
++
+         // Run the corresponding decode callback.
+         int32_t id = dequeuedBuffer->getTimeStamp().tv_sec;
+         ALOGV("DQBUF from input queue, bitstreamId=%d", id);
+diff --git a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
+index 3a35831e9e86fcaa7edd51202e47429cefda64c3..598dd354c44d985879f2ad6f810bf2f0ac82009e 100644
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
+@@ -150,6 +150,12 @@ private:
+     ui::Size mCodedSize;
+     Rect mVisibleRect;
+ 
++    // The input buffers queued to the device, mapped using V4L2 buffer ID. The device reads the
++    // dma-buf of one after VIDIOC_QBUF has returned, so its block is held until the buffer is
++    // dequeued or the input queue stops: a block staged from a pool has no other owner, and the
++    // pool would hand it to the next input. At most kNumInputBuffers are held.
++    std::map<size_t, std::unique_ptr<ConstBitstreamBuffer>> mInputAtDevice;
++
+     // Currently enqueued frame at the deocder device, mapped using V4L2 buffer ID.
+     std::map<size_t, std::unique_ptr<VideoFrame>> mFrameAtDevice;
+ 
