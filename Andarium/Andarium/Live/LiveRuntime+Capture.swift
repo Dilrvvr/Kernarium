@@ -28,13 +28,18 @@ nonisolated enum GuestFrameCapture {
         init(_ continuation: CheckedContinuation<Data?, Never>) { self.continuation = continuation }
     }
 
-    /// The picture the display view presents now, as the PNG file the runtime wrote. The runtime calls back
-    /// exactly once, and ends a capture it cannot finish itself, so this does not wait for ever.
+    /// The picture the display view presents now, as the PNG file the runtime wrote.
     static func presented() async -> Data? {
+        await picture(geometry: UInt32(KERNARIUM_RUNTIME_CAPTURE_PRESENTED))
+    }
+
+    /// The picture of `geometry` (`KERNARIUM_RUNTIME_CAPTURE_*`). The runtime calls back exactly once, and ends a
+    /// capture it cannot finish itself, so this does not wait for ever.
+    static func picture(geometry: UInt32) async -> Data? {
         await withCheckedContinuation { continuation in
             let pending = Unmanaged.passRetained(Pending(continuation))
             let started = kernarium_runtime_loader_capture_guest_frame(
-                UInt32(KERNARIUM_RUNTIME_CAPTURE_PRESENTED),
+                geometry,
                 { context, capture in
                     // A C function pointer captures nothing, so the file's reader is named in full.
                     let pending = Unmanaged<Pending>.fromOpaque(context!).takeRetainedValue()
