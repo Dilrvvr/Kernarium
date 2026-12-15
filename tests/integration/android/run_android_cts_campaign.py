@@ -796,7 +796,15 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         "--device-cooldown-minutes",
         type=int,
         default=15,
-        help="how long a device above thermal nominal is waited for before a guest",
+        help="how long a device above thermal nominal is waited for before a guest; the "
+        "nominal hold comes on top after a guest ended",
+    )
+    device.add_argument(
+        "--device-nominal-hold-minutes",
+        type=int,
+        default=cts_device.NOMINAL_HOLD_SECONDS // 60,
+        help="after a guest ended, how long the device must read thermal nominal without a "
+        "break before the next guest boots; at least the default, which no run goes below",
     )
     device.add_argument(
         "--device-guest-minutes",
@@ -817,6 +825,10 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
             parser.error("--device-cpus is positive and --device-memory-mib at least 1024")
         if options.device_guest_minutes < 1:
             parser.error("--device-guest-minutes is positive")
+        if 60 * options.device_nominal_hold_minutes < cts_device.NOMINAL_HOLD_SECONDS:
+            parser.error(
+                f"--device-nominal-hold-minutes is at least {cts_device.NOMINAL_HOLD_SECONDS // 60}"
+            )
         if not options.dry_run and not options.merge:
             if options.device_app is None or (options.device is None and not options.report):
                 parser.error("--place device:camera needs --device and --device-app")
@@ -1010,6 +1022,7 @@ def device_worker(
         thermal=tuple(shlex.split(options.device_thermal)),
         lock_wait_seconds=60 * options.device_lock_minutes,
         cooldown_seconds=60 * options.device_cooldown_minutes,
+        nominal_hold_seconds=60 * options.device_nominal_hold_minutes,
         guest_seconds=60 * options.device_guest_minutes,
         reports=options,
     )
