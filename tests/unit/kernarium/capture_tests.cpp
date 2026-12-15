@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -327,10 +328,31 @@ void aSourceThatThrowsFailsTheCaptureAndTheEntryStillAccepts() {
     require(seen.calls == 1);
 }
 
+/* A deadline that fires before the utility thread takes up the capture has
+ * answered the application: the source is not asked for a capture nobody
+ * waits for. */
+void aQueuedCaptureTheDeadlineAlreadyAnsweredIsNotStarted() {
+    Seen seen;
+    std::atomic<int> asked{};
+    const Source source = [&](CaptureGeometry, CaptureCompletion) { asked.fetch_add(1); };
+    auto answered = std::make_shared<Request>(record, &seen, CaptureGeometry::scanout);
+    Job late{answered, CaptureGeometry::scanout, source};
+    answered->fail();
+    require(seen.calls == 1);
+    run(late);
+    require(asked == 0);
+    /* One nobody answered is started. */
+    auto waiting = std::make_shared<Request>(record, &seen, CaptureGeometry::scanout);
+    Job queued{waiting, CaptureGeometry::scanout, source};
+    run(queued);
+    require(asked == 1);
+    require(!waiting->delivered());
+}
+
 } // namespace
 
 int main() {
-    static const std::array<uml::testing::NamedTest, 12> tests{{
+    static const std::array<uml::testing::NamedTest, 13> tests{{
         {"an-entry-without-a-callback-or-with-an-unknown-geometry-starts-nothing",
             anEntryWithoutACallbackOrWithAnUnknownGeometryStartsNothing},
         {"the-geometry-the-application-names-is-the-one-the-source-is-asked",
@@ -351,6 +373,8 @@ int main() {
             aCompletionBeforeTheDeadlineIsNotFollowedByAFailure},
         {"a-source-that-throws-fails-the-capture-and-the-entry-still-accepts",
             aSourceThatThrowsFailsTheCaptureAndTheEntryStillAccepts},
+        {"a-queued-capture-the-deadline-already-answered-is-not-started",
+            aQueuedCaptureTheDeadlineAlreadyAnsweredIsNotStarted},
     }};
     return uml::testing::runNamedTests(tests);
 }

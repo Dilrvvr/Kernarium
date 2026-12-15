@@ -101,6 +101,10 @@ public:
         callback_(context_, &capture);
     }
 
+    [[nodiscard]] bool delivered() const noexcept {
+        return delivered_.load(std::memory_order_acquire);
+    }
+
     void fail() noexcept {
         uml::gpu::CaptureResult result;
         result.status = uml::gpu::CaptureStatus::failed;
@@ -126,6 +130,21 @@ struct Job {
     uml::gpu::CaptureGeometry geometry;
     Source source;
 };
+
+/* What the utility thread does with a queued capture: starts it at the
+ * source, unless the deadline has answered the application already and nobody
+ * waits for it any more. */
+inline void run(Job& job) noexcept {
+    if (job.request->delivered())
+        return;
+    try {
+        job.source(job.geometry, [request = job.request](uml::gpu::CaptureResult result) noexcept {
+            request->deliver(result);
+        });
+    } catch (...) {
+        job.request->fail();
+    }
+}
 
 /* kernarium_runtime_capture_guest_frame_function: refuses a null callback and
  * a geometry it does not name, with nothing started; otherwise queues the
@@ -165,13 +184,7 @@ struct Job {
         });
     dispatch_async_f(queue, job.release(), [](void* held) {
         std::unique_ptr<Job> queued(static_cast<Job*>(held));
-        try {
-            queued->source(queued->geometry,
-                [request = queued->request](
-                    uml::gpu::CaptureResult result) noexcept { request->deliver(result); });
-        } catch (...) {
-            queued->request->fail();
-        }
+        run(*queued);
     });
     return 0;
 }
