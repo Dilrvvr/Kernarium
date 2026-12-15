@@ -86,13 +86,16 @@ Cuttlefish hardware excluded in `overlay/lineage_andarium.mk`.
   and carrying Google's certificate metadata present that certificate; no
   setting or API is exposed.
 - **Settings.** Stock Settings minus pages for absent hardware (`p0009`):
-  Bluetooth developer/pairing/hearing/media-output, telephony, biometric, USB,
-  hotspot, wireless display, and System update. Connected devices and Bluetooth
-  appear only when the host passes Bluetooth LE ([Bluetooth](#bluetooth)).
+  Connected devices, Bluetooth (page, developer option, pairing, hearing, media
+  output), telephony, biometric, USB, hotspot, wireless display, and System
+  update.
 - **Hardware not advertised.** Telephony (beyond SMS reception), NFC, UWB,
-  Thread, biometric, secure element, USB, and Trusty; Bluetooth, haptics, and
+  Thread, biometric, secure element, USB, Bluetooth, and Trusty; haptics and
   cameras appear only when the host enables them. SecureElement is kept
   non-persistent (route `p0024`), starting on demand for `SEService` clients.
+  Routes `p0007` and `p0009` still hold the topics that read an optional
+  Bluetooth permission directory and reset the Settings overrides it would
+  carry; the image ships no such directory.
 - **Diagnostics.** A `user` image uses host console, UML mconsole, and tracefs
   rather than guest root; only work beyond those needs `userdebug`.
 
@@ -257,25 +260,6 @@ listens on vsock port 5558 (CID 2; wire in `gamepad_protocol.hpp` and
 All controller descriptors and report semantics stay on the host; reconnecting
 recreates devices (`android-gamepad`,
 [`tests/integration/android/gamepad`](../../tests/integration/android/gamepad/README.md)).
-
-### Bluetooth
-
-Bluetooth is active only when the launch passes
-`androidboot.kernarium.bluetooth=1` (manifest boot option `bluetooth`), exposing
-Bluetooth LE central mode (GATT only; no pairing, classic Bluetooth, audio,
-SCO, or ISO). Without it no Bluetooth features, service, HAL, or Settings pages
-are active. The application does not pass it.
-
-The stock `com.android.bt` APEX runs over vendor AIDL
-`IBluetoothHci/default` (`overlay/bluetooth/`, vsock port 5561, CID 2; wire in
-`bluetooth_wire.hpp` and `BluetoothWire.swift`, timeouts and state machine in
-`hal_core.hpp`). With the property, `SystemConfig` (`p0007`) loads
-`permissions/kernarium_bluetooth/` (enabling Bluetooth features and Settings'
-Connected devices/Bluetooth component overrides) and `kernarium_bluetooth.rc`
-enables GATT only. `BluetoothComponentReset` (`p0009`) resets the seven
-Settings components to default on `PRE_BOOT_COMPLETED` after image updates;
-pairing, device picker, hearing, audio sharing, media output, Bluetooth
-developer pages, and the "Pair new device" rows stay unavailable.
 
 ### Camera
 

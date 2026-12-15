@@ -226,20 +226,20 @@ SPEECH_VERSIONS = range(1, 10)
 ABI_NAME_RE = re.compile(r"[a-z0-9_]+(?:-[a-z0-9_]+)*")
 # The boot options a release may name, each with the target-files entry that makes
 # the image take it: "safe_mode" is the init file that turns the host's safe-mode
-# argument into Android's own safe mode (overlay/tools/kernarium_safe_mode.rc), and
-# "bluetooth" is the Bluetooth HAL, which init starts when the host passes
-# androidboot.kernarium.bluetooth=1 (overlay/bluetooth). "edges" is code of the
-# framework and has no file of its own: the product marks an image whose overlay
-# manager takes the shape of the screen the host states at boot
+# argument into Android's own safe mode (overlay/tools/kernarium_safe_mode.rc).
+# "edges" is code of the framework and has no file of its own: the product marks an
+# image whose overlay manager takes the shape of the screen the host states at boot
 # (androidboot.kernarium.edges) with the system_ext property below.
 BOOT_OPTION_ENTRIES = {
     "safe_mode": "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc",
-    "bluetooth": "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium",
     "clipboard": "SYSTEM_EXT/etc/init/kernarium_clipboard.rc",
 }
 BOOT_OPTION_PROPERTIES = {
     "edges": "ro.kernarium.display_edges_boot",
 }
+# A release made when images carried Bluetooth names it, and no later one does: the
+# validator still accepts the name, and nothing derives it.
+RETIRED_BOOT_OPTIONS = ("bluetooth",)
 BOOT_OPTIONS = tuple(BOOT_OPTION_ENTRIES) + tuple(BOOT_OPTION_PROPERTIES)
 
 
@@ -417,7 +417,8 @@ def validate_manifest(value: object) -> dict:
                 not isinstance(boot_options, list)
                 or not 1 <= len(boot_options) <= 8
                 or any(
-                    not isinstance(option, str) or option not in BOOT_OPTIONS
+                    not isinstance(option, str)
+                    or option not in BOOT_OPTIONS + RETIRED_BOOT_OPTIONS
                     for option in boot_options
                 )
                 or len(set(boot_options)) != len(boot_options)
