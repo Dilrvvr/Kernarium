@@ -147,7 +147,7 @@ final class SpeechBridge {
             work.counters.record(.connected)
             warmup.cancel()
             session = SpeechSession(generation: generation, work: work, environment: Environment(owner: self, epoch: epoch))
-            followRefresh()
+            followRefresh(force: false)
         case .frame(let epoch, let bytes):
             if connection.epoch == epoch { session?.receive(bytes) }
         case .attemptFailed:
@@ -188,9 +188,9 @@ final class SpeechBridge {
 
     /// The voice a person chose in VoiceOver is looked for only while a guest can ask for speech, as no other
     /// request would use it.
-    private func followRefresh() {
+    private func followRefresh(force: Bool = true) {
         guard session != nil else { return }
-        follower?.refresh(voices: work.voices.eligible)
+        follower?.refresh(voices: work.voices.eligible, force: force)
     }
 
     private func followed(_ identifier: String?) {

@@ -171,6 +171,29 @@ struct SpeechVoiceFollowerTests {
         #expect(writes == ["tingting:true", "samantha:false", "alex:false", "zed:false"])
     }
 
+    @Test func aSearchThatRanToItsEndStandsUntilItIsAskedAgain() async throws {
+        let rig = FollowerRig(chosen: "zed")
+        rig.follower.refresh(voices: inventory)
+        try await settled(rig)
+        let renders = rig.synth.writes.count
+        rig.follower.refresh(voices: inventory, force: false)
+        #expect(!rig.follower.scanning && rig.synth.writes.count == renders && rig.follower.found == "zed")
+        rig.follower.refresh(voices: inventory)
+        try await settled(rig)
+        #expect(rig.synth.writes.count == 2 * renders && rig.follower.found == "zed")
+    }
+
+    @Test func aSearchThatWasInterruptedStartsAgainWithoutForce() async throws {
+        let rig = FollowerRig(chosen: "zed")
+        rig.synth.hold = true
+        rig.follower.refresh(voices: inventory)
+        rig.follower.stop()
+        rig.synth.hold = false
+        rig.follower.refresh(voices: inventory, force: false)
+        try await settled(rig)
+        #expect(rig.follower.found == "zed")
+    }
+
     @Test func aChoiceNoCandidateMatchesLeavesTheSystemsVoice() async throws {
         for chosen in ["com.apple.eloquence.en-US.Reed", "elsewhere"] {
             let rig = FollowerRig(chosen: chosen)

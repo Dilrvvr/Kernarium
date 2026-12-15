@@ -58,13 +58,17 @@ final class SpeechVoiceFollower {
     private var resume: Task<Void, Never>?
     private(set) var found: String?
     private(set) var scanning = false
+    /// The last search ran to its end, so asking again without `force` has nothing new to look for.
+    private var settled = false
     var onChange: (@MainActor (String?) -> Void)?
 
     init(environment: Environment) { self.environment = environment }
 
-    /// Looks again, as VoiceOver, the installed voices or the app's state may have changed the choice.
-    func refresh(voices: [SpeechVoice]) {
+    /// Looks again, as VoiceOver, the installed voices or the app's state may have changed the choice. Without
+    /// `force`, a search that ran to its end stands.
+    func refresh(voices: [SpeechVoice], force: Bool = true) {
         self.voices = voices
+        if !force, settled { return }
         restart()
     }
 
@@ -137,6 +141,7 @@ final class SpeechVoiceFollower {
     }
 
     private func restart() {
+        settled = false
         interrupt()
         resume?.cancel()
         resume = nil
@@ -184,6 +189,7 @@ final class SpeechVoiceFollower {
 
     private func finish(_ identifier: String?) {
         scanning = false
+        settled = true
         capture = nil
         publish(identifier)
     }
