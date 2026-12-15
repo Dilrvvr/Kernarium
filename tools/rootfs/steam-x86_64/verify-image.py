@@ -17,7 +17,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import stat
 import sys
 
@@ -31,25 +30,24 @@ ELF_MACHINES = {3: "I386", 62: "AMD64", 183: "AArch64"}
 ELF_CLASS64, ELF_LITTLE_ENDIAN = 2, 1
 REQUIRED_ELF = (
     "usr/local/libexec/kernarium-gamepad",
-    "usr/sbin/blockdev",
-    "usr/sbin/dumpe2fs",
-    "usr/sbin/resize2fs",
+    "usr/bin/blockdev",
+    "usr/bin/dumpe2fs",
+    "usr/bin/resize2fs",
     "usr/bin/lsof",
-    "usr/games/gamescope",
-    "usr/games/gamescopereaper",
+    "usr/bin/gamescope",
+    "usr/bin/gamescopereaper",
 )
 # Also catch the old image's installer if it was copied to an unrecognizable path.
 FORMER_INSTALLER_SIZE = 11917320
 FORMER_INSTALLER_SHA256 = "bfe832f9f5883d3114425a53b7a170f11784508641a0ae407f237848fa33c387"
 FORMER_INSTALLER_DIRECTORY = "usr/share/uml-steam/installer"
 REQUIRED_LIBRARIES = (
-    "usr/lib/x86_64-linux-gnu/libX11.so.6",
-    "usr/lib/x86_64-linux-gnu/libdrm.so.2",
-    "usr/lib/x86_64-linux-gnu/libgtk-x11-2.0.so.0",
-    "usr/lib/x86_64-linux-gnu/libopenal.so.1",
-    "usr/lib/x86_64-linux-gnu/libnm.so.0",
+    "usr/lib/libX11.so.6",
+    "usr/lib/libdrm.so.2",
+    "usr/lib/libopenal.so.1",
+    "usr/lib/libnm.so.0",
     # The image's own VA-API backend over the Virtio video decoder.
-    "usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so",
+    "usr/lib/dri/uml_drv_video.so",
 )
 # Names only Valve's client carries. The client is downloaded onto the data disk.
 VALVE_NAMES = frozenset({
@@ -59,17 +57,17 @@ VALVE_NAMES = frozenset({
 })
 USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1")
 
-# The setuid and setgid files Debian's packages ship, with their modes: any other is refused.
+# The setuid and setgid files Arch's packages ship, with their modes: any other is refused.
 PRIVILEGED = {
-    "usr/bin/chage": 0o2755, "usr/bin/expiry": 0o2755, "usr/sbin/unix_chkpwd": 0o2755,
-    "usr/lib/dbus-1.0/dbus-daemon-launch-helper": 0o4754,
-    "usr/bin/chfn": 0o4755, "usr/bin/chsh": 0o4755, "usr/bin/gpasswd": 0o4755, "usr/bin/mount": 0o4755,
-    "usr/bin/newgrp": 0o4755, "usr/bin/passwd": 0o4755, "usr/bin/pkexec": 0o4755, "usr/bin/su": 0o4755,
-    "usr/bin/sudo": 0o4755, "usr/bin/umount": 0o4755, "usr/lib/polkit-1/polkit-agent-helper-1": 0o4755,
+    "usr/bin/chage": 0o4755, "usr/bin/chfn": 0o4755, "usr/bin/chsh": 0o4755, "usr/bin/gpasswd": 0o4755,
+    "usr/bin/ksu": 0o4755, "usr/bin/mount": 0o4755, "usr/bin/newgrp": 0o4755, "usr/bin/passwd": 0o4755,
+    "usr/bin/pkexec": 0o4755, "usr/bin/su": 0o4755, "usr/bin/sudo": 0o4755, "usr/bin/umount": 0o4755,
+    "usr/bin/unix_chkpwd": 0o6755, "usr/bin/wall": 0o2755, "usr/bin/write": 0o2755,
+    "usr/lib/dbus-daemon-launch-helper": 0o4110,
 }
 # Regular files belong to root, and to one of these groups where a package says so (the shadow
-# database, the login records, the system bus's helper). The login user owns only its own home.
-FILE_GROUPS = ("shadow", "utmp", "messagebus")
+# database, the login records, the terminal writers, the system bus's helper). The login user owns only its own home.
+FILE_GROUPS = ("shadow", "utmp", "tty", "dbus")
 # The one group a file may be writable by besides its owner: the login records.
 WRITABLE_GROUP = "utmp"
 LOGIN_USER = "deck"
@@ -85,10 +83,9 @@ PROGRAM_DIRECTORIES = ("usr/bin", "usr/sbin", "usr/games", "usr/libexec", "usr/l
 BUILD_OUTPUTS = (
     *(path for path, _, _ in licences.LOCAL_COMPONENTS.values() if path is not None),
     "usr/share/uml-steam/data-layout",
-    *(f"{HOME_PATHS[1]}/{file}" for file in (".bash_logout", ".bashrc", ".profile")),
+    *(f"{HOME_PATHS[1]}/{file}" for file in (".bash_logout", ".bash_profile", ".bashrc")),
     "usr/share/uml-vulkan/guest-runtime.json",
 )
-PACKAGE_SCRIPT = re.compile(r"^var/lib/dpkg/info/[^/]+\.(preinst|postinst|prerm|postrm|config)$")
 
 
 def entry_ids(status: os.stat_result, relative: str) -> tuple[int, int]:
@@ -215,8 +212,22 @@ def check_contract(root: Path) -> None:
             raise RuntimeError(f"the data disk's /var/{name} has no mount point in the image")
     if not (root / HOME_PATHS[1] / ".steam/steam").is_symlink():
         raise RuntimeError("the home skeleton lacks Steam's links")
-    if (root / "var/lib/dpkg").is_symlink():
+    # useradd copies /etc/skel into the new home, and exits 0 when it copies none of it.
+    skeleton = root / "etc/skel"
+    if skeleton.is_symlink() or not skeleton.is_dir():
+        raise RuntimeError("the image has no /etc/skel")
+    for name in sorted(path.name for path in skeleton.iterdir()):
+        original, copy = skeleton / name, root / HOME_PATHS[1] / name
+        if (original.is_symlink() or copy.is_symlink() or not copy.is_file()
+                or copy.read_bytes() != original.read_bytes()):
+            raise RuntimeError(f"the home skeleton's {name} is not /etc/skel's")
+    if (root / "var/lib/pacman").is_symlink() or not (root / "var/lib/pacman/local").is_dir():
         raise RuntimeError("the package database must stay in the image's own /var")
+    if os.path.lexists(root / "var/lib/dpkg"):
+        raise RuntimeError("the image carries a Debian package database")
+    release = (root / "etc/os-release").read_text(encoding="utf-8", errors="replace").splitlines()
+    if "ID=arch" not in release:
+        raise RuntimeError("the image is not Arch Linux")
 
 
 def check_login(root: Path) -> None:
@@ -292,11 +303,12 @@ def packaged_paths(root: Path) -> set[str]:
         return "/".join([*done, leaf])
 
     paths: set[str] = set()
-    info = root / "var/lib/dpkg/info"
-    for listing in sorted(info.glob("*.list")):
-        if listing.is_symlink():
-            raise RuntimeError(f"a package file list is a link: {listing.name}")
-        for line in listing.read_text(errors="replace").splitlines():
+    try:
+        packages = licences.installed_database(root)
+    except ValueError as error:
+        raise RuntimeError(str(error)) from error
+    for package in packages:
+        for line in package.files:
             resolved = resolve(line)
             if resolved:
                 paths.add(resolved)
@@ -321,8 +333,6 @@ def unaccounted_programs(root: Path, recorded: dict) -> list[str]:
                 continue
             with path.open("rb") as stream:
                 elf = stream.read(4) == b"\x7fELF"
-            if not elf and PACKAGE_SCRIPT.fullmatch(relative):
-                continue  # dpkg's own maintainer scripts
             if elf or status.st_mode & 0o111 or any(
                     relative == prefix or relative.startswith(prefix + "/") for prefix in PROGRAM_DIRECTORIES):
                 found.append(relative)

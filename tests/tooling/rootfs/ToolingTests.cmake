@@ -91,6 +91,16 @@ uml_add_tooling_test(
     TIMEOUT 240
 )
 
+# The Arch repository lists: the version comparison, the dependency matching
+# and the closure of a package list.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-arch-repo
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_arch_repo.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 60
+)
+
 uml_add_tooling_test(
     NAME rootfs-steam-x86-64-resolver
     COMMAND ${Python3_EXECUTABLE} -B

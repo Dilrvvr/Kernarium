@@ -55,20 +55,26 @@ work_dir=$(realpath "$work_dir")
 python3 -B "$here/provenance.py" --sample-inputs "$work_dir/build-inputs.json"
 root=$work_dir/root
 mkdir -p "$root"
-sudo -n tar --zstd -xf "$inputs/base.tar.zst" -C "$root"
+sudo -n tar --zstd --xattrs --xattrs-include='*' --numeric-owner -xf "$inputs/base.tar.zst" -C "$root"
 # The overlay belongs to root in the image whoever owns the checkout.
 sudo -n cp -a --no-preserve=ownership "$here/overlay/." "$root/"
 sudo -n install -D -m 0644 "$repository/LICENSE" "$root/usr/share/doc/deckarium-image/copyright"
 login_user=deck
 login_home="/home/$login_user"
-sudo -n chroot "$root" useradd -m -d "$login_home" -s /bin/bash -u 1000 -U "$login_user"
-sudo -n chroot "$root" groupadd --system uhid
-sudo -n chroot "$root" useradd --system --gid uhid --no-create-home --home-dir /nonexistent \
-	--shell /usr/sbin/nologin kernarium-gamepad
-sudo -n chroot "$root" passwd -d "$login_user"
-for group in sudo video audio input render; do
-	if sudo -n chroot "$root" getent group "$group" >/dev/null; then
-		sudo -n chroot "$root" usermod -a -G "$group" "$login_user"
+# The account tools run with /proc and /dev: without /proc, shadow's useradd reports
+# EBADF for the skeleton files, copies none of them and still exits 0.
+in_root()
+{
+	"$here/run-in-root.sh" "$root" "$@"
+}
+in_root useradd -m -d "$login_home" -s /bin/bash -u 1000 -U "$login_user"
+in_root groupadd --system uhid
+in_root useradd --system --gid uhid --no-create-home --home-dir /nonexistent \
+	--shell /usr/bin/nologin kernarium-gamepad
+in_root passwd -d "$login_user"
+for group in wheel video audio input render; do
+	if in_root getent group "$group" >/dev/null; then
+		in_root usermod -a -G "$group" "$login_user"
 	fi
 done
 # What a new home holds besides Steam: the links Valve's client publishes its
@@ -117,15 +123,15 @@ NETWORK
 write_root_file "$root/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf" 0644 <<GETTY
 [Service]
 ExecStart=
-ExecStart=-/sbin/agetty --autologin $login_user --noclear %I \$TERM
+ExecStart=-/usr/bin/agetty --autologin $login_user --noclear %I \$TERM
 GETTY
 write_root_file "$root/etc/locale.gen" 0644 <<'LOCALE'
 en_US.UTF-8 UTF-8
 LOCALE
-write_root_file "$root/etc/default/locale" 0644 <<'LOCALE'
+write_root_file "$root/etc/locale.conf" 0644 <<'LOCALE'
 LANG=en_US.UTF-8
 LOCALE
-sudo -n chroot "$root" locale-gen en_US.UTF-8
+in_root locale-gen
 units=$(grep -v '^#' "$here/enabled-units.txt" | grep -v '^$' | tr '\n' ' ')
 # shellcheck disable=SC2086
 sudo -n systemctl --root="$root" enable $units
@@ -139,7 +145,7 @@ sudo -n systemctl --root="$root" mask getty@tty1.service
 # prepared builder root, whose libraries are exactly the ones this image ships.
 builder=$work_dir/builder
 mkdir -p "$builder"
-sudo -n tar --zstd -xf "$inputs/builder.tar.zst" -C "$builder"
+sudo -n tar --zstd --xattrs --xattrs-include='*' --numeric-owner -xf "$inputs/builder.tar.zst" -C "$builder"
 sudo -n cp -a "$here/relay" "$builder/relay"
 sudo -n cp -a "$repository/tools/video/va-v4l2" "$builder/va-v4l2"
 sudo -n rm -rf "$builder/va-v4l2/build"
@@ -147,8 +153,8 @@ sudo -n rm -rf "$builder/va-v4l2/build"
 	'cd /va-v4l2; cmake --preset guest -B /va-v4l2-build; cmake --build /va-v4l2-build;
 	 /va-v4l2-build/uml_va_v4l2_tests'
 sudo -n install -D -m 0644 "$builder/va-v4l2-build/uml_drv_video.so" \
-	"$root/usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so"
-sudo -n chroot "$root" ldd /usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so > "$work_dir/uml_drv_video.ldd"
+	"$root/usr/lib/dri/uml_drv_video.so"
+sudo -n chroot "$root" ldd /usr/lib/dri/uml_drv_video.so > "$work_dir/uml_drv_video.ldd"
 if grep -q 'not found' "$work_dir/uml_drv_video.ldd"; then
 	fail "the VA-API backend needs libraries the image lacks: $(grep 'not found' "$work_dir/uml_drv_video.ldd" | tr -d '\t' | tr '\n' ' ')"
 fi
@@ -171,11 +177,9 @@ sudo -n rm -rf "$builder"
 # The maintained Vulkan guest owns its own architecture-aware importer.
 python3 -B "$here/licences.py" --verify-graphics "$graphics/runtime.receipt.json" "$inputs/graphics-sources"
 sudo -n python3 -B "$repository/tools/rootfs/vulkan/install-runtime.py" \
-	--architecture amd64 --source "$graphics/runtime" \
+	--architecture amd64 --layout arch --source "$graphics/runtime" \
 	--receipt "$graphics/runtime.receipt.json" --root "$root"
 
-test -z "$(sudo -n chroot "$root" dpkg --audit)"
-test -z "$(sudo -n chroot "$root" dpkg --print-foreign-architectures)"
 sudo -n find "$root/var/log" -type f -exec truncate -s 0 '{}' +
 
 # Every artifact is written into a directory this user owns beside the output
@@ -186,21 +190,20 @@ mkdir -p "$stage/common" "$stage/variants"
 # The tree is audited before it is sealed (a failure costs no sealing) and again,
 # below, as extracted from each sealed file.
 sudo -n python3 -B "$here/verify-image.py" --root "$root" --output "$stage/common/binaries.tsv"
-{
-	printf 'package\tversion\tarchitecture\n'
-	sudo -n chroot "$root" dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\t${db:Status-Status}\n' |
-		awk -F '\t' '$4 == "installed" {print $1 "\t" $2 "\t" $3}' | LC_ALL=C sort
-} > "$stage/common/packages.tsv"
+python3 -B "$here/licences.py" --root "$root" --write-packages "$stage/common/packages.tsv"
 python3 -B "$here/licences.py" --root "$root" --packages "$stage/common/packages.tsv" \
 	--output "$stage/common/licences.tsv" --copyrights "$stage/common/copyrights.tar.gz" \
 	--candidate-manifest "$stage/common/candidate-manifest.json"
-python3 -B - "$stage/common/builder.json" <<'BUILDER'
+python3 -B - "$stage/common/builder.json" "$here/sources.json" <<'BUILDER'
 import json, platform, re, subprocess, sys
 first = lambda command: (lambda r: (r.stdout + r.stderr).strip().splitlines()[0])(
     subprocess.run(command, capture_output=True, text=True))
 os_name = re.search(r'^PRETTY_NAME="?([^"\n]+)"?$', open("/etc/os-release").read(), re.M)[1]
+# The pacman that installed the roots is the lock's Debian package, not the host's.
+pacman = next(f"{p['name']} {p['version']}" for p in json.load(open(sys.argv[2]))["host_packages"]
+              if p["name"] == "pacman-package-manager")
 record = {"os": os_name, "architecture": platform.machine(),
-          "mkfs_erofs": first(["mkfs.erofs", "--version"]), "mmdebstrap": first(["mmdebstrap", "--version"])}
+          "mkfs_erofs": first(["mkfs.erofs", "--version"]), "pacman": pacman}
 open(sys.argv[1], "w").write(json.dumps(record, indent=2) + "\n")
 BUILDER
 python3 -B "$here/provenance.py" --inputs "$inputs" --root "$root" --inputs-sample "$work_dir/build-inputs.json" \

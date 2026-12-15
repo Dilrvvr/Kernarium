@@ -1,14 +1,53 @@
 {
-  "schema": 5,
-  "debian_suite": "trixie",
-  "debian_architecture": "amd64",
-  "debian_snapshot": "20261203T144808Z",
-  "debian_security_snapshot": "20261203T194348Z",
-  "debian_inrelease_sha256": {
-    "trixie": "bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870",
-    "trixie-updates": "77e682c8e6ba560b6fa8db3e58003bf7f37659a2d44131191b5c81b0aa0a8386",
-    "trixie-backports": "56ec1fae45ed97915b9bea230d7beea3f8fb2c941f5d8227b013d5616611140b",
-    "trixie-security": "996a51ee436733765f95410c43dac04b1f49880c3307d38d2b124ecf386dc14a"
+  "schema": 6,
+  "arch_snapshot": "2026/10/15",
+  "arch_repositories": {
+    "core": "6934bca80575ac127e105be771203e79c2eb52728520e23ecaf3f319d7ba9c87",
+    "extra": "06d0136d06b713b2be141efb0c121b2e10e1a2c5bdc1a5bf44e7f32d4b9756f8"
   },
+  "arch_keyring": {
+    "master_keys": [
+      "2AC0A42EFB0B5CBC7A0402ED4DC95B6D7BE9892E",
+      "3572FA2A1B067F22C58AF155F8B821B42A6FDCD7",
+      "69E6471E3AE065297529832E6BA0F5A2037F4F41",
+      "99B6618472A3B3B814185BAED7D3D823B88BDB9B",
+      "D8AFDDA07A5B6EDFA7D8CCDAD6D055F927843F1C"
+    ],
+    "package": "archlinux-keyring",
+    "sha256": "6a8ea16f51d3b305c18322d5884ca959f12c32a3f186873090fdc18465605293",
+    "size": 1273532,
+    "version": "20260909-1"
+  },
+  "debian_snapshot": "20261203T144808Z",
+  "host_packages": [
+    {
+      "name": "pacman-package-manager",
+      "version": "7.0.0-1+b1",
+      "filename": "pool/main/p/pacman-package-manager/pacman-package-manager_7.0.0-1+b1_amd64.deb",
+      "sha256": "95fd0ac3a9dc120a7a0e129167ea534fd4e3986d74f91c97c6630d057af9eaeb",
+      "size": 549976
+    },
+    {
+      "name": "libalpm15",
+      "version": "15.0.0-1+b1",
+      "filename": "pool/main/p/pacman-package-manager/libalpm15_15.0.0-1+b1_amd64.deb",
+      "sha256": "cc469eaf753394a2c83a070d538f1721725baad749f78c5bf64231a4141d8f76",
+      "size": 227536
+    },
+    {
+      "name": "libgpgme11t64",
+      "version": "1.24.2-3",
+      "filename": "pool/main/g/gpgme1.0/libgpgme11t64_1.24.2-3_amd64.deb",
+      "sha256": "6650203af59ccf73b22cd6904fb179a799cb70d62885b19ae725c0655c04241c",
+      "size": 345612
+    },
+    {
+      "name": "makepkg",
+      "version": "7.0.0-1+b1",
+      "filename": "pool/main/p/pacman-package-manager/makepkg_7.0.0-1+b1_amd64.deb",
+      "sha256": "826115292d4d4c65a748c03a13784eeaef0fb7f30f2deb73043da33357032f78",
+      "size": 81532
+    }
+  ],
   "guest_graphics_sources_sha256": "01f3437e51a646f4131743fdc493e463e00f9f7879e35b8372f077e8fdb0db92"
 }

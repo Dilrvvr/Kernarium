@@ -650,6 +650,23 @@ class Units(unittest.TestCase):
         watcher = self.sections(UNITS / "kernarium-steam-progress.path")
         self.assertIn("TriggerLimitIntervalSec=0", watcher["Path"])
 
+    def test_a_gaming_session_that_exits_by_failure_is_started_again_after_stopping_its_supervisor(
+        self,
+    ) -> None:
+        service = self.sections(UNITS / "steam-gaming.service")
+        self.assertIn("Restart=on-failure", service["Service"])
+        self.assertIn("RestartSec=2", service["Service"])
+        self.assertIn("StartLimitBurst=3", service["Unit"])
+        self.assertIn("StartLimitIntervalSec=300", service["Unit"])
+        # The failed session's supervisor holds the lock the new one needs.
+        stop = [line for line in service["Service"] if line.startswith("ExecStartPre=-")]
+        self.assertEqual(len(stop), 1)
+        self.assertIn("kernarium-steam.py --stop", stop[0])
+        self.assertLess(
+            service["Service"].index(stop[0]),
+            service["Service"].index("ExecStart=/usr/local/bin/steam-gaming-session"),
+        )
+
     def test_the_watcher_starts_the_reader_for_each_file_it_takes_or_keeps(self) -> None:
         watcher = self.sections(UNITS / "kernarium-steam-progress.path")
         wanted = {
