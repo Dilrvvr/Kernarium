@@ -15,6 +15,7 @@
 
 /* The renderer's Vulkan release is one of its unstable calls. */
 #define VIRGL_RENDERER_UNSTABLE_APIS
+#include "gpu_cache_reclaim.hpp"
 #include "host_gl_test_support.hpp"
 #include "protocol.hpp"
 #include "require.hpp"
@@ -23,6 +24,8 @@
 
 #include <virglrenderer.h>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -45,6 +48,10 @@ constexpr auto settle = 1200ms;
 /* The idle interval is the production default, a second: the two the release
  * waits and the slack a loaded host needs. */
 constexpr auto idleLimit = 8s;
+/* A reclaim that has nothing to wait for takes less than this; one that waits
+ * for a footprint which has already fallen takes ten milliseconds, unless
+ * something else leaves the footprint meanwhile. */
+constexpr auto unwaitedReclaim = 8ms;
 
 /* Submits enough work to leave command storage cached on the device. */
 void record(DrawContext &device)
@@ -162,19 +169,39 @@ int main()
         "a reclaim ran while the request gate held the GPU");
     uml::gpu::VirglRenderer::setBackgroundHeld(false);
 
-    // Critical pressure and a refused reservation run the same reclaim, and
-    // it frees the Vulkan side too.
-    const std::uint64_t reclaimed =
-        uml::gpu::VirglRenderer::reclaimCachedMemory();
-    const std::uint64_t leftAfterReclaim =
-        virgl_renderer_release_cached_vulkan_memory();
-    std::fprintf(stderr,
-        "reclaim freed %llu allocations; %.1f MiB of Vulkan command storage "
-        "left\n",
-        static_cast<unsigned long long>(reclaimed), mib(leftAfterReclaim));
-    require(reclaimed > 0, "the reclaim reports that it freed nothing");
-    require(leftAfterReclaim == 0,
-        "the reclaim left the Vulkan side's command storage cached");
+    // Critical pressure and a refused reservation run the same reclaim, the
+    // first through the pointer the renderer publishes. The GL side's caches
+    // are emptied first, so that what a later reclaim reports is the Vulkan
+    // side's.
+    const auto reclaim = uml::platform::publishedGpuCacheReclaimer();
+    require(reclaim != nullptr, "the renderer published no reclaim");
+    const auto emptiedBy = std::chrono::steady_clock::now() + idleLimit;
+    while (reclaim() != 0) {
+        require(std::chrono::steady_clock::now() < emptiedBy,
+            "the reclaim never ran out of things to free");
+    }
+
+    // It frees the Vulkan side and says so, and does not then wait for the
+    // footprint: command storage has left it by the time it is released. The
+    // median of several tries is what a loaded host, or a wait that another
+    // fall of the footprint cut short, does not move.
+    std::array<std::chrono::steady_clock::duration, 5> took {};
+    for (auto &time : took) {
+        record(device);
+        std::this_thread::sleep_for(settle);
+        const auto start = std::chrono::steady_clock::now();
+        const std::uint64_t reclaimed = reclaim();
+        time = std::chrono::steady_clock::now() - start;
+        require(reclaimed > 0, "the reclaim reports that it freed nothing");
+        require(virgl_renderer_release_cached_vulkan_memory() == 0,
+            "the reclaim left the Vulkan side's command storage cached");
+    }
+    std::ranges::sort(took);
+    const auto median = took[took.size() / 2];
+    std::fprintf(stderr, "reclaim of command storage alone: %.2f ms\n",
+        std::chrono::duration<double, std::milli>(median).count());
+    require(median < unwaitedReclaim,
+        "a reclaim that freed command storage only waited for the footprint");
 
     renderer->destroyContext(venusContext);
     record(device);

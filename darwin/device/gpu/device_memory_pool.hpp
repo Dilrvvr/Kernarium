@@ -91,8 +91,9 @@ namespace uml::gpu {
  * driver releases it only when a client of that driver is refused, never for
  * another consumer's refusal. So the pool takes one reclaim hook, which frees
  * what the host drivers cache, has Metal return the graphics footprint of the
- * heaps freed (waiting for it only when something was freed), and reports a
- * count of what it freed, zero only if it freed nothing. The pool calls it
+ * heaps freed (waiting for it only when a heap may have been freed), and
+ * reports a count of what it freed, zero only if it freed nothing. The pool
+ * calls it
  * before it refuses: a reservation that does not fit runs the hook and is
  * decided once more.
  *

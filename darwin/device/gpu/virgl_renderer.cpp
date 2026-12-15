@@ -457,21 +457,26 @@ VirglRenderer::VirglRenderer()
             guestFrees.reset();
             deviceMemoryPool->setReclaim(
                 [provider = provider_.get()]() -> std::uint64_t {
-                    std::uint64_t released = provider->releaseCachedMemory();
+                    const std::uint64_t glReleased =
+                        provider->releaseCachedMemory();
                     /* The Vulkan side answers in bytes: all of its storage
                      * counts as one here. */
-                    if (virgl_renderer_release_cached_vulkan_memory() != 0)
-                        ++released;
+                    const std::uint64_t vulkanReleased =
+                        virgl_renderer_release_cached_vulkan_memory() != 0
+                        ? 1U
+                        : 0U;
                     /* The decision that follows reads the footprint at once,
-                     * so when something was freed the retire is given the
-                     * moment it takes; a refusal with nothing to give back
-                     * fails at once. */
+                     * so when a heap may have been freed the retire is given
+                     * the moment it takes; a refusal with nothing to give
+                     * back fails at once. Command storage is no heap and is
+                     * out of the footprint when its release returns: it has
+                     * nothing to wait for. */
                     const bool freed = guestFrees.freedSinceLastCall(
-                        released, virgl_renderer_get_resident_heap_memory());
+                        glReleased, virgl_renderer_get_resident_heap_memory());
                     uml::platform::retireFreedGpuMemory(
                         freed ? std::chrono::milliseconds {10}
                               : std::chrono::milliseconds {});
-                    return released;
+                    return glReleased + vulkanReleased;
                 });
         }
         if (capabilityReportEnabled()) {

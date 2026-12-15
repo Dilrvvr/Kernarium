@@ -890,7 +890,7 @@ if(TARGET uml_gpu_service)
             gpu-host-vulkan-idle-release
             uml_gpu_host_vulkan_idle_release_tests
             host_gl_vulkan_idle_release_tests.cpp
-            LIBRARIES ${_uml_host_gl_libraries} uml_gpu_vulkan_draw_test_support
+            LIBRARIES ${_uml_host_gl_libraries} UML::HostGpuMemory uml_gpu_vulkan_draw_test_support
             INCLUDES ${_uml_gpu_device_directory}
             VULKAN
             UNIT_DIRECTORY
