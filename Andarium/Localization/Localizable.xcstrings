@@ -1895,10 +1895,16 @@
     },
     "Accepts connections over USB or from this device only. Turns off when Recovery restarts or stops." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo acepta conexiones por USB o desde este dispositivo. Se desactiva cuando el modo de recuperación se reinicia o se detiene."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "USBまたはこのデバイスからの接続のみを受け入れます。リカバリが再起動または終了するとオフになります。"
+            "value" : "USBまたはこのデバイスからの接続のみを受け入れます。リカバリモードが再起動または終了するとオフになります。"
           }
         },
         "zh-Hans" : {
@@ -1917,6 +1923,12 @@
     },
     "Access" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Acceso"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2586,6 +2598,12 @@
     },
     "An update in progress will be interrupted." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se interrumpirá la actualización en curso."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4332,10 +4350,16 @@
     },
     "Any device on your network can connect without confirmation. Turns off when Recovery restarts or stops." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cualquier dispositivo de tu red puede conectarse sin confirmación. Se desactiva cuando el modo de recuperación se reinicia o se detiene."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同じネットワーク上のすべてのデバイスが確認なしで接続できます。リカバリが再起動または終了するとオフになります。"
+            "value" : "同じネットワーク上のすべてのデバイスが確認なしで接続できます。リカバリモードが再起動または終了するとオフになります。"
           }
         },
         "zh-Hans" : {
@@ -6055,10 +6079,16 @@
     },
     "Collecting logs from Recovery…" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recopilando registros del modo de recuperación…"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリからログを収集中…"
+            "value" : "リカバリモードからログを収集中…"
           }
         },
         "zh-Hans" : {
@@ -8258,6 +8288,12 @@
     },
     "Force stop" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Forzar detención"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8280,10 +8316,16 @@
     },
     "Force stop Recovery?" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Forzar la detención del modo de recuperación?"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリを強制終了しますか？"
+            "value" : "リカバリモードを強制終了しますか？"
           }
         },
         "zh-Hans" : {
@@ -8302,6 +8344,12 @@
     },
     "Force stop…" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Forzar detención…"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -10223,10 +10271,16 @@
     },
     "Leave Apply from ADB on the Recovery screen first, or use Force stop." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Primero sal de «Apply from ADB» en la pantalla del modo de recuperación o usa «Forzar detención»."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "先にリカバリ画面の“Apply from ADB”を終了するか、“強制終了”を使ってください。"
+            "value" : "先にリカバリモードの画面で“Apply from ADB”を終了するか、“強制終了”を使ってください。"
           }
         },
         "zh-Hans" : {
@@ -10444,6 +10498,12 @@
     },
     "Local network" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Red local"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -13042,6 +13102,12 @@
     },
     "Opens Power, Up, Down and Settings" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Muestra los controles de encendido, Arriba, Abajo y Configuración"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -13233,6 +13299,12 @@
     },
     "Over USB from a computer, run:" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Por USB desde un ordenador, ejecuta:"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -13780,6 +13852,12 @@
     },
     "Power off" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apagar"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -13802,10 +13880,16 @@
     },
     "Power off Recovery?" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Apagar el modo de recuperación?"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリの電源をオフにしますか？"
+            "value" : "リカバリモードの電源をオフにしますか？"
           }
         },
         "zh-Hans" : {
@@ -13824,10 +13908,16 @@
     },
     "Powering off Recovery" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apagando el modo de recuperación"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリの電源をオフにしています"
+            "value" : "リカバリモードの電源をオフにしています"
           }
         },
         "zh-Hans" : {
@@ -14155,6 +14245,12 @@
     },
     "Reboot to Android" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reiniciar en Android"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -14177,6 +14273,12 @@
     },
     "Reboot to Android?" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Reiniciar en Android?"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -14199,10 +14301,16 @@
     },
     "Reboot to Recovery" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reiniciar en modo de recuperación"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリに再起動"
+            "value" : "リカバリモードに再起動"
           }
         },
         "zh-Hans" : {
@@ -14221,10 +14329,16 @@
     },
     "Reboot to Recovery?" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Reiniciar en modo de recuperación?"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリに再起動しますか？"
+            "value" : "リカバリモードに再起動しますか？"
           }
         },
         "zh-Hans" : {
@@ -14243,6 +14357,12 @@
     },
     "Reboot, ADB, stats and options" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reiniciar, ADB, estadísticas y opciones"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -14265,6 +14385,12 @@
     },
     "Rebooting to Android" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reiniciando en Android"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -14287,10 +14413,16 @@
     },
     "Rebooting to Recovery" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reiniciando en modo de recuperación"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリに再起動中"
+            "value" : "リカバリモードに再起動中"
           }
         },
         "zh-Hans" : {
@@ -14337,10 +14469,16 @@
     },
     "Recovery command failed" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Falló el comando del modo de recuperación"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリコマンドに失敗しました"
+            "value" : "リカバリモードのコマンドに失敗しました"
           }
         },
         "zh-Hans" : {
@@ -14359,10 +14497,16 @@
     },
     "Recovery couldn’t carry out the command." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modo de recuperación no pudo ejecutar el comando."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリはコマンドを実行できませんでした。"
+            "value" : "リカバリモードはコマンドを実行できませんでした。"
           }
         },
         "zh-Hans" : {
@@ -14381,10 +14525,16 @@
     },
     "Recovery didn’t power off in time. Check the Recovery screen." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modo de recuperación no se apagó a tiempo. Comprueba la pantalla del modo de recuperación."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリの電源が時間内にオフになりませんでした。リカバリ画面を確認してください。"
+            "value" : "リカバリモードの電源が時間内にオフになりませんでした。リカバリモードの画面を確認してください。"
           }
         },
         "zh-Hans" : {
@@ -14403,10 +14553,16 @@
     },
     "Recovery didn’t restart in time. Check the Recovery screen." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modo de recuperación no se reinició a tiempo. Comprueba la pantalla del modo de recuperación."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリが時間内に再起動しませんでした。リカバリ画面を確認してください。"
+            "value" : "リカバリモードが時間内に再起動しませんでした。リカバリモードの画面を確認してください。"
           }
         },
         "zh-Hans" : {
@@ -14425,10 +14581,16 @@
     },
     "Recovery didn’t stop in time." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modo de recuperación no se detuvo a tiempo."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリが時間内に停止しませんでした。"
+            "value" : "リカバリモードが時間内に停止しませんでした。"
           }
         },
         "zh-Hans" : {
@@ -14447,6 +14609,12 @@
     },
     "Recovery is running. The side keys have Up and Down to move, Power to choose, and Settings." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modo de recuperación está activo. Usa los botones laterales Arriba y Abajo para desplazarte y Encendido para seleccionar. También tienes Configuración."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -14469,10 +14637,16 @@
     },
     "Recovery isn’t answering yet. Try again in a moment." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modo de recuperación aún no responde. Inténtalo de nuevo en unos instantes."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリがまだ応答していません。しばらくしてからやり直してください。"
+            "value" : "リカバリモードがまだ応答していません。しばらくしてからやり直してください。"
           }
         },
         "zh-Hans" : {
@@ -14491,10 +14665,16 @@
     },
     "Recovery log not saved" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se guardó el registro de recuperación"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリログを保存できませんでした"
+            "value" : "リカバリモードのログを保存できませんでした"
           }
         },
         "zh-Hans" : {
@@ -14513,10 +14693,16 @@
     },
     "Recovery stopped responding while carrying out the command." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modo de recuperación dejó de responder mientras ejecutaba el comando."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "コマンドの実行中にリカバリが応答しなくなりました。"
+            "value" : "コマンドの実行中にリカバリモードが応答しなくなりました。"
           }
         },
         "zh-Hans" : {
@@ -15100,6 +15286,12 @@
     },
     "Result unknown" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resultado desconocido"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -15436,10 +15628,16 @@
     },
     "Save recovery log…" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardar registro de recuperación…"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリログを保存…"
+            "value" : "リカバリモードのログを保存…"
           }
         },
         "zh-Hans" : {
@@ -15458,10 +15656,16 @@
     },
     "Saving recovery log" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardando el registro de recuperación"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリログを保存中"
+            "value" : "リカバリモードのログを保存中"
           }
         },
         "zh-Hans" : {
@@ -17821,10 +18025,16 @@
     },
     "Stopping Recovery" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deteniendo el modo de recuperación"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリを停止中"
+            "value" : "リカバリモードを停止中"
           }
         },
         "zh-Hans" : {
@@ -17843,6 +18053,12 @@
     },
     "Stopping the virtual machine…" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deteniendo la máquina virtual…"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -17894,6 +18110,12 @@
     },
     "Stops the virtual machine at once. An update in progress will be interrupted." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Detiene la máquina virtual de inmediato. Se interrumpirá la actualización en curso."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18601,10 +18823,16 @@
     },
     "The connection closed before Recovery replied. Check the Recovery screen." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La conexión se cerró antes de que respondiera el modo de recuperación. Comprueba la pantalla del modo de recuperación."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリの応答前に接続が閉じられました。リカバリ画面を確認してください。"
+            "value" : "リカバリモードの応答前に接続が閉じられました。リカバリモードの画面を確認してください。"
           }
         },
         "zh-Hans" : {
@@ -20281,6 +20509,12 @@
     },
     "Then connect, or run on this device:" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Después conéctate, o ejecuta en este dispositivo:"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -22395,6 +22629,12 @@
     },
     "USB and this device" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "USB y este dispositivo"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -22728,10 +22968,16 @@
     },
     "Waiting for Recovery…" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esperando al modo de recuperación…"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリを待機中…"
+            "value" : "リカバリモードを待機中…"
           }
         },
         "zh-Hans" : {
