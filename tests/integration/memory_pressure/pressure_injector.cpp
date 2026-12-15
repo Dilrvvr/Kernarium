@@ -126,7 +126,8 @@ dispatch_source_t injector_dispatch_source_create(
 }
 
 /* A request to the guest's console is a datagram: magic, version, length and
- * 512 bytes of command. Whatever else the process sends passes unseen. */
+ * 512 bytes of command, then an identifier on the socket the host passed to the
+ * guest. Whatever else the process sends passes unseen. */
 void note_console_command(const void *buffer, std::size_t length)
 {
 	if (commands_path == nullptr || length < console_header + 1U)
@@ -150,11 +151,11 @@ void note_console_command(const void *buffer, std::size_t length)
 	(void)::close(descriptor);
 }
 
-ssize_t injector_sendto(int descriptor, const void *buffer, size_t length,
-	int flags, const struct sockaddr *address, socklen_t address_length)
+/* The console's socket is connected, so the host sends to it with send(). */
+ssize_t injector_send(int descriptor, const void *buffer, size_t length,
+	int flags)
 {
-	const ssize_t sent =
-		::sendto(descriptor, buffer, length, flags, address, address_length);
+	const ssize_t sent = ::send(descriptor, buffer, length, flags);
 	if (sent == static_cast<ssize_t>(length))
 		note_console_command(buffer, length);
 	return sent;
@@ -169,8 +170,8 @@ __attribute__((used, section("__DATA,__interpose")))
 Interpose interposers[] = {
 	{reinterpret_cast<const void *>(&injector_dispatch_source_create),
 		reinterpret_cast<const void *>(&dispatch_source_create)},
-	{reinterpret_cast<const void *>(&injector_sendto),
-		reinterpret_cast<const void *>(&sendto)},
+	{reinterpret_cast<const void *>(&injector_send),
+		reinterpret_cast<const void *>(&send)},
 };
 
 __attribute__((constructor)) void initialize()

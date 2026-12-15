@@ -40,8 +40,6 @@ import os
 import pathlib
 import re
 import shutil
-import socket
-import struct
 import sys
 import tempfile
 from typing import NamedTuple
@@ -51,6 +49,7 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 
 from guest import Guest, GuestFile  # noqa: E402
+from guest_console import GuestConsole, console_argument  # noqa: E402
 
 
 VCPUS = 4
@@ -81,38 +80,6 @@ FAILURE = re.compile(
     r"Darwin POSIX|Kernel mode fault|Poison overwritten|Redzone|"
     r"Object already free"
 )
-MCONSOLE_MAGIC = 0xCAFEBABE
-MCONSOLE_VERSION = 2
-MCONSOLE_DATA = 512
-
-
-def mconsole(directory: pathlib.Path, command: str) -> str:
-    """Send one management-console request and return its reply text.
-
-    The guest answers at the address a request came from, so the request
-    binds its own socket beside the console."""
-    console = directory / "mconsole"
-    if not console.is_socket():
-        raise RuntimeError(f"the guest's management console is not {console}")
-    reply = directory / "mc-video-teardown"
-    reply.unlink(missing_ok=True)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as endpoint:
-        endpoint.bind(str(reply))
-        try:
-            data = command.encode()
-            endpoint.sendto(
-                struct.pack("<III", MCONSOLE_MAGIC, MCONSOLE_VERSION, len(data))
-                + data.ljust(MCONSOLE_DATA, b"\0"),
-                str(console),
-            )
-            endpoint.settimeout(EXIT_SECONDS)
-            answer = endpoint.recv(12 + MCONSOLE_DATA)
-        finally:
-            reply.unlink(missing_ok=True)
-    error, _, length = struct.unpack_from("<III", answer)
-    if error:
-        raise RuntimeError(f"mconsole {command} failed: {answer[12 : 12 + length]!r}")
-    return answer[12 : 12 + length].decode(errors="replace")
 
 
 def fifo(key: str) -> str:
@@ -240,9 +207,15 @@ def unbind(guest: Guest, found: dict) -> None:
     require_exit(guest, "unbind power-off", request)
 
 
-def halt(guest: Guest, directory: pathlib.Path) -> None:
+def halt(guest: Guest, private: pathlib.Path) -> None:
     request = len(guest.output())
-    mconsole(directory / f"uml-kern{guest.process_id}", "halt")
+    console = GuestConsole(private)
+    try:
+        error, text = console.exchange("halt", EXIT_SECONDS)
+    finally:
+        console.close()
+    if error:
+        raise RuntimeError(f"mconsole halt failed: {text!r}")
     require_exit(guest, "halt", request)
 
 
@@ -267,7 +240,12 @@ def run_arm(arguments: argparse.Namespace, arm: str, private: pathlib.Path) -> N
         arguments.rootfs,
         "1G",
         "tmpfs",
-        (*(DEVICES[key].flag for key in keys), f"ncpus={VCPUS}", "slab_debug=FZPU"),
+        (
+            *(DEVICES[key].flag for key in keys),
+            f"ncpus={VCPUS}",
+            "slab_debug=FZPU",
+            console_argument(private),
+        ),
         init_shell=True,
         engine=arguments.engine,
         payloads=payloads,
