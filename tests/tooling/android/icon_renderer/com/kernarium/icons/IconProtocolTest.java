@@ -14,6 +14,7 @@ package com.kernarium.icons;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,6 +24,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 
 public final class IconProtocolTest {
     private static final class Mismatch extends RuntimeException {
@@ -268,6 +270,8 @@ public final class IconProtocolTest {
     private static final IconWorkerCore.Limits BY_IDLE =
             new IconWorkerCore.Limits(UNHURRIED.deadlineMillis, UNHURRIED.bindMillis, LIMITS.idleMillis);
     private static final long SLACK = 350;
+    /** The name of the thread that stands for the platform's main thread. */
+    private static final String MAIN_THREAD = "main-stand-in";
 
     private static byte[] png(int length) {
         return new byte[length];
@@ -280,7 +284,7 @@ public final class IconProtocolTest {
     /** The platform as a worker sees it: a bind that connects on a "main" thread, a worker and a poster. */
     private static final class Rig {
         final ScheduledExecutorService main = Executors.newSingleThreadScheduledExecutor(task -> {
-            Thread thread = new Thread(task, "main-stand-in");
+            Thread thread = new Thread(task, MAIN_THREAD);
             thread.setDaemon(true);
             return thread;
         });
@@ -311,6 +315,19 @@ public final class IconProtocolTest {
         volatile long unbindMillis;
         /** How long the platform's call to begin a bind takes, with the turn held. */
         volatile long bindCallMillis;
+        /**
+         * When set, a bind's connection is not scheduled: it waits in `pendingConnection` for the row to deliver it on the
+         * main thread, in whatever order it chooses among the tasks it submits there, and `connectionHeld` is counted down.
+         */
+        volatile boolean holdsConnection;
+        volatile Runnable pendingConnection;
+        final CountDownLatch connectionHeld = new CountDownLatch(1);
+        /**
+         * When set, the latch of a bind's connection is one whose every wait is counted in `connectionWaits` and given up
+         * at once: a row learns that a core waited for a connection, without timing the wait.
+         */
+        volatile boolean watchesConnection;
+        final AtomicInteger connectionWaits = new AtomicInteger();
         /** Time that passes while a bind connects, so that a bind may take what is left of a deadline. */
         volatile long clockJumpAtConnect;
         volatile long clockOffset;
@@ -349,6 +366,9 @@ public final class IconProtocolTest {
             if (unbinding.get() > 0) {
                 boundDuringUnbind.incrementAndGet();
             }
+            if (watchesConnection) {
+                watchConnection(listener);
+            }
             synchronized (listeners) {
                 listeners.add(listener);
             }
@@ -363,10 +383,16 @@ public final class IconProtocolTest {
                 return null;
             }
             if (connects) {
-                main.schedule(() -> {
+                Runnable deliver = () -> {
                     clockOffset += clockJumpAtConnect;
                     listener.connected(session);
-                }, connectMillis, TimeUnit.MILLISECONDS);
+                };
+                if (holdsConnection) {
+                    pendingConnection = deliver;
+                    connectionHeld.countDown();
+                } else {
+                    main.schedule(deliver, connectMillis, TimeUnit.MILLISECONDS);
+                }
             }
             return () -> {
                 unbinds.incrementAndGet();
@@ -413,6 +439,27 @@ public final class IconProtocolTest {
             }
         };
 
+        private void watchConnection(IconWorkerCore.Listener connection) {
+            try {
+                java.lang.reflect.Field latch = connection.getClass().getDeclaredField("mConnected");
+                latch.setAccessible(true);
+                latch.set(connection, new CountDownLatch(1) {
+                    @Override
+                    public boolean await(long timeout, TimeUnit unit) {
+                        connectionWaits.incrementAndGet();
+                        return getCount() == 0;
+                    }
+
+                    @Override
+                    public void await() {
+                        connectionWaits.incrementAndGet();
+                    }
+                });
+            } catch (ReflectiveOperationException notThere) {
+                throw new IllegalStateException("the connection's latch is not where the row looks for it", notThere);
+            }
+        }
+
         IconWorkerCore core(IconWorkerCore.Limits limits) {
             return new IconWorkerCore(link, poster, () -> System.nanoTime() / 1_000_000 + clockOffset, limits);
         }
@@ -426,6 +473,52 @@ public final class IconProtocolTest {
         void shutdown() {
             died.countDown();
             main.shutdownNow();
+        }
+    }
+
+    /**
+     * The turn of a core, replaced by a lock that does not let the main thread wait for it: an attempt of that thread to
+     * wait (however long it would have waited) is counted and made to fail, so a row learns of it without timing it.
+     */
+    private static final class WatchedTurn extends ReentrantLock {
+        private static final long serialVersionUID = 1L;
+        final AtomicInteger mainThreadWaits = new AtomicInteger();
+
+        WatchedTurn() {
+            super(true);
+        }
+
+        static WatchedTurn into(IconWorkerCore core) throws ReflectiveOperationException {
+            WatchedTurn turn = new WatchedTurn();
+            java.lang.reflect.Field field = IconWorkerCore.class.getDeclaredField("mTurn");
+            field.setAccessible(true);
+            field.set(core, turn);
+            return turn;
+        }
+
+        private void notOnTheMainThread() {
+            if (MAIN_THREAD.equals(Thread.currentThread().getName())) {
+                mainThreadWaits.incrementAndGet();
+                throw new IllegalStateException("the main thread waits for the turn");
+            }
+        }
+
+        @Override
+        public void lock() {
+            notOnTheMainThread();
+            super.lock();
+        }
+
+        @Override
+        public void lockInterruptibly() throws InterruptedException {
+            notOnTheMainThread();
+            super.lockInterruptibly();
+        }
+
+        @Override
+        public boolean tryLock(long time, TimeUnit unit) throws InterruptedException {
+            notOnTheMainThread();
+            return super.tryLock(time, unit);
         }
     }
 
@@ -738,7 +831,7 @@ public final class IconProtocolTest {
             // the unbind, and the third icon is drawn by a new worker that is bound after the old one has ended.
             Rig rig = new Rig();
             try {
-                IconWorkerCore core = rig.core(new IconWorkerCore.Limits(3000, 500, 300));
+                IconWorkerCore core = rig.core(new IconWorkerCore.Limits(3000, UNHURRIED.bindMillis, UNHURRIED.idleMillis));
                 check(ask(core).ok(), "the first icon binds the worker");
                 rig.hangs = true;
                 rig.unbindMillis = 1200;
@@ -779,13 +872,16 @@ public final class IconProtocolTest {
             Rig rig = new Rig();
             try {
                 IconWorkerCore core = rig.core(UNHURRIED);
+                rig.watchesConnection = true;
                 rig.refuses = true;
                 Call refused = new Call(core, 0).await();
-                // A refusal is seen at once: a core that waited for the bind limit would not have answered by the time
-                // the call is given up on.
+                // A refusal is seen at once: the core makes no wait for a connection that cannot come (a wait that is
+                // made is counted and given up at once, so that a core that makes one fails here, not by a time).
                 check(!refused.ok(), "no bind");
+                same(0, rig.connectionWaits.get(), "a refusal is not waited for as a bind that is still to connect");
                 same(0, rig.renders.get(), "nothing drawn");
                 rig.refuses = false;
+                rig.watchesConnection = false;
                 check(ask(core).ok(), "the next request binds");
             } finally {
                 rig.shutdown();
@@ -825,22 +921,30 @@ public final class IconProtocolTest {
         });
         row("worker-idle-cleanup-never-holds-the-main-thread-for-a-request", () -> {
             // A cleanup that has been dispatched runs on the main thread while a request waits for its bind to connect:
-            // the connection is delivered on that same thread, so the cleanup must not wait for the request's turn.
+            // the connection is delivered on that same thread, so the cleanup must not wait for the request's turn. The
+            // row puts the cleanup on the main thread ahead of the connection, and the turn is a lock that does not let
+            // that thread wait for it (see `WatchedTurn`): no time is measured.
             Rig rig = new Rig();
             try {
                 rig.autoIdle = false;
                 IconWorkerCore core = rig.core(UNHURRIED);
+                WatchedTurn turn = WatchedTurn.into(core);
                 check(ask(core).ok(), "the first");
                 Runnable cleanup = rig.lastPosted();
                 rig.alive = false; // the worker died: the next request binds again
-                rig.connectMillis = 100;
+                rig.holdsConnection = true;
                 Call second = new Call(core, 0);
-                waitFor(() -> rig.binds.get() == 2, 3000, "the second request never bound");
+                check(rig.connectionHeld.await(10, TimeUnit.SECONDS), "the second request never bound");
                 rig.alive = true;
                 rig.main.submit(cleanup); // dispatched on the main thread before the connection arrives
+                rig.main.submit(rig.pendingConnection);
                 second.await();
                 // A cleanup that held the main thread would keep the connection from the request until its bind limit.
-                check(second.ok(), "the request's connection was delivered: it took " + second.millis + " ms");
+                check(second.ok(), "the request's connection was delivered");
+                same(0, turn.mainThreadWaits.get(), "the cleanup did not wait for the turn on the main thread");
+                synchronized (rig.posted) {
+                    same(2, Collections.frequency(rig.posted, cleanup), "the cleanup that found the turn held asked to come again");
+                }
             } finally {
                 rig.shutdown();
             }
