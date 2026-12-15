@@ -80,6 +80,10 @@ private final class HeldDecode: @unchecked Sendable {
 
     func letGo() { release.signal() }
 
+    /// Ends `begun`, so that a test waiting for the decode to begin is told
+    /// when no decode will: it fails instead of waiting for ever.
+    func finish() { begin.finish() }
+
     var decode: UpdateNotice.Decode {
         { [self] data, appIdentifier, installedBuild, os, links in
             begin.yield()
@@ -124,27 +128,34 @@ struct UpdateNoticeTests {
         let state = State()
         let notice: UpdateNotice
 
+        /// `decode` is the notice's own unless a test supplies one.
         @MainActor
         init(
             app: UpdateNotice.App, configuration: UpdateConfiguration, answers: [UpdateFetch], host: UpdateHost = .device,
             os: UpdateOSVersion = UpdateFixture.os, store prepared: ((MemoryUpdateStore) -> Void)? = nil,
-            decode: @escaping UpdateNotice.Decode = UpdateFile.read
+            decode: UpdateNotice.Decode? = nil
         ) {
             fetcher = FakeUpdateFetcher(answers)
             prepared?(store)
             let state = state
             let clock = clock
-            notice = UpdateNotice(
-                configuration: configuration, app: app, store: store, fetcher: fetcher, host: host, os: os,
-                now: { clock.now },
-                wait: { duration in
-                    state.waits.append(duration)
-                    if state.cancelWait { throw CancellationError() }
-                    if state.slowWait { try await Task.sleep(for: .milliseconds(100)) }
-                },
-                decode: decode,
-                canOpen: { url in state.installed.contains(url.scheme ?? "") },
-                open: { url in state.opened.append(url) })
+            let now: () -> Date = { clock.now }
+            let wait: (Duration) async throws -> Void = { duration in
+                state.waits.append(duration)
+                if state.cancelWait { throw CancellationError() }
+                if state.slowWait { try await Task.sleep(for: .milliseconds(100)) }
+            }
+            let canOpen: (URL) -> Bool = { url in state.installed.contains(url.scheme ?? "") }
+            let open: (URL) -> Void = { url in state.opened.append(url) }
+            if let decode {
+                notice = UpdateNotice(
+                    configuration: configuration, app: app, store: store, fetcher: fetcher, host: host, os: os,
+                    now: now, wait: wait, decode: decode, canOpen: canOpen, open: open)
+            } else {
+                notice = UpdateNotice(
+                    configuration: configuration, app: app, store: store, fetcher: fetcher, host: host, os: os,
+                    now: now, wait: wait, canOpen: canOpen, open: open)
+            }
         }
     }
 
@@ -158,7 +169,7 @@ struct UpdateNoticeTests {
 
     private func harness(
         _ answers: [UpdateFetch], host: UpdateHost = .device, app: UpdateNotice.App? = nil,
-        store: ((MemoryUpdateStore) -> Void)? = nil, decode: @escaping UpdateNotice.Decode = UpdateFile.read
+        store: ((MemoryUpdateStore) -> Void)? = nil, decode: UpdateNotice.Decode? = nil
     ) -> Harness {
         Harness(
             app: app ?? self.app, configuration: configuration, answers: answers, host: host, store: store,
@@ -267,15 +278,30 @@ struct UpdateNoticeTests {
         #expect(h.fetcher.count == 1, "the day is used up")
     }
 
+    /// The largest body that is slow to decode (each element fails) is no
+    /// answer, read by the notice's own decode, and uses up the day.
+    @Test func aLargeBodyOfFailingEntriesIsNoAnswerAndUsesUpTheDay() async {
+        let body = Data(("{\"apps\": [" + String(repeating: "{},", count: 340_000) + "{}]}").utf8)
+        #expect(body.count < UpdateFile.largestBytes)
+        let h = harness([.data(body)])
+        await h.notice.readWhenHomeShows(moment: { true })
+        #expect(h.notice.offer == nil)
+        #expect(h.store.record.attempted == h.clock.now)
+        #expect(h.store.record.found == nil)
+    }
+
     /// A body is untrusted and up to 1 MiB, and is decoded off the main
     /// actor, which draws Home. The decode is held until the main actor, which
     /// is running this test, lets it go: only a decode off the main actor is.
     @Test func theBodyIsDecodedWhileTheMainActorIsFree() async {
         let held = HeldDecode()
         let h = harness([file()], decode: held.decode)
-        let read = Task { await h.notice.readWhenHomeShows(moment: { true }) }
+        let read = Task {
+            await h.notice.readWhenHomeShows(moment: { true })
+            held.finish()
+        }
         var begun = held.begun.makeAsyncIterator()
-        await begun.next()
+        #expect(await begun.next() != nil, "the body was never decoded")
         #expect(h.notice.reading, "the decode has begun")
         held.letGo()
         await read.value

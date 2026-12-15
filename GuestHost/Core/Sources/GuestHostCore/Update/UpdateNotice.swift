@@ -59,18 +59,29 @@ public final class UpdateNotice {
 
     /// Reads a fetched body into an answer: the application's identifier and
     /// installed build, this iOS and the link rules are what the answer is for.
-    public typealias Decode = @Sendable (Data, String, Int, UpdateOSVersion, UpdateLinkPolicy) -> UpdateFile.Reading
+    typealias Decode = @Sendable (Data, String, Int, UpdateOSVersion, UpdateLinkPolicy) -> UpdateFile.Reading
 
     /// `canOpen` answers whether the system has an application for a URL (the
     /// sideloading apps, which the application's `Info.plist` lists), and
     /// `open` opens one: the application's only two uses of the system's
-    /// links. `now` and `wait` are the clock, and `decode` reads a body off the
-    /// main actor; tests supply their own.
-    public init(
+    /// links. `now` and `wait` are the clock; tests supply their own.
+    public convenience init(
         configuration: UpdateConfiguration, app: App, store: any UpdateStore, fetcher: any UpdateFetching,
         host: UpdateHost, os: UpdateOSVersion = .current, now: @escaping () -> Date = { Date() },
         wait: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-        decode: @escaping Decode = UpdateFile.read,
+        canOpen: @escaping (URL) -> Bool, open: @escaping (URL) -> Void
+    ) {
+        self.init(
+            configuration: configuration, app: app, store: store, fetcher: fetcher, host: host, os: os, now: now,
+            wait: wait, decode: UpdateFile.read, canOpen: canOpen, open: open)
+    }
+
+    /// The same, with the step that reads a body off the main actor supplied:
+    /// tests hold it to prove where it runs.
+    init(
+        configuration: UpdateConfiguration, app: App, store: any UpdateStore, fetcher: any UpdateFetching,
+        host: UpdateHost, os: UpdateOSVersion, now: @escaping () -> Date,
+        wait: @escaping (Duration) async throws -> Void, decode: @escaping Decode,
         canOpen: @escaping (URL) -> Bool, open: @escaping (URL) -> Void
     ) {
         self.configuration = configuration
